@@ -204,7 +204,7 @@ class Traffic:
         return self._maybe_dock(robot, marker) + self._plan(robot)
 
     def tick(self, exclude=()):
-        """1초마다: 기다리는 로봇 중 길이 빈 로봇을 풀어 준다 (먼저인 로봇부터). exclude: 과열 확인 중인 로봇"""
+        """1초마다: 기다리는 로봇 중 길이 빈 로봇을 풀어 준다 (먼저인 로봇부터). exclude: 풀지 않을 로봇"""
         out = []
         for robot in sorted(self.waiting, key=self.rank):
             if robot in exclude or not self.fleet.online(robot):

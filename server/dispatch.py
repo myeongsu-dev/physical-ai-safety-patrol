@@ -8,7 +8,7 @@
 셀프 체크: python -m server.dispatch
 
 TODO: 충전 교대(배터리 BATTERY_RETURN 이하면 대기 로봇에 구간 인계), 출동 로봇을 경로 거리로 고르기,
-      우선순위 대피 안내 > 교차 확인 > 순찰, 합류점 우선권(map_config 보류 항목)
+      우선순위 대피 안내 > 순찰, 합류점 우선권(map_config 보류 항목)
 """
 import heapq
 import math
