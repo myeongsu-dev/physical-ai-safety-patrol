@@ -22,7 +22,7 @@ ALIVE_TOPIC = getattr(protocol, "ALIVE_TOPIC", protocol.ROOT + "/server/alive")
 ROBOT_LOST_S = 5        # 로봇 쪽 (edge · 가짜 로봇). 서버는 쓰지 않고 맞춰 두기만 함
 ONLINE_SEC = 7          # 이 시간 안에 state가 온 로봇만 연결된 것으로 봄 (ROBOT_LOST_S보다 길게)
 CALL_HUMAN_SEC = 30     # 이만큼 넘게 끊기면 사람 호출, 다시 붙어도 자동으로 출발시키지 않음
-STOPPED = ("wait", "server")   # 서버가 세운 것 (교통 정리 · 교차 확인 wait, 연결 끊김 server). 역할은 그대로
+STOPPED = ("wait", "server")   # 서버가 세운 것 (교통 정리 wait, 연결 끊김 server). 역할은 그대로
 ON_DUTY = ("patrol",)   # 이 상태면 이미 역할을 맡아 순찰 중
 START_GRACE_S = 15      # patrol을 보낸 뒤 이 시간 동안은 순찰 중으로 친다 (보드 응답 기다리는 동안 또 보내지 않게)
 
@@ -107,7 +107,7 @@ class Fleet:
         둘 다 hold(정지 이유)가 없는 로봇만. hold는 patrol · resume을 직접 보내야 풀린다 (POST /robots/…)
         auto=False (POST /fleet/start): 연결된 로봇 중 배터리가 BATTERY_RETURN 초과면 내보냄
         auto=True (서버가 1초마다): 도크에서 쉬고(idle · dock) 배터리 BATTERY_START 이상인 로봇만
-        exclude: 내보내면 안 되는 로봇 (과열 확인 중), limit: 한 번에 내보낼 최대 대수 (도크 길은 한 대씩이라 1)"""
+        exclude: 내보내면 안 되는 로봇 (도크 · 출동 지점으로 가는 중), limit: 한 번에 내보낼 최대 대수 (도크 길은 한 대씩이라 1)"""
         busy = {name for name in self.roles.values() if self.on_duty(name) or self.lost(name)}   # 끊긴 로봇 역할도 안 비움
         free_roles = [r for r in protocol.ROLES if self.roles.get(r) not in busy]
         if not free_roles:
