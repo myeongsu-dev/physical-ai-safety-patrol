@@ -715,6 +715,16 @@ def selfcheck():
         srv.traffic.tick = lambda exclude=(): 1 / 0
         now[0] += 1; srv.safe_tick()
         assert srv.alive["ts"] == round(now[0], 1)
+        # 로봇 상태(health, #54): state에 실린 그대로 화면으로 (서버는 고치지 않고 넘김)
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, auto_start=False)
+        health = {"board": {"ok": False, "version": "dog-1.18.2", "age_s": 3.2, "line": -1, "sonar_cm": 60.0, "error": "x"},
+                  "cam": {"ok": True, "fps": 14, "age_s": 0.04}, "model": {"ready": False, "version": None},
+                  "thermo": {"ok": True}, "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
+                                                 "undervolt": False, "throttled": False},
+                  "web": "http://192.168.0.141:8080"}
+        srv.on_mqtt("potent/A/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "health": health}))
+        assert srv.state_msg("A")["health"] == health and srv.snapshot()[0]["health"] == health
         # 관리자 잠금: 비밀번호를 정하면 경보 닫기·출발·명령·모드는 맞는 헤더가 있어야 함
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, admin_password="pw1234", auto_start=False)
         with TestClient(create_app(srv)) as c:
