@@ -247,12 +247,6 @@ ul { list-style: none; margin: 0; padding: 0; }
   border-radius: var(--radius);
   overflow: hidden;
 }
-.map-panel h2 {
-  margin: 0;
-  padding: calc(var(--gap) * 1.5) calc(var(--gap) * 2);
-  background: #0d1a2c;
-  border-bottom: 1px solid #1f3350;
-}
 .map-area { padding: var(--gap); }
 .map-area svg { display: block; width: 100%; height: auto; }
 .legend {

@@ -141,7 +141,6 @@ html:not([data-theme="dark"]) .kpi.bad { border-bottom-color: var(--bad); }
 html:not([data-theme="dark"]) .panel, html:not([data-theme="dark"]) .map-panel { border: 0; border-radius: 0; }
 html:not([data-theme="dark"]) h2 { font-size: 16px; font-weight: 400; }
 html:not([data-theme="dark"]) .map-panel { color: var(--text); }
-html:not([data-theme="dark"]) .map-panel h2 { background: #ffffff; border-bottom: 1px solid var(--line); color: var(--text); font-size: 16px; font-weight: 400; }
 html:not([data-theme="dark"]) .legend { background: #ffffff; border-top: 1px solid var(--line); color: var(--muted); }
 html:not([data-theme="dark"]) .level { border-radius: 0; font-weight: 600; }
 html:not([data-theme="dark"]) .robot-cards li { border-radius: 0; border: 0; background: #f4f4f4; }
@@ -244,7 +243,6 @@ html[data-theme="dark"] .kpi-btn:hover { box-shadow: 0 0 0 1px var(--accent), 0 
 html[data-theme="dark"] .panel { background: linear-gradient(180deg, #0f1b31, #0d172a); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--glow); }
 html[data-theme="dark"] h2 { font-size: 17px; }
 html[data-theme="dark"] .map-panel { border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--glow); }
-html[data-theme="dark"] .map-panel h2 { background: #0d1830; font-size: 17px; }
 html[data-theme="dark"] .level.safe { color: var(--ok); border-color: var(--ok); background: rgba(52, 211, 153, 0.1); }
 html[data-theme="dark"] .level.caution { color: var(--warn); border-color: var(--warn); }
 html[data-theme="dark"] .level { border-radius: 10px; }
