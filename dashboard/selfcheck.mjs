@@ -782,7 +782,13 @@ class FakeAudioContext {
   const fp = el("popup").innerHTML;
   assert.ok(!fp.includes(`data-check="${fire.id}">경보 해제`), "대피 중 불꽃 감지에는 경보 해제 없음");
   assert.match(fp, new RegExp(`data-check="${fire.id}" data-false-alarm="1">오탐</button>`));
-  assert.match(fp, /대피 해제를 누르면 이 경보도 같이 해제됩니다/);
+  assert.match(fp, /오탐을 누르면 대피 모드도 해제됩니다/);
+  // 오탐은 한 번 더 묻고, 취소하면 그대로
+  await app.click({ check: String(fire.id), falseAlarm: "1" });
+  assert.match(el("popup").innerHTML, /오탐으로 해제하면 대피 모드도 해제되어/);
+  await app.click({ check: String(fire.id), cancel: "1" });
+  assert.ok(!el("popup").innerHTML.includes("대피 모드도 해제되어"));
+  assert.equal(fake.mode, "evacuate");
   await app.click({ popupClose: "1" });
   await app.click({ evac: "1" });
   assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요/);
@@ -829,6 +835,33 @@ class FakeAudioContext {
   assert.ok(!d.includes("data-check"));
   assert.match(d, /<dt>경로<\/dt><dd>A 경로<\/dd>/);
   await app.click({ popupClose: "1" });
+  app.stop();
+}
+
+// ---------- 대피 중 불꽃 감지 오탐 → 대피도 해제 ----------
+{
+  const app = await bootApp("?fake&admin", "evac-false");
+  const { el, fake } = app;
+  await tickWait(550);
+  // 불꽃 감지 두 건: 하나를 오탐으로 닫아도 다른 하나가 남으면 대피 유지
+  const f1 = fake.fire("A");
+  const f2 = fake._addEvent(fake.robots.B, "flame");
+  await tickWait();
+  await app.click({ alert: String(f2.id) });
+  await app.click({ check: String(f2.id), falseAlarm: "1" });
+  assert.match(el("popup").innerHTML, /다른 불꽃 감지 경보 1건이 남아 있어 대피 모드는 유지됩니다/);
+  await app.click({ check: String(f2.id), falseAlarm: "1", sure: "1" });
+  await tickWait();
+  assert.equal(fake.events.find((x) => x.id === f2.id).false_alarm, true);
+  assert.equal(fake.mode, "evacuate", "다른 불꽃 감지가 남으면 대피 유지");
+  // 마지막 불꽃 감지를 오탐으로: 대피 해제, 과열은 그대로 (정탐으로 닫지 않음)
+  await app.click({ alert: String(f1.id) });
+  await app.click({ check: String(f1.id), falseAlarm: "1", sure: "1" });
+  await tickWait();
+  assert.equal(fake.events.find((x) => x.id === f1.id).false_alarm, true);
+  assert.equal(fake.mode, "normal", "마지막 불꽃 감지가 오탐이면 대피 해제");
+  assert.equal(el("evacuate").hidden, true);
+  assert.equal(fake.events.find((x) => x.id === f1.id - 1).checked, false, "과열은 그대로");
   app.stop();
 }
 

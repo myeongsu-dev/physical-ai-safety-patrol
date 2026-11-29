@@ -370,6 +370,7 @@ function renderRobotLayer(s) {
 const release = {
   pending: null,
   error: null, // { id, text }
+  asking: null, // 대피 중 불꽃 감지 오탐: 대피도 같이 해제되므로 한 번 더 묻고 있는 경보 id
 };
 let alertsKey = null; // 처음 한 번은 꼭 그린다 (경보가 없을 때 "남은 경보가 없습니다")
 
@@ -600,22 +601,27 @@ async function releaseEvac(sure) {
   evac.error = null;
   render();
   try {
-    const res = await adminRequest("/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "normal" }),
-    });
-    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-    // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
-    const mode = (await res.json()).mode;
-    apply(store, { kind: "mode", mode });
-    if (mode === "normal") await releaseFlames();
+    if (await sendNormal()) await releaseFlames();
   } catch (err) {
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
     render();
   }
+}
+
+// POST /mode normal. 평상시가 되었으면 true
+async function sendNormal() {
+  const res = await adminRequest("/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "normal" }),
+  });
+  if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+  // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
+  const mode = (await res.json()).mode;
+  apply(store, { kind: "mode", mode });
+  return mode === "normal";
 }
 
 // 같은 화재로 보는 과열: 열린 불꽃 감지와 같은 마커이고 시각이 FIRE_LINK_SEC 안.
@@ -728,11 +734,22 @@ function actionHtml(e) {
   }
   // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김.
   // 과열은 화재가 아닐 수도 있으므로(기계 과열 등) 대피 중에도 경보 해제를 그대로 둔다
+  // 오탐을 누르면 불이 아니었던 것이므로 대피도 같이 해제한다 (다른 불꽃 감지가 남아 있으면 대피 유지). 누르기 전에 한 번 더 묻는다
   if (e.type === "flame" && store.mode === "evacuate") {
+    if (release.asking === e.id) {
+      const others = otherFlames(e.id).length;
+      return `<div class="check-row asking">
+    <p class="fire-ask">${others
+      ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
+      : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
+    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐 (대피 해제)</button>
+    <button type="button" class="check" data-check="${e.id}" data-cancel="1">취소</button>
+  </div>`;
+    }
     return `<div class="check-row">
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
   </div>
-  <p class="muted">위의 대피 해제를 누르면 이 경보도 같이 해제됩니다</p>`;
+  <p class="muted">불이 맞으면 위의 대피 해제로 끝냅니다 (이 경보도 같이 해제). 오탐을 누르면 대피 모드도 해제됩니다</p>`;
   }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
@@ -837,7 +854,7 @@ function popupFields(e) {
 function renderPopup() {
   const e = currentPopup();
   const wrap = document.getElementById("popup");
-  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error]);
+  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking]);
   syncEvacRepeat();
   if (key === popupKey) return;
   popupKey = key;
@@ -901,6 +918,7 @@ function closePopup() {
   fireConfirm.error = null;
   if (alertState.view != null) alertState.view = null;
   else alertState.queue.shift();
+  release.asking = null;
   render();
 }
 
@@ -960,10 +978,25 @@ function renderSoundButton() {
   b.setAttribute("aria-pressed", String(alarm.enabled));
 }
 
+// 열려 있는 다른 불꽃 감지 경보
+function otherFlames(id) {
+  return [...store.events.values()].filter((x) => x.type === "flame" && !x.checked && x.id !== id);
+}
+
 // falseAlarm: 오탐으로 해제. 서버에 {"false_alarm": true}를 보낸다 (body가 없으면 정탐)
-async function checkAlert(id, falseAlarm = false) {
+// 대피 중 불꽃 감지 오탐: 한 번 더 묻고(sure), 해제한 뒤 남은 불꽃 감지가 없으면 대피도 해제한다.
+// 이때 과열은 같이 닫지 않는다 (불꽃이 오탐이어도 과열은 따로 볼 일일 수 있음)
+async function checkAlert(id, falseAlarm = false, sure = false) {
   const e = store.events.get(id);
   if (!e || release.pending) return;
+  const evacFlame = falseAlarm && e.type === "flame" && store.mode === "evacuate";
+  if (evacFlame && !sure) {
+    release.asking = id;
+    release.error = null;
+    render();
+    return;
+  }
+  release.asking = null;
   release.pending = id;
   release.error = null;
   render();
@@ -979,6 +1012,15 @@ async function checkAlert(id, falseAlarm = false) {
     if (alertState.view === id) alertState.view = null;
   } catch (err) {
     release.error = { id, text: `경보 해제를 보내지 못했습니다 (${err.message})` };
+    release.pending = null;
+    render();
+    return;
+  }
+  try {
+    if (evacFlame && store.mode === "evacuate" && !otherFlames(id).length) await sendNormal();
+  } catch (err) {
+    // 경보는 오탐으로 닫혔고 대피만 남음. 위 막대의 대피 해제로 다시 할 수 있게 거기에 알린다
+    evac.error = `오탐은 해제했지만 대피 해제를 보내지 못했습니다 (${err.message}). 대피 해제를 눌러 주세요`;
   } finally {
     release.pending = null;
     render();
@@ -1072,7 +1114,11 @@ function onClick(ev) {
       });
     }
   } else if (t.dataset.check) {
-    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1");
+    // 오탐 확인의 취소도 data-check에 data-cancel을 붙여 보낸다
+    if (t.dataset.cancel) {
+      release.asking = null;
+      render();
+    } else checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1", t.dataset.sure === "1");
   }
 }
 
