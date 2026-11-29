@@ -1,7 +1,7 @@
 /* 화면 테마. 기본(밝은 화면)은 IBM Carbon 시안(디자인 시안 3), 다크 모드는 어두운 남색 관제실 시안(시안 1).
    위 막대의 달 · 해 버튼으로 바꾸고, 고른 것은 이 브라우저에 기억한다 (html의 data-theme="dark").
-   app.css 뒤에 읽는다. 글꼴은 인터넷이 안 되면 기본 글꼴로 나온다 */
-@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@300;400;600&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+KR:wght@400;500;700&display=swap");
+   app.css 뒤에 읽는다. 글꼴은 인터넷에서 받지 않는다 (현장에 인터넷이 없으면 첫 화면이 늦게 뜸).
+   PC에 깔린 글꼴 중 앞에서부터 있는 것을 쓴다 */
 
 /* 지도 색 · 아이콘을 테마가 바꿀 수 있게 이어 주는 곳. 변수가 없으면 원래 색 그대로 */
 
@@ -46,6 +46,17 @@ svg text[fill="#eafff1"] { fill: var(--map-exit-text, #eafff1); }
 /* 비상구 빗금 */
 svg [fill="#0f3a24"] { fill: var(--map-exit-a, #0f3a24); }
 svg [stroke="#1f7a45"] { stroke: var(--map-exit-b, #1f7a45); }
+/* 경보 색: 대피 경로 · 출구, 멈춘 로봇, 끊긴 로봇 · 대피 불가, 경고 아이콘, 화재. 범례도 같은 색을 쓴다 */
+svg [stroke="#3ee07a"] { stroke: var(--map-green, #3ee07a); }
+svg [fill="#3ee07a"] { fill: var(--map-green, #3ee07a); }
+svg [stroke="#ff9f1a"] { stroke: var(--map-orange, #ff9f1a); }
+svg [stroke="#8aa0b9"] { stroke: var(--map-off, #8aa0b9); }
+svg path[fill="#f5c542"] { fill: var(--map-warn, #f5c542); }
+svg [stroke="#ff4d4d"] { stroke: var(--map-fire, #ff4d4d); }
+svg [fill="#ff4d4d"] { fill: var(--map-fire, #ff4d4d); }
+svg text[fill="#ffc2c2"] { fill: var(--map-fire-text, #ffc2c2); }
+/* 화재 · 출구 글자 테두리 (map.js HALO) */
+svg text[stroke="#08111f"] { stroke: var(--map-halo, #08111f); }
 
 /* ==================== 기본: IBM Carbon (시안 3) ==================== */
 html:not([data-theme="dark"]) {
@@ -54,7 +65,7 @@ html:not([data-theme="dark"]) {
   --text: #161616;
   --muted: #525252;
   --line: #e0e0e0;
-  --ok: #24a148;
+  --ok: #198038;
   --bad: #da1e28;
   --bad-bg: #fff1f1;
   --warn: #8e6a00;
@@ -82,9 +93,17 @@ html:not([data-theme="dark"]) {
   --map-exit-a: #defbe6;
   --map-exit-b: #a7f0ba;
   --map-exit-text: #044317;
+  /* 흰 바탕에서도 보이게 진한 색 (흰 바탕 대비 4.5:1 이상) */
+  --map-green: #198038;
+  --map-orange: #ba4e00;
+  --map-off: #6f6f6f;
+  --map-warn: #8e6a00;
+  --map-fire: #da1e28;
+  --map-fire-text: #a2191f;
+  --map-halo: #ffffff;
 }
-html:not([data-theme="dark"]) body { font-family: "IBM Plex Sans KR", "IBM Plex Sans", system-ui, sans-serif; }
-html:not([data-theme="dark"]) b, html:not([data-theme="dark"]) .kpi b, html:not([data-theme="dark"]) #time, html:not([data-theme="dark"]) .clock { font-family: "IBM Plex Mono", monospace; }
+html:not([data-theme="dark"]) body { font-family: "IBM Plex Sans KR", "IBM Plex Sans", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
+html:not([data-theme="dark"]) b, html:not([data-theme="dark"]) .kpi b, html:not([data-theme="dark"]) #time, html:not([data-theme="dark"]) .clock { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; }
 /* Carbon UI shell: 검은 위 막대 */
 html:not([data-theme="dark"]) .bar { background: #161616; color: #f4f4f4; border-bottom: 0; padding: 0 0 0 16px; min-height: 48px; }
 html:not([data-theme="dark"]) h1 { font-size: 14px; font-weight: 400; letter-spacing: 0.01em; }
@@ -124,6 +143,10 @@ html:not([data-theme="dark"]) .level { border-radius: 0; font-weight: 600; }
 html:not([data-theme="dark"]) .robot-cards li { border-radius: 0; border: 0; background: #f4f4f4; }
 html:not([data-theme="dark"]) .robot-cards li.stopped { background: var(--warn-bg); box-shadow: inset 3px 0 0 #f1c21b; }
 html:not([data-theme="dark"]) .robot-cards li.bad { box-shadow: inset 3px 0 0 var(--bad); }
+/* 로봇 상태(health) 문제 주황 줄: 멈춤 · bad 줄에 가려지지 않게 한 겹 더 */
+html:not([data-theme="dark"]) .robot-cards li.health-bad { box-shadow: inset 4px 0 0 var(--warn); }
+html:not([data-theme="dark"]) .robot-cards li.stopped.health-bad { box-shadow: inset 3px 0 0 #f1c21b, inset 7px 0 0 var(--warn); }
+html:not([data-theme="dark"]) .robot-cards li.bad.health-bad { box-shadow: inset 3px 0 0 var(--bad), inset 7px 0 0 var(--warn); }
 html:not([data-theme="dark"]) .alert-btn:hover { background: #e8e8e8; }
 /* 버튼: 사각 파랑 */
 html:not([data-theme="dark"]) .popup { border-radius: 0; border-top-width: 3px; }
@@ -140,13 +163,14 @@ html:not([data-theme="dark"]) .kpis { background: transparent; gap: 2px; }
 
 /* ==================== 다크 모드: 어두운 남색 관제실 (시안 1) ==================== */
 html[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0a1120;
   --panel: #0f1a2e;
   --text: #e6eefb;
   --muted: #8fa3c0;
   --line: #1f3557;
   --ok: #34d399;
-  --bad: #ff5a6a;
+  --bad: #d92d3f;
   --bad-bg: rgba(255, 90, 106, 0.12);
   --warn: #fbbf24;
   --warn-bg: rgba(251, 191, 36, 0.1);
@@ -159,7 +183,7 @@ html[data-theme="dark"] {
 }
 html[data-theme="dark"] body {
   background: radial-gradient(1200px 600px at 20% -10%, #13284a 0%, transparent 60%), var(--bg);
-  font-family: "Noto Sans KR", system-ui, sans-serif;
+  font-family: "Noto Sans KR", Pretendard, "Malgun Gothic", system-ui, sans-serif;
 }
 /* 위 막대 */
 html[data-theme="dark"] .bar { background: #0b1527; border-bottom: 1px solid var(--line); padding: 12px 20px; }
@@ -259,7 +283,6 @@ html:not([data-theme="dark"]) .icon-btn { width: 48px; height: 48px; border: 0; 
 html:not([data-theme="dark"]) .icon-btn:hover { background: #393939; }
 html:not([data-theme="dark"]) .icon-btn:focus-visible,
 html:not([data-theme="dark"]) .bar-btn:focus-visible { outline: 2px solid #ffffff; outline-offset: -2px; }
-html:not([data-theme="dark"]) .sound-btn.off { color: #f1c21b; }
 html:not([data-theme="dark"]) .conn > .icon-btn { padding: 0; justify-content: center; }
 html:not([data-theme="dark"]) .conn-item.bad .value { color: #ff8389; }
 html:not([data-theme="dark"]) .bar-btn { display: flex; align-items: center; height: 48px; }

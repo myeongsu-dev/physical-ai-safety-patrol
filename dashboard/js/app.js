@@ -843,9 +843,10 @@ function renderTheme() {
   }
   const b = document.getElementById("theme");
   const text = theme === "dark" ? "밝은 화면으로" : "다크 모드";
-  b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${theme === "dark" ? SUN : MOON}</svg><span class="sr-only">${text}</span>`;
+  // 스크린리더용 이름은 "다크 모드"로 고정하고 켜짐은 aria-pressed로 (이름까지 바꾸면 "밝은 화면으로, 눌림"처럼 읽힘)
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${theme === "dark" ? SUN : MOON}</svg><span class="sr-only">다크 모드</span>`;
   b.title = text;
-  b.setAttribute("aria-label", text);
+  b.setAttribute("aria-label", "다크 모드");
   b.setAttribute("aria-pressed", String(theme === "dark"));
 }
 function toggleTheme() {

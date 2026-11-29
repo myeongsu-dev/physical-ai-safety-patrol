@@ -420,6 +420,7 @@ async function bootApp(search, tag, { login } = {}) {
   await app.click({ themeToggle: "1" });
   assert.equal(el("theme").title, "밝은 화면으로");
   assert.equal(el("theme")["aria-pressed"], "true");
+  assert.equal(el("theme")["aria-label"], "다크 모드", "스크린리더 이름은 고정, 켜짐은 aria-pressed");
   assert.match(el("theme").innerHTML, /<circle/);
   await app.click({ themeToggle: "1" });
   assert.equal(el("theme").title, "다크 모드");
