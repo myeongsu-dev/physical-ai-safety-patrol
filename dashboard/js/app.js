@@ -742,8 +742,8 @@ function actionHtml(e) {
     <p class="fire-ask">${others
       ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
       : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
-    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐 (대피 해제)</button>
-    <button type="button" class="check" data-check-cancel="1">취소</button>
+    <button type="button" class="check" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐으로 해제 (대피 해제)</button>
+    <button type="button" class="check false-alarm" data-check-cancel="1">취소</button>
   </div>`;
     }
     // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)

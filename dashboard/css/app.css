@@ -587,6 +587,9 @@ ul { list-style: none; margin: 0; padding: 0; }
 .check-row .check { width: auto; flex: 2 1 0; }
 .check-row .check.false-alarm { flex: 1 1 0; background: var(--panel); color: var(--text); }
 .check-row .check.false-alarm:hover { background: var(--bg); }
+/* 대피 중 불꽃 감지 오탐 확인: 묻는 글은 한 줄 전부, 버튼은 그 아래 (화재 확정 확인과 같은 모양) */
+.check-row.asking { flex-wrap: wrap; padding: 10px; border: 1px solid var(--bad); border-radius: var(--radius); background: var(--bad-bg, #fdecec); }
+.check-row.asking .fire-ask { flex-basis: 100%; }
 
 /* ---------- 정탐률, 경보 이력 더 보기 (관리자 화면) ---------- */
 /* 정탐률: 오른쪽 칸 맨 아래, 작은 글씨 (참고용 정보) */
