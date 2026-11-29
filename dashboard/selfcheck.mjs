@@ -1254,6 +1254,11 @@ class FakeAudioContext {
     pi: { ...good.pi, undervolt: true }, floor_web: "http://192.168.0.141:8090" } });
   assert.deepEqual(bad.problems, ["보드 응답 없음 (마지막 오류 E1)", "카메라 영상 끊김", "Pi 전원 전압 부족"]);
   assert.equal(bad.floorWeb, "http://192.168.0.141:8090");
+  // edge는 board.error를 배열로 보냄 (dog_link.last_error 튜플): 쉼표 없이 띄어 씀
+  const arr = (error) => robotHealth({ health: { ...good, board: { ...good.board, ok: false, error } } }).problems[0];
+  assert.equal(arr(["F", "비전 모듈 없음"]), "보드 응답 없음 (마지막 오류 F 비전 모듈 없음)");
+  assert.equal(arr(["F", null]), "보드 응답 없음 (마지막 오류 F)");
+  assert.equal(arr([]), "보드 응답 없음", "빈 배열이면 오류 없음과 같음");
   // 보드가 괜찮으면 지난 오류는 안 보여 줌
   assert.deepEqual(robotHealth({ health: { ...good, board: { ...good.board, error: "old" } } }).problems, []);
   // Pi가 아닌 곳: pi 값이 모두 null이면 줄을 숨김, undervolt null은 문제 아님

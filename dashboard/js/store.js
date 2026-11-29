@@ -292,9 +292,16 @@ export function connectionSummary(store, now = Date.now()) {
 // 실제로 붙이면 여기서 지우면 된다 (그때부터 false면 경고 색)
 export const HEALTH_NOT_YET = ["model", "thermo"];
 
+// 보드 마지막 오류. edge는 dog_link.last_error 튜플을 그대로 보내 배열(["F", "비전 모듈 없음"])로 오고,
+// 문서 예시 · 가짜 서버는 문자열이다. 배열이면 빈 칸을 빼고 띄어 써서 "F 비전 모듈 없음"으로
+function boardError(err) {
+  if (Array.isArray(err)) return err.filter((x) => x != null && x !== "").join(" ");
+  return err == null ? "" : String(err);
+}
+
 const HEALTH_PARTS = [
   // [칸, ok 값을 꺼내는 함수, 아직 없음일 때 이름, 문제일 때 문구]
-  ["board", (h) => h.board?.ok, "보드", (h) => (h.board?.error ? `보드 응답 없음 (마지막 오류 ${h.board.error})` : "보드 응답 없음")],
+  ["board", (h) => h.board?.ok, "보드", (h) => (boardError(h.board?.error) ? `보드 응답 없음 (마지막 오류 ${boardError(h.board.error)})` : "보드 응답 없음")],
   ["cam", (h) => h.cam?.ok, "카메라", () => "카메라 영상 끊김"],
   ["model", (h) => h.model?.ready, "AI 모델", () => "AI 모델 없음"],
   ["thermo", (h) => h.thermo?.ok, "온도 센서", () => "온도 센서 안 읽힘"],
