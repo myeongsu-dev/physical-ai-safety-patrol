@@ -42,6 +42,11 @@ export const ZONES = {
 const DEFS =
   "<defs>" +
   '<filter id="map-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1444"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+  // 대피 길 둘레의 옅은 초록 번짐 (가로 · 세로 직선은 높이가 0이라 지도 전체 좌표로 잡는다)
+  '<filter id="map-guide-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1444">' +
+  '<feMorphology in="SourceAlpha" operator="dilate" radius="6" result="d"/><feGaussianBlur in="d" stdDeviation="6" result="b"/>' +
+  `<feFlood flood-color="${C.green}" flood-opacity="0.45"/><feComposite in2="b" operator="in" result="g"/>` +
+  '<feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
   `<pattern id="map-grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50,0 H0 V50" fill="none" stroke="${C.grid}" stroke-width="2"/></pattern>` +
   '<pattern id="map-exit" width="18" height="18" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="18" height="18" fill="#0f3a24"/><line x1="0" y1="0" x2="0" y2="18" stroke="#1f7a45" stroke-width="6"/></pattern>' +
   `<pattern id="map-stripe" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="24" height="24" fill="#111"/><rect width="12" height="24" fill="${C.yellow}"/></pattern>` +
@@ -179,13 +184,14 @@ function points(list) {
   return list.map(([x, y]) => `${x},${y}`).join(" ");
 }
 
-// 화재 층. fire: 서버가 확정한 불난 마커 (모르면 null). 마커 둘레를 빨갛게, 위에 "화재"
+// 화재 층. fire: 서버가 확정한 불난 마커 (모르면 null). 마커 둘레를 빨갛게, 아래에 "화재"
+// (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
 export function fireLayer(fire) {
   const p = MARKER_POS[fire];
   if (!p) return "";
   const [x, y] = p;
   return `<circle class="fire-marker" cx="${x}" cy="${y}" r="64" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` +
-    `<text x="${x}" y="${y - 78}" font-size="32" font-weight="700" text-anchor="middle" fill="#ffc2c2" ${HALO}>화재</text>`;
+    `<text x="${x}" y="${y + 106}" font-size="32" font-weight="700" text-anchor="middle" fill="#ffc2c2" ${HALO}>화재</text>`;
 }
 
 // 출구 마커 옆에 비상구 문이 있으면 그 문 (마커 높이가 문 범위 안이고 가까운 쪽)
@@ -198,10 +204,12 @@ function doorFor(marker) {
 }
 
 // 대피 층. evac: { fire, exits: [마커], arrows: [{ marker, dir: N·E·S·W·here·x, exit, path }] }
-//   - 대피 길: 모든 arrows의 path를 합친 통로를 초록 점선으로 (같은 통로는 한 번만)
+//   - 대피 길: 모든 arrows의 path를 합친 통로를 초록 점으로 (같은 통로는 한 번만).
+//     path는 마커 → 출구 순서라 선도 그 순서로 긋고, 점이 출구 쪽으로 흐른다 (theme.css guide-flow)
 //   - 출구: 초록 테두리와 "출구". 옆에 비상구 문이 있으면 문까지 잇는다
 //   - 화살표: 마커마다 출구 쪽 첫 걸음 방향. here(출구)는 화살표 없음
 //   - x: 갈 수 없는 마커 (불난 마커는 화재 층이 따로 그린다)
+const GUIDE_LINE = `fill="none" stroke="${C.green}" stroke-width="14" stroke-dasharray="2 28" stroke-linecap="round" stroke-linejoin="round" filter="url(#map-guide-glow)"`;
 export function guideLayer(evac) {
   if (!evac) return "";
   const arrows = Array.isArray(evac.arrows) ? evac.arrows : [];
@@ -216,7 +224,7 @@ export function guideLayer(evac) {
       drawn.add(key);
       const seg = corridorPoints(path[i], path[i + 1]);
       if (!seg) continue; // 지도 통로로 이어지지 않으면 그리지 않는다
-      s += `<polyline class="guide-path" points="${points(seg)}" fill="none" stroke="${C.green}" stroke-width="10" stroke-dasharray="26 16" stroke-linejoin="round"/>`;
+      s += `<polyline class="guide-path" points="${points(seg)}" ${GUIDE_LINE}/>`;
     }
   }
   for (const e of exits) {
@@ -224,7 +232,7 @@ export function guideLayer(evac) {
     if (!p) continue;
     const door = doorFor(e);
     if (door) {
-      s += `<polyline class="guide-path" points="${points([p, [door.x, p[1]]])}" fill="none" stroke="${C.green}" stroke-width="10" stroke-dasharray="26 16"/>`;
+      s += `<polyline class="guide-path" points="${points([p, [door.x, p[1]]])}" ${GUIDE_LINE}/>`;
     }
     s += `<rect class="guide-exit" x="${p[0] - 40}" y="${p[1] - 40}" width="80" height="80" rx="14" fill="none" stroke="${C.green}" stroke-width="8"/>`;
     s += `<text x="${p[0]}" y="${p[1] + 74}" font-size="30" font-weight="700" text-anchor="middle" fill="${C.green}" ${HALO}>출구</text>`;
