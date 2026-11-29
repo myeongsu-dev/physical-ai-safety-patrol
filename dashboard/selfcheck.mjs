@@ -1302,8 +1302,15 @@ class FakeAudioContext {
   globalThis.AudioContext = FakeAudioContext;
   const app = await bootApp("?fake&admin", "link");
   const { el, fake } = app;
-  await tickWait(550);
+  // 화면을 연 직후 첫 묶음에 온 사람 호출은 울리지 않음 (이미 떠 있던 것)
   await app.click({ sound: "1" });
+  beeps = 0;
+  fake.linkLost("A", 9);
+  await tickWait();
+  assert.equal(el("link-alerts").hidden, false);
+  assert.equal(beeps, 0, "첫 묶음의 사람 호출은 소리 없음");
+  fake.linkBack("A");
+  await tickWait(550);
   beeps = 0;
   fake.robots.B.marker = 3;
   fake.linkLost("B", 1);
@@ -1312,6 +1319,10 @@ class FakeAudioContext {
   assert.match(el("link-alerts").innerHTML, /사람 호출<\/b> MD-2 연결 끊김, 마커 1로 가 주세요/);
   assert.match(el("link-alerts").innerHTML, /마지막으로 본 마커 3/);
   assert.equal(beeps, 2, "사람 호출 경보음 2번");
+  fake._push(fake.linkAlerts.B);
+  await tickWait();
+  assert.equal(beeps, 2, "같은 사람 호출이 다시 와도 안 울림");
+  // 서버는 사람 호출 때 state를 다시 보내지 않으므로(call_human은 끊기기 전 값 false) 카드는 link_alert로 판단
   const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-2<"));
   assert.match(card, /사람 호출 중/);
   assert.match(card, /서버 연결 끊김으로 정지/);

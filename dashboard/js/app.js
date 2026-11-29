@@ -287,7 +287,7 @@ function renderRobots(s, serverOpen, now) {
           <span class="state">${esc(state)}</span></div>
         <div class="place">${esc(robotPlace(msg))}</div>
         ${waiting ? `<div class="wait-reason muted">${esc(HOLD_TEXT.wait)}</div>` : ""}
-        ${msg?.call_human ? `<div class="call-human">사람 호출 중</div>` : ""}
+        ${store.linkAlerts[r.name] || msg?.call_human ? `<div class="call-human">사람 호출 중</div>` : ""}
         ${stop ? `<div class="stop-reason">${esc(stop.reason ?? "현장 확인 필요")}</div>${resumeHtml(r.name, stop)}` : ""}
         <div class="meta">${meta.join(" · ")}</div>
         ${versionLine(msg)}

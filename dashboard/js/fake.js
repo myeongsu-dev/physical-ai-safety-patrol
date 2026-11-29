@@ -390,14 +390,15 @@ export class FakeServer {
   }
 
   // 사람 호출 (이슈 #39): 로봇이 서버와 끊겨 stopMarker에서 멈춤. linkBack으로 내림
+  // 진짜 서버처럼: 멈춘 state(call_human false)가 먼저 오고, 30초 뒤 사람 호출은 link_alert만 온다
   linkLost(name, stopMarker) {
     const r = this.robots[name] || this._pickRobot();
     r.halt("server");
+    this._push(this._stateMsg(r));
     r.callHuman = true;
     const msg = { kind: "link_alert", robot: r.name, marker: r.marker, stop_marker: stopMarker ?? r.marker, online: false, active: true };
     this.linkAlerts[r.name] = msg;
     this._push(msg);
-    this._push(this._stateMsg(r));
     return msg;
   }
 
