@@ -184,14 +184,24 @@ function points(list) {
   return list.map(([x, y]) => `${x},${y}`).join(" ");
 }
 
-// 화재 층. fire: 서버가 확정한 불난 마커 (모르면 null). 마커 둘레를 빨갛게, 아래에 "화재"
-// (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
+// 화재 층. fire: 서버가 확정한 불난 마커 (모르면 null). 마커 둘레를 빨갛게, "화재" 글자는
+//   - 기본은 원 아래 (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
+//   - 아래가 바깥벽이면(15) 원 오른쪽
+//   - 충전 스테이션 안(16)이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
+const FLOOR_BOTTOM = 1128; // 바깥벽 안쪽 선 y (baseMap)
+const DOCK_LEFT = 863;     // 충전 스테이션 왼쪽 x (baseMap)
+function fireLabelAt(x, y) {
+  if (y + 106 <= FLOOR_BOTTOM - 12) return { x, y: y + 106, anchor: "middle" };
+  if (y > FLOOR_BOTTOM) return { x: DOCK_LEFT - 18, y: y + 11, anchor: "end" };
+  return { x: x + 84, y: y + 11, anchor: "start" };
+}
 export function fireLayer(fire) {
   const p = MARKER_POS[fire];
   if (!p) return "";
   const [x, y] = p;
+  const t = fireLabelAt(x, y);
   return `<circle class="fire-marker" cx="${x}" cy="${y}" r="64" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` +
-    `<text x="${x}" y="${y + 106}" font-size="32" font-weight="700" text-anchor="middle" fill="#ffc2c2" ${HALO}>화재</text>`;
+    `<text x="${t.x}" y="${t.y}" font-size="32" font-weight="700" text-anchor="${t.anchor}" fill="#ffc2c2" ${HALO}>화재</text>`;
 }
 
 // 출구 마커 옆에 비상구 문이 있으면 그 문 (마커 높이가 문 범위 안이고 가까운 쪽)

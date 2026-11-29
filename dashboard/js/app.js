@@ -675,7 +675,7 @@ const fireConfirm = { asking: null, pending: false, error: null }; // asking: �
 
 function fireHtml(e) {
   if (e.type !== "flame" || e.checked) return ""; // 해제한(오탐 포함) 지난 경보에는 버튼 없음
-  if (store.mode === "evacuate") return `<p class="fire-done">대피 모드입니다 (화재 확정됨)</p>`;
+  if (store.mode === "evacuate") return ""; // 대피 중임은 위 빨간 띠가 이미 알린다
   const err = fireConfirm.error ? `<p class="error">${esc(fireConfirm.error)}</p>` : "";
   if (fireConfirm.pending) return `<div class="fire-row"><button type="button" class="fire-btn" disabled>보내는 중</button></div>${err}`;
   if (fireConfirm.asking === e.id) {
@@ -751,7 +751,7 @@ function actionHtml(e) {
     <button type="button" class="check" data-popup-close="1" data-evac-view="1">대피 경로 확인</button>
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
   </div>
-  <p class="muted">불이 맞으면 대피 경로를 확인하세요. 불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
+  <p class="muted">불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
   }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
@@ -782,7 +782,14 @@ function noticeEvent(msg, now = Date.now()) {
   if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 있던 경보
-  if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
+  if (msg.type === "flame") {
+    // 불꽃 감지는 최우선: 대기 줄에서 다른 불꽃 감지 뒤 · 다른 경보 앞에 넣고,
+    // 눌러서 보고 있던 팝업(다른 종류)이 있으면 닫아서 바로 보이게 한다 (닫힌 것은 최근 경보에서 다시 볼 수 있음)
+    const flames = alertState.queue.filter((id) => store.events.get(id)?.type === "flame").length;
+    alertState.queue.splice(flames, 0, msg.id);
+    if (alertState.view != null && store.events.get(alertState.view)?.type !== "flame") alertState.view = null;
+    release.asking = null;
+  } else if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
   playAlarm(msg.type);
 }
 

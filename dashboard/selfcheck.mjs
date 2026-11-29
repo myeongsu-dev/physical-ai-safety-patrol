@@ -782,7 +782,8 @@ class FakeAudioContext {
   const fp = el("popup").innerHTML;
   assert.ok(!fp.includes(`data-check="${fire.id}">경보 해제`), "대피 중 불꽃 감지에는 경보 해제 없음");
   assert.match(fp, new RegExp(`data-check="${fire.id}" data-false-alarm="1">오탐</button>`));
-  assert.match(fp, /불이 맞으면 대피 경로를 확인하세요/);
+  assert.ok(!fp.includes("불이 맞으면") && !fp.includes("대피 모드입니다"), "대피 중 팝업 안내 문구는 뺌 (위 빨간 띠가 알림)");
+  assert.match(fp, /불이 아니면 오탐을 누르세요/);
   assert.match(fp, /data-evac-view="1">대피 경로 확인<\/button>/);
   // 오탐은 한 번 더 묻고, 취소하면 그대로
   await app.click({ check: String(fire.id), falseAlarm: "1" });
@@ -844,6 +845,47 @@ class FakeAudioContext {
   assert.ok(!d.includes("data-check"));
   assert.match(d, /<dt>경로<\/dt><dd>A 경로<\/dd>/);
   await app.click({ popupClose: "1" });
+  app.stop();
+}
+
+// ---------- 지도 "화재" 글자 자리: 기본은 원 아래, 아래가 벽이면 오른쪽, 충전 스테이션이면 왼쪽 ----------
+{
+  const { fireLayer } = await import("./js/map.js");
+  const at = (m) => fireLayer(m).match(/<text x="(\d+)" y="(\d+)"[^>]*text-anchor="(\w+)"/).slice(1).join(" ");
+  assert.equal(at(7), "1000 659 middle", "원 아래 (위는 로봇 표시 자리)");
+  assert.equal(at(12), "1000 996 middle");
+  assert.equal(at(15), "1084 1101 start", "아래가 바깥벽이면 오른쪽");
+  assert.equal(at(16), "845 1279 end", "충전 스테이션이면 왼쪽 벽 밖");
+}
+
+// ---------- 불꽃 감지 팝업은 최우선 ----------
+{
+  const app = await bootApp("?fake&admin", "flame-first");
+  const { el, fake } = app;
+  await tickWait(550);
+  const shown = () => (el("popup").innerHTML.match(/data-check="(\d+)"/) || [])[1];
+  const ob = fake.emit("obstacle", "A");
+  const fo = fake.emit("floor_object", "B");
+  await tickWait();
+  assert.equal(shown(), String(ob.id), "먼저 온 경보부터");
+  const f1 = fake.emit("flame", "C");
+  await tickWait();
+  assert.equal(shown(), String(f1.id), "불꽃 감지는 떠 있던 팝업보다 먼저");
+  const f2 = fake.emit("flame", "A");
+  await tickWait();
+  assert.equal(shown(), String(f1.id), "불꽃 감지끼리는 온 순서");
+  await app.click({ popupClose: "1" });
+  assert.equal(shown(), String(f2.id));
+  await app.click({ popupClose: "1" });
+  assert.equal(shown(), String(ob.id), "불꽃 감지를 다 본 뒤 원래 순서");
+  // 눌러서 보던 다른 경보 팝업도 불꽃 감지가 오면 바뀜
+  await app.click({ popupClose: "1" });
+  await app.click({ popupClose: "1" });
+  await app.click({ alert: String(fo.id) });
+  assert.equal(shown(), String(fo.id));
+  const f3 = fake.emit("flame", "B");
+  await tickWait();
+  assert.equal(shown(), String(f3.id), "눌러서 보던 팝업보다도 불꽃 감지 먼저");
   app.stop();
 }
 
@@ -1376,7 +1418,7 @@ class FakeAudioContext {
   assert.equal(fake.mode, "evacuate");
   assert.equal(fake.evac.fire, 6, "불꽃 감지 마커가 불난 곳");
   assert.equal(el("evacuate").hidden, false);
-  assert.match(el("popup").innerHTML, /대피 모드입니다/);
+  assert.match(el("popup").innerHTML, /data-evac-view="1"/, "화재 확정 뒤 팝업은 대피 경로 확인으로 바뀜");
   assert.ok(!el("popup").innerHTML.includes("data-fire="), "대피 중에는 화재 확정 버튼 없음");
   assert.match(el("evacuate-actions").innerHTML, /data-evac-mute="1"/, "경보음을 안 켰어도 대피 소리는 나므로 멈춤 버튼");
   // 마커가 지도에 없는 값이면(보드가 두 마커를 같이 읽은 "12+15" 등) fire 없이 대피
