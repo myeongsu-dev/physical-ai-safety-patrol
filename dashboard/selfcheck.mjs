@@ -767,6 +767,13 @@ class FakeAudioContext {
   assert.match(el("robot-list").innerHTML, /대피 안내/);
   assert.match(el("robot-list").innerHTML, /충전 스테이션/); // C·D는 충전 스테이션에서 대기
   assert.match(el("evacuate-actions").innerHTML, /data-evac="1"/);
+  // 대피 중 불꽃 감지 팝업: 경보 해제 없이 오탐만 (대피 해제가 경보 해제를 대신함)
+  await app.click({ alert: String(fire.id) });
+  const fp = el("popup").innerHTML;
+  assert.ok(!fp.includes(`data-check="${fire.id}">경보 해제`), "대피 중 불꽃 감지에는 경보 해제 없음");
+  assert.match(fp, new RegExp(`data-check="${fire.id}" data-false-alarm="1">오탐</button>`));
+  assert.match(fp, /대피 해제를 누르면 이 경보도 같이 해제됩니다/);
+  await app.click({ popupClose: "1" });
   await app.click({ evac: "1" });
   assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요/);
   await app.click({ evacCancel: "1" });
@@ -777,6 +784,12 @@ class FakeAudioContext {
   assert.equal(fake.mode, "normal");
   assert.equal(el("evacuate").hidden, true);
   assert.equal(el("mode").textContent, "평상시");
+  // 대피 해제와 함께 불꽃 감지 경보도 정탐으로 해제 (요약 칸 · 최근 경보에서 빠짐). 같이 온 과열은 그대로
+  const fev = fake.events.find((x) => x.id === fire.id);
+  assert.equal(fev.checked, true, "대피 해제 때 불꽃 감지도 해제");
+  assert.ok(!fev.false_alarm, "정탐으로");
+  assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`));
+  assert.ok(fake.events.some((x) => x.type === "heat" && !x.checked), "과열은 그대로");
 
   // 경보 이력: 사진이 있으면 "사진 보기" 버튼, 없으면 "사진 없음"
   assert.match(el("history").innerHTML, /사진 없음/);
@@ -794,10 +807,8 @@ class FakeAudioContext {
 
   // 경보 이력: 해제한 경보도 남고, 눌러 보면 팝업에 버튼 없이 "경보 해제"
   assert.match(el("history").innerHTML, new RegExp(`data-alert="${fire.id}"`));
-  assert.match(el("history").innerHTML, /해제 전/);
+  assert.match(el("history").innerHTML, /해제 전/); // 과열은 아직 열려 있음
   assert.match(el("history").innerHTML, /A 경로/);
-  await app.click({ check: String(fire.id) });
-  await tickWait();
   assert.match(el("history").innerHTML, /<td class="state done">경보 해제 <span>\d\d:\d\d:\d\d<\/span><\/td>/);
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`)); // 최근 경보에서는 빠짐
   await app.click({ alert: String(fire.id) });

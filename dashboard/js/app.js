@@ -607,12 +607,30 @@ async function releaseEvac(sure) {
     });
     if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
     // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
-    apply(store, { kind: "mode", mode: (await res.json()).mode });
+    const mode = (await res.json()).mode;
+    apply(store, { kind: "mode", mode });
+    if (mode === "normal") await releaseFlames();
   } catch (err) {
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
     render();
+  }
+}
+
+// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지 경보를 정탐(경보 해제)으로 같이 닫는다.
+// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다.
+// 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
+async function releaseFlames() {
+  const open = [...store.events.values()].filter((e) => e.type === "flame" && !e.checked);
+  for (const e of open) {
+    try {
+      const res = await adminRequest(`/events/${e.id}/check`, { method: "POST" });
+      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+      apply(store, await res.json());
+    } catch (err) {
+      release.error = { id: e.id, text: `대피 해제 때 이 경보를 같이 해제하지 못했습니다 (${err.message})` };
+    }
   }
 }
 
@@ -696,6 +714,13 @@ async function confirmFire(id, sure) {
 function actionHtml(e) {
   if (release.pending === e.id) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
+  }
+  // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김
+  if (e.type === "flame" && store.mode === "evacuate") {
+    return `<div class="check-row">
+    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
+  </div>
+  <p class="muted">위의 대피 해제를 누르면 이 경보도 같이 해제됩니다</p>`;
   }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
