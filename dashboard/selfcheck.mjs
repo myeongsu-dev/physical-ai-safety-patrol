@@ -787,7 +787,7 @@ class FakeAudioContext {
   // 오탐은 한 번 더 묻고, 취소하면 그대로
   await app.click({ check: String(fire.id), falseAlarm: "1" });
   assert.match(el("popup").innerHTML, /오탐으로 해제하면 대피 모드도 해제되어/);
-  await app.click({ check: String(fire.id), cancel: "1" });
+  await app.click({ checkCancel: "1" });
   assert.ok(!el("popup").innerHTML.includes("대피 모드도 해제되어"));
   assert.equal(fake.mode, "evacuate");
   // 대피 경로 확인: 기록 탭에서 열었어도 팝업을 닫고 실시간 관제 지도로

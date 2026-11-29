@@ -743,7 +743,7 @@ function actionHtml(e) {
       ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
       : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐 (대피 해제)</button>
-    <button type="button" class="check" data-check="${e.id}" data-cancel="1">취소</button>
+    <button type="button" class="check" data-check-cancel="1">취소</button>
   </div>`;
     }
     // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)
@@ -1050,7 +1050,7 @@ function closeViewer() {
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle]",
+    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
   if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
@@ -1063,6 +1063,9 @@ function onClick(ev) {
     setTab(t.dataset.tab);
   } else if (t.dataset.fire) {
     confirmFire(Number(t.dataset.fire), t.dataset.sure === "1");
+  } else if (t.dataset.checkCancel) {
+    release.asking = null;
+    render();
   } else if (t.dataset.fireCancel) {
     fireConfirm.asking = null;
     render();
@@ -1126,11 +1129,7 @@ function onClick(ev) {
       });
     }
   } else if (t.dataset.check) {
-    // 오탐 확인의 취소도 data-check에 data-cancel을 붙여 보낸다
-    if (t.dataset.cancel) {
-      release.asking = null;
-      render();
-    } else checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1", t.dataset.sure === "1");
+    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1", t.dataset.sure === "1");
   }
 }
 
