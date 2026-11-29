@@ -782,14 +782,23 @@ class FakeAudioContext {
   const fp = el("popup").innerHTML;
   assert.ok(!fp.includes(`data-check="${fire.id}">경보 해제`), "대피 중 불꽃 감지에는 경보 해제 없음");
   assert.match(fp, new RegExp(`data-check="${fire.id}" data-false-alarm="1">오탐</button>`));
-  assert.match(fp, /오탐을 누르면 대피 모드도 해제됩니다/);
+  assert.match(fp, /불이 맞으면 대피 경로를 확인하세요/);
+  assert.match(fp, /data-evac-view="1">대피 경로 확인<\/button>/);
   // 오탐은 한 번 더 묻고, 취소하면 그대로
   await app.click({ check: String(fire.id), falseAlarm: "1" });
   assert.match(el("popup").innerHTML, /오탐으로 해제하면 대피 모드도 해제되어/);
   await app.click({ check: String(fire.id), cancel: "1" });
   assert.ok(!el("popup").innerHTML.includes("대피 모드도 해제되어"));
   assert.equal(fake.mode, "evacuate");
-  await app.click({ popupClose: "1" });
+  // 대피 경로 확인: 기록 탭에서 열었어도 팝업을 닫고 실시간 관제 지도로
+  await app.click({ tab: "records" });
+  await app.click({ alert: String(fire.id) });
+  await app.click({ popupClose: "1", evacView: "1" });
+  assert.equal(el("shell").className, "shell has-tabs tab-live");
+  // 같은 화재의 경보는 다시 안 뜨고, 다른 마커 과열 같은 다른 경보만 차례로 뜬다
+  for (const id of [fire.id, fire.id - 1]) assert.ok(!el("popup").innerHTML.includes(`data-check="${id}"`), "같은 화재 팝업은 다시 안 뜸");
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}"|data-check="${oldHeat.id}"`));
+  while (!el("popup").hidden) await app.click({ popupClose: "1" });
   await app.click({ evac: "1" });
   assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요/);
   await app.click({ evacCancel: "1" });

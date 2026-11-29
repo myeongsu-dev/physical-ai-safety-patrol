@@ -746,10 +746,12 @@ function actionHtml(e) {
     <button type="button" class="check" data-check="${e.id}" data-cancel="1">취소</button>
   </div>`;
     }
+    // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)
     return `<div class="check-row">
+    <button type="button" class="check" data-popup-close="1" data-evac-view="1">대피 경로 확인</button>
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
   </div>
-  <p class="muted">불이 맞으면 위의 대피 해제로 끝냅니다 (이 경보도 같이 해제). 오탐을 누르면 대피 모드도 해제됩니다</p>`;
+  <p class="muted">불이 맞으면 대피 경로를 확인하세요. 불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
   }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
@@ -1089,7 +1091,17 @@ function onClick(ev) {
   } else if (t.dataset.alert) {
     openPopup(Number(t.dataset.alert));
   } else if (t.dataset.popupClose) {
-    closePopup();
+    if (t.dataset.evacView) {
+      // 같은 화재의 경보(불꽃 감지 · 같은 마커 과열)가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
+      // 다른 경보는 그대로 뜬다
+      const fireIds = new Set(fireEvents().map((x) => x.id));
+      alertState.queue = alertState.queue.filter((id) => !fireIds.has(id));
+      alertState.view = null;
+      release.asking = null;
+      setTab("live");
+      render();
+      document.querySelector?.(".map-panel")?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    } else closePopup();
   } else if (t.dataset.evac) {
     releaseEvac(t.dataset.sure === "1");
   } else if (t.dataset.evacCancel) {
