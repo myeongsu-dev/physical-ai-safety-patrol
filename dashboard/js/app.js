@@ -618,11 +618,22 @@ async function releaseEvac(sure) {
   }
 }
 
-// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지 경보를 정탐(경보 해제)으로 같이 닫는다.
-// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다.
+// 같은 화재로 보는 과열: 열린 불꽃 감지와 같은 마커이고 시각이 FIRE_LINK_SEC 안.
+// 서버 과열 교차 확인은 두 번째 로봇 보고를 90초(server/events.py CHECK_TIMEOUT_S)까지 기다리므로 여유를 둬 2분
+const FIRE_LINK_SEC = 120;
+function fireEvents() {
+  const open = [...store.events.values()].filter((e) => !e.checked);
+  const flames = open.filter((e) => e.type === "flame");
+  const linked = (h) => h.type === "heat" && Number.isInteger(h.marker) &&
+    flames.some((f) => f.marker === h.marker && Math.abs((f.ts ?? 0) - (h.ts ?? 0)) <= FIRE_LINK_SEC);
+  return [...flames, ...open.filter(linked)];
+}
+
+// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지와 같은 화재의 과열 경보를 정탐(경보 해제)으로 같이 닫는다.
+// 대피 중 이 경보들의 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다.
 // 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
 async function releaseFlames() {
-  const open = [...store.events.values()].filter((e) => e.type === "flame" && !e.checked);
+  const open = fireEvents();
   for (const e of open) {
     try {
       const res = await adminRequest(`/events/${e.id}/check`, { method: "POST" });
@@ -715,8 +726,8 @@ function actionHtml(e) {
   if (release.pending === e.id) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
   }
-  // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김
-  if (e.type === "flame" && store.mode === "evacuate") {
+  // 대피 중 불꽃 감지와 같은 화재의 과열: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김
+  if (store.mode === "evacuate" && fireEvents().some((x) => x.id === e.id)) {
     return `<div class="check-row">
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
   </div>

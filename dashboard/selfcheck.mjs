@@ -767,7 +767,17 @@ class FakeAudioContext {
   assert.match(el("robot-list").innerHTML, /대피 안내/);
   assert.match(el("robot-list").innerHTML, /충전 스테이션/); // C·D는 충전 스테이션에서 대기
   assert.match(el("evacuate-actions").innerHTML, /data-evac="1"/);
-  // 대피 중 불꽃 감지 팝업: 경보 해제 없이 오탐만 (대피 해제가 경보 해제를 대신함)
+  // 같은 화재가 아닌 과열 두 개: 다른 마커, 같은 마커지만 10분 전
+  const otherHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker === 1 ? 2 : 1 });
+  const oldHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker, ts: fire.ts - 600 });
+  await tickWait();
+  // 대피 중 불꽃 감지 · 같은 화재 과열 팝업: 경보 해제 없이 오탐만 (대피 해제가 경보 해제를 대신함)
+  await app.click({ alert: String(fire.id - 1) });
+  assert.ok(!el("popup").innerHTML.includes(`data-check="${fire.id - 1}">경보 해제`), "같은 화재의 과열에도 경보 해제 없음");
+  await app.click({ popupClose: "1" });
+  await app.click({ alert: String(otherHeat.id) });
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}">경보 해제`), "다른 마커 과열은 경보 해제 그대로");
+  await app.click({ popupClose: "1" });
   await app.click({ alert: String(fire.id) });
   const fp = el("popup").innerHTML;
   assert.ok(!fp.includes(`data-check="${fire.id}">경보 해제`), "대피 중 불꽃 감지에는 경보 해제 없음");
@@ -784,12 +794,14 @@ class FakeAudioContext {
   assert.equal(fake.mode, "normal");
   assert.equal(el("evacuate").hidden, true);
   assert.equal(el("mode").textContent, "평상시");
-  // 대피 해제와 함께 불꽃 감지 경보도 정탐으로 해제 (요약 칸 · 최근 경보에서 빠짐). 같이 온 과열은 그대로
-  const fev = fake.events.find((x) => x.id === fire.id);
-  assert.equal(fev.checked, true, "대피 해제 때 불꽃 감지도 해제");
-  assert.ok(!fev.false_alarm, "정탐으로");
+  // 대피 해제와 함께 불꽃 감지와 같은 화재의 과열(같은 마커, 2분 안)도 정탐으로 해제 (요약 칸 · 최근 경보에서 빠짐).
+  // 다른 마커의 과열이나 시각이 먼 과열은 그대로
+  for (const x of fake.events.filter((x) => x.type === "flame" || (x.type === "heat" && x.id === fire.id - 1))) {
+    assert.equal(x.checked, true, `대피 해제 때 ${x.type} ${x.id}도 해제`);
+    assert.ok(!x.false_alarm, "정탐으로");
+  }
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`));
-  assert.ok(fake.events.some((x) => x.type === "heat" && !x.checked), "과열은 그대로");
+  for (const id of [otherHeat.id, oldHeat.id]) assert.equal(fake.events.find((x) => x.id === id).checked, false, "같은 화재가 아닌 과열은 그대로");
 
   // 경보 이력: 사진이 있으면 "사진 보기" 버튼, 없으면 "사진 없음"
   assert.match(el("history").innerHTML, /사진 없음/);
