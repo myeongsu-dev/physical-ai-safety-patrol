@@ -630,7 +630,7 @@ function fireEvents() {
 }
 
 // 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지와 같은 화재의 과열 경보를 정탐(경보 해제)으로 같이 닫는다.
-// 대피 중 이 경보들의 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다.
+// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다. 과열은 그 전에 따로 해제해도 된다.
 // 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
 async function releaseFlames() {
   const open = fireEvents();
@@ -726,8 +726,9 @@ function actionHtml(e) {
   if (release.pending === e.id) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
   }
-  // 대피 중 불꽃 감지와 같은 화재의 과열: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김
-  if (store.mode === "evacuate" && fireEvents().some((x) => x.id === e.id)) {
+  // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김.
+  // 과열은 화재가 아닐 수도 있으므로(기계 과열 등) 대피 중에도 경보 해제를 그대로 둔다
+  if (e.type === "flame" && store.mode === "evacuate") {
     return `<div class="check-row">
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
   </div>

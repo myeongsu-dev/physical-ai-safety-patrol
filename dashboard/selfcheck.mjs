@@ -771,9 +771,9 @@ class FakeAudioContext {
   const otherHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker === 1 ? 2 : 1 });
   const oldHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker, ts: fire.ts - 600 });
   await tickWait();
-  // 대피 중 불꽃 감지 · 같은 화재 과열 팝업: 경보 해제 없이 오탐만 (대피 해제가 경보 해제를 대신함)
+  // 과열 팝업은 대피 중에도 경보 해제 그대로 (과열이 꼭 화재는 아님). 불꽃 감지만 오탐만
   await app.click({ alert: String(fire.id - 1) });
-  assert.ok(!el("popup").innerHTML.includes(`data-check="${fire.id - 1}">경보 해제`), "같은 화재의 과열에도 경보 해제 없음");
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${fire.id - 1}">경보 해제`), "같은 화재의 과열도 경보 해제 있음");
   await app.click({ popupClose: "1" });
   await app.click({ alert: String(otherHeat.id) });
   assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}">경보 해제`), "다른 마커 과열은 경보 해제 그대로");
