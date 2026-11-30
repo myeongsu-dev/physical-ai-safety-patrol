@@ -79,9 +79,9 @@ export function baseMap(under = "") {
 
   // 비상구
   s += `<rect x="96" y="500" width="152" height="120" fill="url(#map-exit)" stroke="${C.green}" stroke-width="3"/>`;
-  s += '<text x="172" y="552" font-size="28" font-weight="700" text-anchor="middle" fill="#eafff1">비상구 1</text><path d="M200,585 H140 M140,585 l14,-10 M140,585 l14,10" stroke="#eafff1" stroke-width="4" fill="none"/>';
+  s += '<text class="map-label map-label-exit" x="96" y="486" font-size="28" font-weight="700" text-anchor="start" fill="#eafff1" paint-order="stroke" stroke-width="8" stroke-linejoin="round">비상구 1</text><path d="M200,585 H140 M140,585 l14,-10 M140,585 l14,10" stroke="#eafff1" stroke-width="4" fill="none"/>';
   s += `<rect x="1748" y="500" width="152" height="120" fill="url(#map-exit)" stroke="${C.green}" stroke-width="3"/>`;
-  s += '<text x="1824" y="552" font-size="28" font-weight="700" text-anchor="middle" fill="#eafff1">비상구 2</text><path d="M1796,585 H1856 M1856,585 l-14,-10 M1856,585 l-14,10" stroke="#eafff1" stroke-width="4" fill="none"/>';
+  s += '<text class="map-label map-label-exit" x="1900" y="486" font-size="28" font-weight="700" text-anchor="end" fill="#eafff1" paint-order="stroke" stroke-width="8" stroke-linejoin="round">비상구 2</text><path d="M1796,585 H1856 M1856,585 l-14,-10 M1856,585 l-14,10" stroke="#eafff1" stroke-width="4" fill="none"/>';
 
   // 충전 스테이션
   s += `<rect x="863" y="1163" width="268" height="160" fill="#0d1a2c" stroke="${C.wall}" stroke-width="3" stroke-dasharray="16 10"/>`;
@@ -190,18 +190,20 @@ function points(list) {
 //   - 충전 스테이션 안(16)이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
 const FLOOR_BOTTOM = 1128; // 바깥벽 안쪽 선 y (baseMap)
 const DOCK_LEFT = 863;     // 충전 스테이션 왼쪽 x (baseMap)
+// 글자는 지도 폭에 맞춰 커지므로(css .map-label) 원에서 멀어지는 쪽으로 자라게 기준선을 잡는다
+const FIRE_GAP = 80;       // 마커 중심에서 글자까지 (원 반지름 64 + 테두리)
+const FIRE_ROOM = 90;      // 아래에 글자가 들어갈 자리 (가장 커졌을 때)
 function fireLabelAt(x, y) {
-  if (y + 106 <= FLOOR_BOTTOM - 12) return { x, y: y + 106, anchor: "middle" };
-  if (y > FLOOR_BOTTOM) return { x: DOCK_LEFT - 18, y: y + 11, anchor: "end" };
-  return { x: x + 84, y: y + 11, anchor: "start" };
+  if (y + FIRE_GAP + FIRE_ROOM <= FLOOR_BOTTOM) return `x="${x}" y="${y + FIRE_GAP}" text-anchor="middle" dominant-baseline="hanging"`;
+  if (y > FLOOR_BOTTOM) return `x="${DOCK_LEFT - 18}" y="${y}" text-anchor="end" dominant-baseline="central"`;
+  return `x="${x + FIRE_GAP}" y="${y}" text-anchor="start" dominant-baseline="central"`;
 }
 export function fireLayer(fire) {
   const p = MARKER_POS[fire];
   if (!p) return "";
   const [x, y] = p;
-  const t = fireLabelAt(x, y);
   return `<circle class="fire-marker" cx="${x}" cy="${y}" r="64" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` +
-    `<text x="${t.x}" y="${t.y}" font-size="32" font-weight="700" text-anchor="${t.anchor}" fill="#ffc2c2" ${HALO}>화재</text>`;
+    `<text class="map-label map-label-alert" ${fireLabelAt(x, y)} font-size="32" font-weight="700" fill="#ffc2c2" ${HALO}>화재</text>`;
 }
 
 // 출구 마커 옆에 비상구 문이 있으면 그 문 (마커 높이가 문 범위 안이고 가까운 쪽)
@@ -260,6 +262,38 @@ export function guideLayer(evac) {
     }
   }
   return s;
+}
+
+// 마커 자리를 글로 (경보 팝업의 위치 글). 비상구 앞 · 갈림길 · 충전 스테이션은 이름으로, 나머지는 옆 구역으로
+const PLACE_NAME = { 5: "비상구 1 앞", 9: "비상구 2 앞", 7: "가운데 갈림길 (위)", 12: "가운데 갈림길 (아래)", 15: "충전 스테이션 길", 16: "충전 스테이션" };
+export function markerPlaceText(marker) {
+  const p = MARKER_POS[marker];
+  if (!p) return "";
+  if (PLACE_NAME[marker]) return PLACE_NAME[marker];
+  const [x, y] = p, m = 130;
+  const near = Object.entries(ZONES).filter(([, r]) => x >= r.x - m && x <= r.x + r.w + m && y >= r.y - m && y <= r.y + r.h + m).map(([k]) => k);
+  return near.length ? `${near.join(" · ")} 옆` : "";
+}
+
+// 작은 지도(경보 팝업)의 "경보" 글자 자리. 기본은 원 위 (작은 지도에는 로봇 표시가 없음).
+// 큰 지도의 "화재"는 로봇 표시를 피해 fireLabelAt (원 아래)
+//   15 · 16번: 위에 다른 마커가 가까워 원 왼쪽
+//   5 · 9번(출구): 위에 비상구 이름이 있어 원 아래 ("출구" 글자보다 더 아래)
+// gap: 마커 중심에서 글자까지 거리 (SVG 단위)
+function labelAt(marker, gap) {
+  const [x, y] = MARKER_POS[marker];
+  if (marker === 15 || marker === 16) return `x="${x - gap}" y="${y}" text-anchor="end" dominant-baseline="central"`;
+  if (marker === 5 || marker === 9) return `x="${x}" y="${y + gap + 24}" text-anchor="middle" dominant-baseline="hanging"`;
+  return `x="${x}" y="${y - gap}" text-anchor="middle"`;
+}
+
+// 작은 지도(경보 팝업)의 경보 자리 표시: 빨간 원과 "경보" 글자. 글자는 지도 폭에 맞춰 커진다 (css .map-label)
+export function alertSpot(marker) {
+  const p = MARKER_POS[marker];
+  if (!p) return "";
+  const [x, y] = p;
+  return `<circle cx="${x}" cy="${y}" r="70" fill="none" stroke="#ff4d4d" stroke-width="12"/>` +
+    `<text class="map-label map-label-alert" ${labelAt(marker, 92)} font-size="40" font-weight="700" fill="#ff4d4d" ${HALO}>경보</text>`;
 }
 
 function esc(x) {
