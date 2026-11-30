@@ -370,6 +370,7 @@ function renderRobotLayer(s) {
 const release = {
   pending: null,
   error: null, // { id, text }
+  asking: null, // 대피 중 불꽃 감지 오탐: 대피도 같이 해제되므로 한 번 더 묻고 있는 경보 id
 };
 let alertsKey = null; // 처음 한 번은 꼭 그린다 (경보가 없을 때 "남은 경보가 없습니다")
 
@@ -600,19 +601,53 @@ async function releaseEvac(sure) {
   evac.error = null;
   render();
   try {
-    const res = await adminRequest("/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "normal" }),
-    });
-    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-    // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
-    apply(store, { kind: "mode", mode: (await res.json()).mode });
+    if (await sendNormal()) await releaseFlames();
   } catch (err) {
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
     render();
+  }
+}
+
+// POST /mode normal. 평상시가 되었으면 true
+async function sendNormal() {
+  const res = await adminRequest("/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "normal" }),
+  });
+  if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+  // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
+  const mode = (await res.json()).mode;
+  apply(store, { kind: "mode", mode });
+  return mode === "normal";
+}
+
+// 같은 화재로 보는 과열: 열린 불꽃 감지와 같은 마커이고 시각이 FIRE_LINK_SEC 안.
+// 서버 과열 교차 확인은 두 번째 로봇 보고를 90초(server/events.py CHECK_TIMEOUT_S)까지 기다리므로 여유를 둬 2분
+const FIRE_LINK_SEC = 120;
+function fireEvents() {
+  const open = [...store.events.values()].filter((e) => !e.checked);
+  const flames = open.filter((e) => e.type === "flame");
+  const linked = (h) => h.type === "heat" && Number.isInteger(h.marker) &&
+    flames.some((f) => f.marker === h.marker && Math.abs((f.ts ?? 0) - (h.ts ?? 0)) <= FIRE_LINK_SEC);
+  return [...flames, ...open.filter(linked)];
+}
+
+// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지와 같은 화재의 과열 경보를 정탐(경보 해제)으로 같이 닫는다.
+// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다. 과열은 그 전에 따로 해제해도 된다.
+// 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
+async function releaseFlames() {
+  const open = fireEvents();
+  for (const e of open) {
+    try {
+      const res = await adminRequest(`/events/${e.id}/check`, { method: "POST" });
+      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+      apply(store, await res.json());
+    } catch (err) {
+      release.error = { id: e.id, text: `대피 해제 때 이 경보를 같이 해제하지 못했습니다 (${err.message})` };
+    }
   }
 }
 
@@ -640,7 +675,7 @@ const fireConfirm = { asking: null, pending: false, error: null }; // asking: �
 
 function fireHtml(e) {
   if (e.type !== "flame" || e.checked) return ""; // 해제한(오탐 포함) 지난 경보에는 버튼 없음
-  if (store.mode === "evacuate") return `<p class="fire-done">대피 모드입니다 (화재 확정됨)</p>`;
+  if (store.mode === "evacuate") return ""; // 대피 중임은 위 빨간 띠가 이미 알린다
   const err = fireConfirm.error ? `<p class="error">${esc(fireConfirm.error)}</p>` : "";
   if (fireConfirm.pending) return `<div class="fire-row"><button type="button" class="fire-btn" disabled>보내는 중</button></div>${err}`;
   if (fireConfirm.asking === e.id) {
@@ -697,6 +732,27 @@ function actionHtml(e) {
   if (release.pending === e.id) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
   }
+  // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김.
+  // 과열은 화재가 아닐 수도 있으므로(기계 과열 등) 대피 중에도 경보 해제를 그대로 둔다
+  // 오탐을 누르면 불이 아니었던 것이므로 대피도 같이 해제한다 (다른 불꽃 감지가 남아 있으면 대피 유지). 누르기 전에 한 번 더 묻는다
+  if (e.type === "flame" && store.mode === "evacuate") {
+    if (release.asking === e.id) {
+      const others = otherFlames(e.id).length;
+      return `<div class="check-row asking">
+    <p class="fire-ask">${others
+      ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
+      : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
+    <button type="button" class="check" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐으로 해제 (대피 해제)</button>
+    <button type="button" class="check false-alarm" data-check-cancel="1">취소</button>
+  </div>`;
+    }
+    // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)
+    return `<div class="check-row">
+    <button type="button" class="check" data-popup-close="1" data-evac-view="1">대피 경로 확인</button>
+    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
+  </div>
+  <p class="muted">불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
+  }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
     <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
@@ -726,7 +782,14 @@ function noticeEvent(msg, now = Date.now()) {
   if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 있던 경보
-  if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
+  if (msg.type === "flame") {
+    // 불꽃 감지는 최우선: 대기 줄에서 다른 불꽃 감지 뒤 · 다른 경보 앞에 넣고,
+    // 눌러서 보고 있던 팝업(다른 종류)이 있으면 닫아서 바로 보이게 한다 (닫힌 것은 최근 경보에서 다시 볼 수 있음)
+    const flames = alertState.queue.filter((id) => store.events.get(id)?.type === "flame").length;
+    alertState.queue.splice(flames, 0, msg.id);
+    if (alertState.view != null && store.events.get(alertState.view)?.type !== "flame") alertState.view = null;
+    release.asking = null;
+  } else if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
   playAlarm(msg.type);
 }
 
@@ -800,7 +863,7 @@ function popupFields(e) {
 function renderPopup() {
   const e = currentPopup();
   const wrap = document.getElementById("popup");
-  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error]);
+  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking]);
   syncEvacRepeat();
   if (key === popupKey) return;
   popupKey = key;
@@ -864,6 +927,7 @@ function closePopup() {
   fireConfirm.error = null;
   if (alertState.view != null) alertState.view = null;
   else alertState.queue.shift();
+  release.asking = null;
   render();
 }
 
@@ -923,10 +987,25 @@ function renderSoundButton() {
   b.setAttribute("aria-pressed", String(alarm.enabled));
 }
 
+// 열려 있는 다른 불꽃 감지 경보
+function otherFlames(id) {
+  return [...store.events.values()].filter((x) => x.type === "flame" && !x.checked && x.id !== id);
+}
+
 // falseAlarm: 오탐으로 해제. 서버에 {"false_alarm": true}를 보낸다 (body가 없으면 정탐)
-async function checkAlert(id, falseAlarm = false) {
+// 대피 중 불꽃 감지 오탐: 한 번 더 묻고(sure), 해제한 뒤 남은 불꽃 감지가 없으면 대피도 해제한다.
+// 이때 과열은 같이 닫지 않는다 (불꽃이 오탐이어도 과열은 따로 볼 일일 수 있음)
+async function checkAlert(id, falseAlarm = false, sure = false) {
   const e = store.events.get(id);
   if (!e || release.pending) return;
+  const evacFlame = falseAlarm && e.type === "flame" && store.mode === "evacuate";
+  if (evacFlame && !sure) {
+    release.asking = id;
+    release.error = null;
+    render();
+    return;
+  }
+  release.asking = null;
   release.pending = id;
   release.error = null;
   render();
@@ -942,6 +1021,15 @@ async function checkAlert(id, falseAlarm = false) {
     if (alertState.view === id) alertState.view = null;
   } catch (err) {
     release.error = { id, text: `경보 해제를 보내지 못했습니다 (${err.message})` };
+    release.pending = null;
+    render();
+    return;
+  }
+  try {
+    if (evacFlame && store.mode === "evacuate" && !otherFlames(id).length) await sendNormal();
+  } catch (err) {
+    // 경보는 오탐으로 닫혔고 대피만 남음. 위 막대의 대피 해제로 다시 할 수 있게 거기에 알린다
+    evac.error = `오탐은 해제했지만 대피 해제를 보내지 못했습니다 (${err.message}). 대피 해제를 눌러 주세요`;
   } finally {
     release.pending = null;
     render();
@@ -969,7 +1057,7 @@ function closeViewer() {
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle]",
+    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
   if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
@@ -982,6 +1070,9 @@ function onClick(ev) {
     setTab(t.dataset.tab);
   } else if (t.dataset.fire) {
     confirmFire(Number(t.dataset.fire), t.dataset.sure === "1");
+  } else if (t.dataset.checkCancel) {
+    release.asking = null;
+    render();
   } else if (t.dataset.fireCancel) {
     fireConfirm.asking = null;
     render();
@@ -1010,7 +1101,17 @@ function onClick(ev) {
   } else if (t.dataset.alert) {
     openPopup(Number(t.dataset.alert));
   } else if (t.dataset.popupClose) {
-    closePopup();
+    if (t.dataset.evacView) {
+      // 같은 화재의 경보(불꽃 감지 · 같은 마커 과열)가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
+      // 다른 경보는 그대로 뜬다
+      const fireIds = new Set(fireEvents().map((x) => x.id));
+      alertState.queue = alertState.queue.filter((id) => !fireIds.has(id));
+      alertState.view = null;
+      release.asking = null;
+      setTab("live");
+      render();
+      document.querySelector?.(".map-panel")?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    } else closePopup();
   } else if (t.dataset.evac) {
     releaseEvac(t.dataset.sure === "1");
   } else if (t.dataset.evacCancel) {
@@ -1035,7 +1136,7 @@ function onClick(ev) {
       });
     }
   } else if (t.dataset.check) {
-    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1");
+    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1", t.dataset.sure === "1");
   }
 }
 
