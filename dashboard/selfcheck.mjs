@@ -851,11 +851,12 @@ class FakeAudioContext {
 // ---------- 지도 "화재" 글자 자리: 기본은 원 아래, 아래가 벽이면 오른쪽, 충전 스테이션이면 왼쪽 ----------
 {
   const { fireLayer } = await import("./js/map.js");
-  const at = (m) => fireLayer(m).match(/<text x="(\d+)" y="(\d+)"[^>]*text-anchor="(\w+)"/).slice(1).join(" ");
-  assert.equal(at(7), "1000 659 middle", "원 아래 (위는 로봇 표시 자리)");
-  assert.equal(at(12), "1000 996 middle");
-  assert.equal(at(15), "1084 1101 start", "아래가 바깥벽이면 오른쪽");
-  assert.equal(at(16), "845 1279 end", "충전 스테이션이면 왼쪽 벽 밖");
+  // 글자가 지도 폭에 맞춰 커져도 원에서 멀어지는 쪽으로 자라게 기준선을 잡는다 (아래: hanging, 옆: central)
+  const at = (m) => fireLayer(m).match(/x="(\d+)" y="(\d+)" text-anchor="(\w+)" dominant-baseline="(\w+)"[^>]*>화재/).slice(1).join(" ");
+  assert.equal(at(7), "1000 633 middle hanging", "원 아래 (위는 로봇 표시 자리)");
+  assert.equal(at(12), "1000 970 middle hanging");
+  assert.equal(at(15), "1080 1090 start central", "아래가 바깥벽이면 오른쪽");
+  assert.equal(at(16), "845 1268 end central", "충전 스테이션이면 왼쪽 벽 밖");
 }
 
 // ---------- 불꽃 감지 팝업은 최우선 ----------

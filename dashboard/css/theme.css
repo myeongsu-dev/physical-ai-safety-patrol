@@ -73,8 +73,11 @@ html:not([data-theme="dark"]) {
   --ok: #198038;
   --bad: #da1e28;
   --bad-bg: #fff1f1;
-  --warn: #8e6a00;
-  --warn-bg: #fcf4d6;
+  --bad-strong: #da1e28;
+  /* 주의는 주황 (Carbon orange). 글자 #8a3800 / 바탕 #fff2e8 = 7.2:1 */
+  --warn: #8a3800;
+  --warn-bg: #fff2e8;
+  --warn-line: #ff832b;
   --radius: 0px;
   --accent: #0f62fe;
   --map-bg: #f4f4f4;
@@ -107,12 +110,13 @@ html:not([data-theme="dark"]) {
   --map-fire-text: #a2191f;
   --map-halo: #ffffff;
 }
+/* 밝은 지도에서 화재 · 경보 글자는 진한 빨강 (원래 색은 어두운 지도용 연분홍) */
+html:not([data-theme="dark"]) svg .map-label-alert { fill: var(--bad); }
 html:not([data-theme="dark"]) body { font-family: "IBM Plex Sans KR", "IBM Plex Sans", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
 html:not([data-theme="dark"]) b, html:not([data-theme="dark"]) .kpi b, html:not([data-theme="dark"]) #time, html:not([data-theme="dark"]) .clock { font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; }
 /* Carbon UI shell: 검은 위 막대 */
 html:not([data-theme="dark"]) .bar { background: #161616; color: #f4f4f4; border-bottom: 0; padding: 0 0 0 16px; min-height: 48px; }
 html:not([data-theme="dark"]) h1 { font-size: 14px; font-weight: 400; letter-spacing: 0.01em; }
-html:not([data-theme="dark"]) h1 .brand-title::after { content: " / MechDog"; color: #8d8d8d; }
 /* 화면 이름은 버튼이 아니라 제목 옆 흐린 글자 */
 html:not([data-theme="dark"]) .view-name { border: 0; border-left: 1px solid #525252; color: #a8a8a8; font-size: 14px; font-weight: 400; }
 html:not([data-theme="dark"]) .conn { gap: 0; }
@@ -141,15 +145,17 @@ html:not([data-theme="dark"]) .kpi.group-end { margin-right: 16px; }
 html:not([data-theme="dark"]) .kpi-label { font-size: 12px; letter-spacing: 0.32px; }
 html:not([data-theme="dark"]) .kpi b { font-size: 24px; font-weight: 400; }
 html:not([data-theme="dark"]) .kpi.ok { border-bottom-color: var(--ok); }
-html:not([data-theme="dark"]) .kpi.warn { border-bottom-color: #f1c21b; }
-html:not([data-theme="dark"]) .kpi.bad { border-bottom-color: var(--bad); }
+html:not([data-theme="dark"]) .kpi.warn { border-bottom-color: var(--warn-line); background: var(--warn-bg); }
+html:not([data-theme="dark"]) .kpi.warn .kpi-label { color: var(--warn); }
+html:not([data-theme="dark"]) .kpi.bad { border-bottom-color: var(--bad); background: var(--bad-bg); }
+html:not([data-theme="dark"]) .kpi.bad .kpi-label { color: var(--bad); }
 html:not([data-theme="dark"]) .panel, html:not([data-theme="dark"]) .map-panel { border: 0; border-radius: 0; }
 html:not([data-theme="dark"]) h2 { font-size: 16px; font-weight: 400; }
 html:not([data-theme="dark"]) .map-panel { color: var(--text); }
 html:not([data-theme="dark"]) .legend { background: #ffffff; border-top: 1px solid var(--line); color: var(--muted); }
 html:not([data-theme="dark"]) .level { border-radius: 0; font-weight: 600; }
 html:not([data-theme="dark"]) .robot-cards li { border-radius: 0; border: 0; background: #f4f4f4; }
-html:not([data-theme="dark"]) .robot-cards li.stopped { background: var(--warn-bg); box-shadow: inset 3px 0 0 #f1c21b; }
+html:not([data-theme="dark"]) .robot-cards li.stopped { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn-line); }
 html:not([data-theme="dark"]) .robot-cards li.bad { box-shadow: inset 3px 0 0 var(--bad); }
 /* 로봇 상태(health) 문제 주황 줄: 멈춤 · bad 줄에 가려지지 않게 한 겹 더 */
 html:not([data-theme="dark"]) .robot-cards li.health-bad { box-shadow: inset 4px 0 0 var(--warn); }
@@ -178,17 +184,20 @@ html[data-theme="dark"] {
   --ok: #34d399;
   --bad: #d92d3f;
   --bad-bg: rgba(255, 90, 106, 0.12);
+  /* 흰 글자를 얹는 위험 바탕. #ff5a6a는 흰 글자와 3.0:1이라 진한 빨강 (7.8:1) */
+  --bad-strong: #a2191f;
   --warn: #fbbf24;
   --warn-bg: rgba(251, 191, 36, 0.1);
   --radius: 10px;
   --accent: #38bdf8;
-  --glow: 0 0 0 1px rgba(56, 189, 248, 0.08), 0 8px 24px rgba(0, 0, 0, 0.35);
+  --glow: none;
+  --map-path-glow: none;
   /* 지도는 원래 어두운 화면 그대로, 테두리만 조금 더 밝게 */
   --map-bg: #0b1426;
   --map-floor: #0e1a30;
 }
 html[data-theme="dark"] body {
-  background: radial-gradient(1200px 600px at 20% -10%, #13284a 0%, transparent 60%), var(--bg);
+  background: var(--bg);
   font-family: "Noto Sans KR", Pretendard, "Malgun Gothic", system-ui, sans-serif;
 }
 /* 위 막대 */
@@ -198,8 +207,8 @@ html[data-theme="dark"] .brand-mark { display: block; width: 34px; height: 34px;
 html[data-theme="dark"] .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
 html[data-theme="dark"] .brand-sub { display: block; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0.02em; }
 html[data-theme="dark"] .conn-item .label { color: var(--muted); }
-html[data-theme="dark"] .ok > .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-html[data-theme="dark"] .bad > .dot { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+html[data-theme="dark"] .ok > .dot { background: var(--ok); }
+html[data-theme="dark"] .bad > .dot { background: var(--bad); }
 html[data-theme="dark"] .sound-btn, html[data-theme="dark"] .bar-btn, html[data-theme="dark"] .icon-btn { background: #12203a; border-color: var(--line); color: var(--text); border-radius: 8px; }
 html[data-theme="dark"] .bar-btn:hover, html[data-theme="dark"] .icon-btn:hover { background: #172a4b; }
 html[data-theme="dark"] .sound-btn.off { background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.5); color: var(--warn); }
@@ -210,17 +219,16 @@ html[data-theme="dark"] .tab { justify-content: flex-start; gap: 12px; padding: 
 html[data-theme="dark"] .tab::before { content: ""; width: 20px; height: 20px; flex: none; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
 html[data-theme="dark"] .tab .badge { margin-left: auto; }
 html[data-theme="dark"] .tab:hover { background: #12203a; color: #fff; }
-html[data-theme="dark"] .tab.on { background: linear-gradient(90deg, rgba(56, 189, 248, 0.25), rgba(56, 189, 248, 0.05)); color: #fff; box-shadow: inset 3px 0 0 var(--accent); }
+html[data-theme="dark"] .tab.on { background: #13284a; color: #fff; box-shadow: inset 3px 0 0 var(--accent); }
 /* 요약 줄: 아이콘 + 이름/숫자 */
 html[data-theme="dark"] .kpi {
   position: relative;
   align-items: center;
   padding: 12px 14px 12px 58px;
-  background: linear-gradient(180deg, #11203a, #0e1930);
+  background: var(--panel);
   border: 1px solid var(--line);
   border-left-width: 1px;
   border-radius: 12px;
-  box-shadow: var(--glow);
 }
 html[data-theme="dark"] .kpi::before {
   content: "";
@@ -239,15 +247,17 @@ html[data-theme="dark"] .kpi[data-k="dock"]::before { background: var(--accent);
 html[data-theme="dark"] .kpi-label { color: var(--muted); }
 html[data-theme="dark"] .kpi b { color: #fff; font-size: 24px; }
 html[data-theme="dark"] .kpi.ok { border-color: var(--line); }
-html[data-theme="dark"] .kpi.warn { border-color: rgba(251, 191, 36, 0.7); background: linear-gradient(180deg, rgba(251, 191, 36, 0.14), rgba(251, 191, 36, 0.04)); box-shadow: 0 0 16px rgba(251, 191, 36, 0.18); }
+html[data-theme="dark"] .kpi.warn { border-color: var(--warn); background: #2a2412; }
+html[data-theme="dark"] .kpi.warn .kpi-label { color: var(--warn); }
 html[data-theme="dark"] .kpi.warn::before { background: var(--warn); }
-html[data-theme="dark"] .kpi.bad { border-color: rgba(255, 90, 106, 0.8); background: linear-gradient(180deg, rgba(255, 90, 106, 0.18), rgba(255, 90, 106, 0.05)); box-shadow: 0 0 16px rgba(255, 90, 106, 0.22); }
+html[data-theme="dark"] .kpi.bad { border-color: var(--bad); background: #2e1520; }
+html[data-theme="dark"] .kpi.bad .kpi-label { color: #ff8389; }
 html[data-theme="dark"] .kpi.bad::before { background: var(--bad); }
-html[data-theme="dark"] .kpi-btn:hover { box-shadow: 0 0 0 1px var(--accent), 0 0 18px rgba(56, 189, 248, 0.3); }
+html[data-theme="dark"] .kpi-btn:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 /* 칸 */
-html[data-theme="dark"] .panel { background: linear-gradient(180deg, #0f1b31, #0d172a); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--glow); }
+html[data-theme="dark"] .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
 html[data-theme="dark"] h2 { font-size: 17px; }
-html[data-theme="dark"] .map-panel { border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--glow); }
+html[data-theme="dark"] .map-panel { border: 1px solid var(--line); border-radius: 14px; }
 html[data-theme="dark"] .level.safe { color: var(--ok); border-color: var(--ok); background: rgba(52, 211, 153, 0.1); }
 html[data-theme="dark"] .level.caution { color: var(--warn); border-color: var(--warn); }
 html[data-theme="dark"] .level { border-radius: 10px; }
@@ -263,9 +273,9 @@ html[data-theme="dark"] .photo-btn { border-color: var(--line); color: var(--tex
 html[data-theme="dark"] .stat-table th { color: var(--muted); }
 /* 팝업 · 버튼 */
 html[data-theme="dark"] .popup-wrap { background: rgba(3, 8, 18, 0.7); }
-html[data-theme="dark"] .popup { background: #0f1b31; border: 1px solid var(--line); border-top-width: 4px; border-radius: 14px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); }
+html[data-theme="dark"] .popup { background: #0f1b31; border: 1px solid var(--line); border-top-width: 4px; border-radius: 14px; }
 html[data-theme="dark"] .photo.none { background: #0b1527; border-color: var(--line); }
-html[data-theme="dark"] .popup .check, html[data-theme="dark"] .check { background: linear-gradient(180deg, #2b6de0, #1f55b8); border-color: #3b7cf0; color: #fff; border-radius: 10px; }
+html[data-theme="dark"] .popup .check, html[data-theme="dark"] .check { background: #1f55b8; border-color: #3b7cf0; color: #fff; border-radius: 10px; }
 html[data-theme="dark"] .check-row .check.false-alarm { background: transparent; color: var(--text); border-color: var(--line); }
 html[data-theme="dark"] .popup-close { background: transparent; border-color: var(--line); color: var(--muted); border-radius: 10px; }
 html[data-theme="dark"] .done-text { border-color: var(--line); }
@@ -276,9 +286,11 @@ html[data-theme="dark"] .login input { background: #0b1527; color: var(--text); 
 html[data-theme="dark"] .login-btn { background: var(--accent); border-color: var(--accent); color: #04111d; }
 /* 아이콘 칸은 좁아서 이름 위, 숫자 아래 (참고 이미지처럼) */
 html[data-theme="dark"] .kpi { flex-wrap: wrap; align-content: center; row-gap: 0; }
-html[data-theme="dark"] .kpi-label { flex-basis: 100%; margin-right: 0; font-size: 12px; }
+html[data-theme="dark"] .kpi-label { flex-basis: 100%; margin-right: 0; font-size: 12px; overflow: visible; white-space: normal; word-break: keep-all; text-overflow: clip; }
 /* 탭 글자가 한 줄에 들어가게 */
-html[data-theme="dark"] .shell.has-tabs { grid-template-columns: 200px minmax(0, 1fr); }
+@media (min-width: 901px) {
+  html[data-theme="dark"] .shell.has-tabs { grid-template-columns: 200px minmax(0, 1fr); }
+}
 html[data-theme="dark"] .tab { white-space: nowrap; }
 
 /* ==================== 시안 뒤에 생긴 것들 (아이콘 버튼, 화면 이름, 종류 버튼 · 쪽 번호) ==================== */
@@ -302,3 +314,41 @@ html[data-theme="dark"] .chip.on,
 html[data-theme="dark"] .pg.on { background: var(--accent); border-color: var(--accent); color: #04111d; }
 html[data-theme="dark"] .pg:hover:not(:disabled) { background: #172a4b; }
 html[data-theme="dark"] .hist-box thead th { background: #0f1b31; }
+
+/* ==================== 디자인 리뷰 반영: 좁은 화면 (두 테마 같이) ==================== */
+/* 노트북 폭: 다크 아이콘을 줄여 이름 자리를 만든다 */
+@media (max-width: 1300px) {
+  html[data-theme="dark"] .kpi { padding: 10px 10px 10px 44px; }
+  html[data-theme="dark"] .kpi::before { left: 12px; width: 22px; height: 22px; }
+  html[data-theme="dark"] .kpi b { font-size: 20px; }
+}
+/* 900px 이하: 탭은 위 가로 탭, 본문은 한 열 */
+@media (max-width: 900px) {
+  .shell.has-tabs { grid-template-columns: minmax(0, 1fr); }
+  html:not([data-theme="dark"]) .tabs,
+  html[data-theme="dark"] .tabs { flex-direction: row; min-height: 0; padding: 0 16px; gap: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  html:not([data-theme="dark"]) .tab,
+  html[data-theme="dark"] .tab { flex: 1; justify-content: center; border-radius: 0; padding: 12px; }
+  html:not([data-theme="dark"]) .tab.on,
+  html[data-theme="dark"] .tab.on { box-shadow: inset 0 -3px 0 var(--accent); }
+  html[data-theme="dark"] .tab .badge { margin-left: 6px; }
+  html[data-theme="dark"] .bar { padding: 10px 16px; }
+  /* 밝은 화면 위 막대: 두 줄이 되면 제목 위 여백, 둘째 줄은 위 선으로 나누고 첫 칸 왼쪽 선은 뺀다 */
+  html:not([data-theme="dark"]) .bar { padding: 10px 0 0 16px; gap: 6px; }
+  html:not([data-theme="dark"]) .conn { width: calc(100% + 16px); margin-left: -16px; border-top: 1px solid #393939; }
+  html:not([data-theme="dark"]) .conn > * { min-height: 44px; }
+  html:not([data-theme="dark"]) .conn > :first-child { border-left: 0; }
+  html:not([data-theme="dark"]) .conn > .icon-btn { height: 44px; }
+  html:not([data-theme="dark"]) .bar-btn { height: 44px; }
+  html[data-theme="dark"] h1 { font-size: 18px; }
+  html[data-theme="dark"] .brand-mark { width: 26px; height: 26px; }
+}
+/* 600px 이하: 다크 아이콘을 더 줄이고 여백도 줄여 경보 이름과 건수가 끝까지 보이게 */
+@media (max-width: 600px) {
+  html[data-theme="dark"] .kpi { padding: 8px 8px 8px 34px; border-radius: 8px; }
+  html[data-theme="dark"] .kpi::before { left: 9px; width: 18px; height: 18px; }
+  html[data-theme="dark"] .kpi b { font-size: 18px; }
+  html:not([data-theme="dark"]) .kpi { padding: 8px 10px; }
+  html:not([data-theme="dark"]) .kpi.group-end { margin-right: 0; }
+  html:not([data-theme="dark"]) .kpi b { font-size: 20px; }
+}
