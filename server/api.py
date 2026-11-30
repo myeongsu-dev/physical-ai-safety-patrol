@@ -61,7 +61,7 @@ from fastapi.staticfiles import StaticFiles
 from common import protocol
 from server import dispatch, map_config
 from server.events import EventLog, HeatCheck
-from server.fleet import ALIVE_TOPIC, CALL_HUMAN_SEC, ONLINE_SEC, Fleet
+from server.fleet import ALIVE_TOPIC, CALL_HUMAN_SEC, ONLINE_SEC, START_GRACE_S, Fleet
 from server.traffic import Traffic
 
 log = logging.getLogger("server")
@@ -223,6 +223,13 @@ class Server:
                     log.info("자동 출발 %s 역할 %s", robot, msg["role"])
                     self.send_traffic(self.traffic.departed(robot))
 
+    def safe_tick(self):
+        """1초 타이머가 부름. tick이 한 번 터져도 타이머가 멈추지 않게 (멈추면 alive가 끊겨 로봇이 다 섬)"""
+        try:
+            self.tick()
+        except Exception:
+            log.exception("tick 오류 (다음 초에 다시)")
+
     def send_alive(self):
         """살아 있다는 신호. retain 안 함 (서버가 죽으면 로봇이 바로 알아야 함). 시험용(mqtt=False)은 sent에 안 쌓고 따로"""
         self.alive = {"ts": round(self.clock(), 1), "mode": self.mode}
@@ -248,13 +255,17 @@ class Server:
             self.hub.push({**self.alerts.pop(robot), "online": True, "active": False})
 
     def rejoin(self):
-        """연결이 끊겨 섰다가(hold server) 다시 붙은 로봇을 한 대씩 다시 출발. 오래 끊겼던 로봇은 사람이 직접"""
+        """연결이 끊겨 섰다가(hold server) 다시 붙은 로봇을 한 대씩 다시 출발. 오래 끊겼던 로봇은 사람이 직접.
+        서버를 다시 켜 기록이 없는데 wait으로 서 있는 로봇(교통 정리 · 과열 확인이 세운 것)도 같이:
+        wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬"""
         now = self.clock()
         if now - self.last_rejoin < RESUME_GAP_S:
             return
         for robot in sorted(self.fleet.robots):
             s = self.fleet.robots[robot]
-            if not self.fleet.online(robot) or s.get("hold") != "server" or not self.fleet.in_field(robot) \
+            orphan = s.get("hold") == "wait" and robot not in self.traffic.waiting and robot not in self.heat.busy() \
+                and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait일 수 있음
+            if not self.fleet.online(robot) or not (s.get("hold") == "server" or orphan) or not self.fleet.in_field(robot) \
                     or robot in self.need_human or robot in self.heat.busy() \
                     or now - self.rejoined.get(robot, -1e9) < RESUME_RETRY_S:
                 continue
@@ -347,7 +358,7 @@ def create_app(server):
         async def ticker():
             while True:
                 await asyncio.sleep(1)
-                server.tick()
+                server.safe_tick()
         tick = asyncio.create_task(ticker())
         server.connect()
         yield
@@ -682,6 +693,28 @@ def selfcheck():
         srv.publish("potent/A/cmd", protocol.command("stop"))
         assert {m: v for m, v in srv.traffic.reserved.items() if v["robot"] == "A"} == \
                {m: v for m, v in r.items() if v["robot"] == "A"}
+        # 서버를 다시 켬: 교통 정리 wait으로 서 있던 로봇(기록 없음)도 rejoin으로 출발 (#48 검수)
+        now[0] += 100
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
+        srv.fleet.roles.update({"A": "A", "B": "B"})
+        st("A", 12, "idle", "wait")
+        srv.sent.clear(); srv.tick()
+        assert [t for t, m in srv.sent if m.get("cmd") == "resume"] == ["potent/A/cmd"], srv.sent
+        # 교통 정리가 지금 세워 둔 로봇(기록 있음)은 rejoin이 건드리지 않음
+        now[0] += 100
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
+        srv.fleet.roles.update({"A": "A", "B": "B"})
+        st("A", 14); st("A", 13)                               # A: 13, 다음 12
+        st("B", 16); st("B", 15)                               # B: 다음 12 → wait
+        assert srv.traffic.waiting == {"B": 12}
+        st("B", 15, "idle", "wait")
+        now[0] += START_GRACE_S; st("A", 13)
+        srv.sent.clear(); srv.tick()
+        assert not [m for _, m in srv.sent if m.get("cmd") == "resume"], srv.sent
+        # tick이 터져도 1초 타이머는 계속, 다음 초에 alive를 다시 보냄 (#48 검수)
+        srv.traffic.tick = lambda exclude=(): 1 / 0
+        now[0] += 1; srv.safe_tick()
+        assert srv.alive["ts"] == round(now[0], 1)
         # 관리자 잠금: 비밀번호를 정하면 경보 닫기·출발·명령·모드는 맞는 헤더가 있어야 함
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, admin_password="pw1234", auto_start=False)
         with TestClient(create_app(srv)) as c:
