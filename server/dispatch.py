@@ -188,6 +188,15 @@ if __name__ == "__main__":
     assert p[5]["dir"] == "here"                                          # 출구에 서 있으면 거기서 나감
     p = {a["marker"]: a for a in plan(fire=7)}
     assert p[6]["path"] == [6, 5] and p[8]["path"] == [8, 9] and p[12]["path"] == [12, 13, 14, 9]
+    p = {a["marker"]: a for a in plan(fire=[(6, 7)])}                     # 6-7 사이 길에서 불: 양쪽이 서로 반대로
+    assert danger_zone([(6, 7)]) == {6, 7} and p[6]["path"] == [6, 5] and p[7]["path"] == [7, 8, 9]
+    assert p[2]["path"] == [2, 1, 5] and p[12]["path"] == [12, 13, 14, 9]
+    assert all(not ({6, 7} <= set(a["path"])) for a in p.values())        # 불난 길은 아무도 안 지남
+    for bad in (99, True, "7", (6, 8), [6, 7, 8]):
+        try:
+            fire_item(bad); raise AssertionError(bad)
+        except ValueError:
+            pass
     p = {a["marker"]: a for a in plan(fire=[6, 7])}                       # 불이 번짐: 둘 다 피함
     assert p[6]["dir"] == p[7]["dir"] == "x" and all(not {6, 7} & set(a["path"]) for a in p.values())
     # 로봇 화살표: 북쪽을 보는 로봇에게 동쪽이면 right, 서쪽이면 left, 남쪽(뒤)은 펌웨어에 down이 없어 x
