@@ -392,6 +392,15 @@ export class FakeServer {
     return this._addEvent(r, type);
   }
 
+  // 진짜 서버 POST /photos (robot, ts_ms)처럼: 이미 보낸 경보에 사진을 붙여 같은 id로 다시 보냄 (server #85)
+  attachPhoto(id, url) {
+    const e = this.events.find((x) => x.id === id);
+    if (!e) return null;
+    e.photo = url;
+    this._push({ ...e });
+    return e;
+  }
+
   // 사람 호출 (이슈 #39): 로봇이 서버와 끊겨 stopMarker에서 멈춤. linkBack으로 내림
   // 진짜 서버처럼: 멈춘 state(call_human false)가 먼저 오고, 30초 뒤 사람 호출은 link_alert만 온다
   linkLost(name, stopMarker) {
