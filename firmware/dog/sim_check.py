@@ -52,9 +52,14 @@ class Cam:
 
 
 class Tube:
+    px = set()                      # 켜진 칸 (x, y)
+    def drawBitMap(self, cols):     # 실기: 16개 값, 왼쪽 세로줄부터, 비트 y = y번째 줄. 화면 전체를 바꿈
+        assert len(cols) == 16 and all(0 <= c < 256 for c in cols), cols
+        sent.append("tube bitmap")
+        Tube.px = {(x, y) for x, c in enumerate(cols) for y in range(8) if c >> y & 1}
     def showNum(self, n): sent.append(f"tube {n}")
     def drawStr(self, x, y, s): sent.append(f"tube {s}")
-    def clear(self): sent.append("tube clear")
+    def clear(self): sent.append("tube clear"); Tube.px.clear()
     def setBrightness(self, n): pass
 
 
@@ -268,8 +273,27 @@ assert cmd("L", "num", 88) == "CMD|L|ok|$" and "tube 88" in sent
 assert cmd("L", "text", "Hi") == "CMD|L|ok|$" and sent[:2] == ["tube clear", "tube Hi"]
 assert cmd("L", "blink", 1).startswith("CMD|!|L|")
 # LED 화살표: Pi의 guide 명령 (L|arrow|left), 모르는 방향은 오류
-assert cmd("L", "arrow", "left") == "CMD|L|ok|$" and "tube <" in sent
-assert cmd("L", "arrow", "down") == "CMD|L|ok|$" and "tube v" in sent
+def art(name):
+    return {(x, y) for y, row in enumerate(dt.ARROW_ART[name]) for x, c in enumerate(row) if c == "#"}
+assert all(len(r) == 16 for a in dt.ARROW_ART.values() for r in a) and all(len(a) == 8 for a in dt.ARROW_ART.values())
+assert set(dt.ARROW_ART) == set(dt.ARROWS)
+assert cmd("L", "arrow", "left") == "CMD|L|ok|$" and Tube.px == art("left") and (0, 3) in Tube.px   # 왼쪽 끝이 화살촉
+assert cmd("L", "arrow", "down") == "CMD|L|ok|$" and Tube.px == art("down") and (7, 7) in Tube.px   # 아랫줄(로봇 뒤)이 화살촉
+assert cmd("L", "arrow", "up") == "CMD|L|ok|$" and Tube.px == art("up") and (7, 0) in Tube.px and (7, 7) in Tube.px
+dt.ARROW_FLIP_X = True                                   # 실물에서 좌우가 반대면 뒤집어 그림
+cmd("L", "arrow", "right"); assert Tube.px == art("left"); dt.ARROW_FLIP_X = False
+cmd("L", "arrow", "right"); assert Tube.px == art("right")
+# 꺾는 화살표 8개: 먼저 간 쪽_꺾는 쪽. up_right는 아래에서 올라와(세로 줄) 오른쪽 끝이 화살촉, down_right는 위아래 뒤집은 것
+turns = [a + "_" + b for a in ("up", "down") for b in ("left", "right")] + [a + "_" + b for a in ("left", "right") for b in ("up", "down")]
+assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 15
+for t in turns:
+    assert cmd("L", "arrow", t) == "CMD|L|ok|$" and Tube.px == art(t), t
+flip_y = lambda px: {(x, 7 - y) for x, y in px}
+flip_x = lambda px: {(15 - x, y) for x, y in px}
+assert art("down_right") == flip_y(art("up_right")) and art("up_left") == flip_x(art("up_right"))
+assert art("left_down") == flip_x(flip_y(art("right_up")))
+assert cmd("L", "arrow", "uturn") == "CMD|L|ok|$" and Tube.px == art("uturn") and cmd("L", "arrow", "both") == "CMD|L|ok|$"
+assert (15, 2) in art("up_right") and (3, 7) in art("up_right") and (8, 0) in art("right_up") and (0, 7) in art("right_up")
 assert cmd("L", "arrow", "back").startswith("CMD|!|L|")
 assert cmd("L", "clear") == "CMD|L|ok|$"
 # 음성: A|번호|볼륨, 볼륨은 0~30으로 자름
@@ -287,7 +311,7 @@ cmd("V"); assert not dt.st["alarm"] and "tube clear" in sent
 # 대피 화살표는 2초 감시 뒤 Pi가 돌아오면 다시 뜸 (Pi는 guide를 한 번만 보냄)
 cmd("L", "arrow", "left")
 clock[0] = 14002; dt.tick_watch(); assert "tube E" in sent
-cmd("V"); assert sent[:2] == ["tube clear", "tube <"]  # 지우고 끝내지 않고 화살표를 다시 그림
+cmd("V"); assert sent[:1] == ["tube bitmap"] and Tube.px == art("left")  # 오류 E를 지우고 화살표를 통째로 다시 그림
 cmd("L", "clear")
 # 측정값: 없는 채널(nope)도 자리를 지켜 -1, color는 이벤트로 따로
 sonar_cm[0] = 30.0
