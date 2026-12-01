@@ -70,4 +70,4 @@ MechDog 제어 보드(ESP32 · MicroPython)에 올리는 프로그램입니다. 
 
 - 바닥 카메라로 선 따라가기와 색 마커를 함께 읽을 수 있는지 (지금은 펌웨어가 따로)
 - MP3 모듈이 포트 2(주소 0x7B)에서 잡히는지, 1~2m에서 들리는지. `main.py`는 `Hiwonder_IIC.MP3`·`volume`·`playTrack` 이름으로 가정했으니 실제 이름으로 맞춥니다
-- LED 화살표가 로봇 기준 방향과 맞는지 (LED는 `Hiwonder.Digitaltube`, IO32·IO33. `showNum`·`setBrightness`·`clear`·`drawStr(x, y, 글자)`·`setLedOnOff(x, y, 켜기)`. `setLedOnOff`로 `ARROW_ART` 그림을 찍음, 첫 줄이 로봇 앞이라고 봄. 좌우 · 앞뒤가 반대면 `ARROW_FLIP_X` · `ARROW_FLIP_Y`. 점 찍는 시간도 재 볼 것)
+- LED 화살표가 로봇 기준 방향과 맞는지 (LED는 `Hiwonder.Digitaltube`, IO32·IO33. `showNum`·`setBrightness`·`clear`·`drawStr(x, y, 글자)`·`setLedOnOff(x, y, 켜기)` · `drawBitMap(16개 값)`. 화살표는 `drawBitMap`으로 그림 전체를 한 번에 보냄(약 13 ms). `setLedOnOff`는 점을 켤 때 앞의 점이 지워져 그림에 못 씀. 2026-12-01 로봇 B 실기: `left`가 로봇 왼쪽, 첫 줄이 로봇 머리 쪽으로 나옴. 다른 로봇이 반대면 `ARROW_FLIP_X` · `ARROW_FLIP_Y`)

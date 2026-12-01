@@ -53,9 +53,10 @@ class Cam:
 
 class Tube:
     px = set()                      # 켜진 칸 (x, y)
-    def setLedOnOff(self, x, y, on):
-        assert 0 <= x < 16 and 0 <= y < 8 and on == 1, (x, y, on)
-        Tube.px.add((x, y))
+    def drawBitMap(self, cols):     # 실기: 16개 값, 왼쪽 세로줄부터, 비트 y = y번째 줄. 화면 전체를 바꿈
+        assert len(cols) == 16 and all(0 <= c < 256 for c in cols), cols
+        sent.append("tube bitmap")
+        Tube.px = {(x, y) for x, c in enumerate(cols) for y in range(8) if c >> y & 1}
     def showNum(self, n): sent.append(f"tube {n}")
     def drawStr(self, x, y, s): sent.append(f"tube {s}")
     def clear(self): sent.append("tube clear"); Tube.px.clear()
@@ -310,7 +311,7 @@ cmd("V"); assert not dt.st["alarm"] and "tube clear" in sent
 # 대피 화살표는 2초 감시 뒤 Pi가 돌아오면 다시 뜸 (Pi는 guide를 한 번만 보냄)
 cmd("L", "arrow", "left")
 clock[0] = 14002; dt.tick_watch(); assert "tube E" in sent
-cmd("V"); assert sent[:1] == ["tube clear"] and Tube.px == art("left")  # 지우고 끝내지 않고 화살표를 다시 그림
+cmd("V"); assert sent[:1] == ["tube bitmap"] and Tube.px == art("left")  # 오류 E를 지우고 화살표를 통째로 다시 그림
 cmd("L", "clear")
 # 측정값: 없는 채널(nope)도 자리를 지켜 -1, color는 이벤트로 따로
 sonar_cm[0] = 30.0

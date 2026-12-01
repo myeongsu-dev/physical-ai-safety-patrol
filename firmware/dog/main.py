@@ -295,16 +295,23 @@ ARROW_FLIP_X = False
 ARROW_FLIP_Y = False
 
 
+def arrow_columns(name):
+    """그림을 drawBitMap에 넣을 16개 값으로: 왼쪽 세로줄부터, 값의 비트 y가 y번째 줄 (비트 0 = 첫 줄 = 로봇 앞)"""
+    rows = ARROW_ART[name]
+    cols = [sum(1 << y for y in range(8) if rows[y][x] == "#") for x in range(16)]
+    if ARROW_FLIP_Y:
+        cols = [sum(1 << (7 - y) for y in range(8) if c >> y & 1) for c in cols]
+    return cols[::-1] if ARROW_FLIP_X else cols
+
+
 def draw_arrow(name):
-    """켜는 칸만 점으로 찍음 (화살표 하나에 28~56개). setLedOnOff가 없는 보드면 글자로"""
-    tube.clear()
-    if not hasattr(tube, "setLedOnOff"):
+    """그림 전체를 drawBitMap으로 한 번에 (약 13 ms, 2026-12-01 실기).
+    setLedOnOff는 점 하나를 켤 때 앞의 점이 지워져 그림에 못 씀 (같은 날 실기). drawBitMap이 없는 보드면 글자로"""
+    if not hasattr(tube, "drawBitMap"):
+        tube.clear()
         tube.drawStr(0, 0, ARROWS[name])
         return
-    for y, row in enumerate(ARROW_ART[name]):
-        for x, c in enumerate(row):
-            if c == "#":
-                tube.setLedOnOff(15 - x if ARROW_FLIP_X else x, 7 - y if ARROW_FLIP_Y else y, 1)
+    tube.drawBitMap(arrow_columns(name))
 
 
 def c_led(mode, value=""):
