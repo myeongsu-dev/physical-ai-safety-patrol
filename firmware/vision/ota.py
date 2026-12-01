@@ -199,7 +199,8 @@ def main(args):
     app = app_image(Path(a.bin).read_bytes())
     print("Wi-Fi로 굽기: %s (앱 %d KB) → %s" % (Path(a.bin).name, len(app) // 1024, host))
     t = time.time()
-    print("모듈 답:", request(host, "/update", key, app), "(%.0f초). 모듈이 다시 켜집니다" % (time.time() - t))
+    # 보내기 전체에 걸리는 시간 제한이라 넉넉히 (신호 -70 dBm에서 1 MB에 2분 넘게 걸림, 2026-12-01 로봇 D)
+    print("모듈 답:", request(host, "/update", key, app, timeout=600), "(%.0f초). 모듈이 다시 켜집니다" % (time.time() - t))
 
 
 if __name__ == "__main__":
