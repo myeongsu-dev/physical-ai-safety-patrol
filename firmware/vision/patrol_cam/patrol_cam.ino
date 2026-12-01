@@ -9,6 +9,7 @@
 //   3. ArUco(DICT_4X4_50) 찾기 (항상, aruco_lite.h): 0xB1 7바이트 [찾음 1/0, id, 가운데x, 가운데y(160x120), 한 변(160 기준), 0, 0].
 //      장마다 결과를 메모리에 남겨 http://<이름>.local/marker 로 돌려줌 (주행 뒤 인식률 · 처음 잡은 자리 확인용).
 //   4. Wi-Fi: 저장한 Wi-Fi(최대 4개)를 차례로 시도하고, 20초 동안 못 붙으면 모듈 이름으로 Wi-Fi를 직접 띄운다(192.168.4.1).
+//   5. 기록: 실패 · Wi-Fi 상태 변화를 USB 시리얼에 "INFO|WARNING|ERROR t=켜진 뒤 초 내용" 한 줄로 (logLine). view.py가 시각을 붙여 찍음
 // USB 시리얼 명령 (줄 단위): STREAM 1 / STREAM 0, RAW 1 / RAW 0 (영상에 상자·구역 경계 안 그림, 저장됨),
 //   THR <1~254> (검정 기준 밝기, 저장됨), INFO,
 //   SCAN (보이는 2.4GHz Wi-Fi 목록), WIFI <이름>\t<비밀번호> (목록 맨 앞에 저장, 최대 4개, 이름 없이 WIFI면 모두 지움),
@@ -28,6 +29,7 @@
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "aruco_lite.h"
+#include <stdarg.h>
 
 // ---- 핀 (Hiwonder 비전 모듈 = ESP32-S3-EYE 배치) ----
 #define XCLK_PIN 15
@@ -117,6 +119,18 @@ static volatile int mkId = -1;
 static volatile uint8_t mkLine = 0;
 #define JPG_Q_RAW 80  // raw 영상: 작은 마커 칸이 뭉개지지 않게
 static httpd_handle_t httpd = NULL;
+
+// ---------- 기록 ----------
+// USB 시리얼에 "\n레벨 t=켜진 뒤 초 내용\n" 한 줄. 영상(JPEG)과 같은 통로라 줄바꿈으로 구분하고, 한 번에 써서 다른 태스크 줄과 섞이지 않게.
+// 레벨: INFO 정상 흐름 · WARNING 이상하지만 계속 · ERROR 기능이 안 됨. 날짜 · 시각은 받는 쪽(view.py · 사람)이 붙임
+static void logLine(const char *level, const char *fmt, ...) {
+  char msg[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof msg, fmt, ap);
+  va_end(ap);
+  Serial.printf("\n%s t=%lu %s\n", level, (unsigned long)(millis() / 1000), msg);
+}
 
 // ---------- I2C (MechDog 보드가 readfrom_mem(0x53, 레지스터, 7)로 읽음) ----------
 static void onReceive(int n) {
@@ -348,9 +362,11 @@ static esp_err_t updateHandler(httpd_req_t *req) {
   char hdr[33] = "";
   if (!otaKey[0] || httpd_req_get_hdr_value_str(req, "X-Key", hdr, sizeof(hdr)) != ESP_OK || strcmp(hdr, otaKey)) {
     httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "key");
+    logLine("WARNING", "ota 거부: 키가 없거나 안 맞음");
     return ESP_FAIL;
   }
   if (!Update.begin(req->content_len)) {
+    logLine("ERROR", "ota 시작 실패 (%d B): %s", (int)req->content_len, Update.errorString());
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, Update.errorString());
     return ESP_FAIL;
   }
@@ -361,15 +377,18 @@ static esp_err_t updateHandler(httpd_req_t *req) {
     if (r == HTTPD_SOCK_ERR_TIMEOUT && ++waits < 6) continue;  // 약한 Wi-Fi에서 잠깐 멈추는 건 기다림 (5초 × 6)
     if (r <= 0 || Update.write(buf, r) != (size_t)r) {
       Update.abort();
+      logLine("ERROR", "ota 받기 · 쓰기 실패 (받기 %d, 남은 %d B)", r, left);
       httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "write");
       return ESP_FAIL;
     }
     left -= r; waits = 0;
   }
   if (!Update.end(true)) {
+    logLine("ERROR", "ota 마무리 실패: %s", Update.errorString());
     httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, Update.errorString());
     return ESP_FAIL;
   }
+  logLine("INFO", "ota 끝 (%d B) → 다시 켬", (int)req->content_len);
   httpd_resp_sendstr(req, "ok");
   delay(300);
   ESP.restart();
@@ -483,13 +502,21 @@ static void wifiTick() {
     tryAt = now - NET_TRY_MS;
   }
   if (WiFi.getMode() == WIFI_OFF) return;
-  static bool txpSet = false;
+  static bool txpSet = false, linked = false, apFailed = false;
   if (WiFi.status() == WL_CONNECTED) {
     lostAt = now;
+    if (!linked) {
+      linked = true;
+      logLine("INFO", "wifi 붙음 ssid=%s ip=%s rssi=%d", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    }
     if (!txpSet) { WiFi.setTxPower((wifi_power_t)prefs.getChar("txp", WIFI_POWER_19_5dBm)); txpSet = true; }  // 붙을 때 기본값(80)으로 돌아감 (2026-11-30 INFO)
-    if (apOn) { WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apOn = false; }
+    if (apOn) { WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apOn = false; logLine("INFO", "wifi 직접 띄운 것 끔"); }
   } else {
     txpSet = false;
+    if (linked) {
+      linked = false;
+      logLine("WARNING", "wifi 끊김 → 저장한 %d개를 차례로 다시 시도", netN);
+    }
     if (netN && now - tryAt >= (uint32_t)(apOn ? AP_RETRY_MS : NET_TRY_MS)) {
       tryAt = now;
       next %= netN;
@@ -500,6 +527,9 @@ static void wifiTick() {
       String pw = prefs.getString("appass", "");
       WiFi.mode(WIFI_AP_STA);
       apOn = WiFi.softAP(host, pw.length() >= 8 ? pw.c_str() : NULL);
+      if (apOn) logLine("INFO", "wifi %d초 못 붙음 → 직접 띄움 name=%s ip=%s", AP_AFTER_MS / 1000, host, WiFi.softAPIP().toString().c_str());
+      else if (!apFailed) logLine("ERROR", "wifi 직접 띄우기 실패 name=%s", host);  // 실패하면 loop마다 다시 하므로 처음 한 번만
+      apFailed = !apOn;
       WiFi.setTxPower((wifi_power_t)prefs.getChar("txp", WIFI_POWER_19_5dBm));
     }
   }
@@ -551,13 +581,15 @@ void setup() {
   Wire.onRequest(onRequest);
   Wire.begin((uint8_t)I2C_ADDR, I2C_SDA, I2C_SCL, 100000);
   Serial.printf("\nINFO patrol_cam camera=%s psram=%d thr=%d\n", cam ? "ok" : "FAIL", ESP.getPsramSize(), thr);
+  if (!cam) logLine("ERROR", "카메라 초기화 실패 → 선 · 마커 못 찾음 (레지스터 0, 보드는 선 없음으로 읽음)");
+  if (!shot) logLine("ERROR", "PSRAM 부족: 영상 버퍼 %d B 못 잡음", W * H * 2);
   if (!cam || !shot) return;  // 카메라가 없으면 레지스터는 0으로 둠 (MechDog은 선 못 찾음으로 읽음)
   xTaskCreatePinnedToCore(detectTask, "detect", 8192, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(streamTask, "stream", 8192, NULL, 3, NULL, 0);
   mgray = (uint8_t *)ps_malloc(W * H);
   uint8_t *wb = (uint8_t *)ps_malloc(aruco::workBytes(W, H));
   mlog = (MkLog *)ps_malloc(sizeof(MkLog) * MK_LOG);
-  if (!mgray || !wb || !mlog) { mgray = NULL; Serial.printf("\nINFO marker=FAIL (PSRAM)\n"); return; }
+  if (!mgray || !wb || !mlog) { mgray = NULL; logLine("ERROR", "PSRAM 부족: ArUco 찾기 끔 (0xB1은 못 찾음으로)"); return; }
   mwork = {W, H, (uint32_t *)wb, wb + (W + 1) * (H + 1) * 4, (int32_t *)(wb + (W + 1) * (H + 1) * 4 + W * H)};
   mkReady = xSemaphoreCreateBinary();
   mkFree = xSemaphoreCreateBinary();

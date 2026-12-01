@@ -16,6 +16,7 @@ import getpass
 import json
 import math
 import os
+import re
 import sys
 import urllib.request
 import threading
@@ -155,11 +156,36 @@ def open_port(port):
     return s
 
 
+# 모듈 기록 줄 (patrol_cam.ino logLine · 켤 때 INFO): 영상(JPEG) 사이에 "\n레벨 내용\n"으로 옴
+LOG_LINE = re.compile(rb"\n((?:INFO|WARNING|ERROR) [^\n]{1,200})\n")
+
+
+def module_logs(buf, out=lambda s: print(s, flush=True)):
+    """buf에서 다 온 모듈 기록 줄을 날짜 · 시각을 붙여 찍고, 그 줄을 뺀 나머지를 돌려줌 (split_jpegs가 영상 사이 글을 버리기 전에).
+    shortcut: 줄이 읽기 경계에서 잘리고 뒤에 영상이 없으면 split_jpegs가 버림, 놓치는 줄이 보이면 줄 조각을 따로 모아 둠"""
+    def take(m):
+        out("%s 모듈 %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), m.group(1).decode(errors="replace")))
+        return b"\n"
+    return LOG_LINE.sub(take, buf)
+
+
+def logs_selftest():
+    jpg = b"\xff\xd8a\xff\xd9"
+    got = []
+    rest = module_logs(jpg + b"\nERROR t=3 ota x\n\xff\xd8b\nINFO t=9 wifi", got.append)
+    assert len(got) == 1 and got[0].endswith(" 모듈 ERROR t=3 ota x"), got
+    assert rest.startswith(jpg + b"\n\xff\xd8") and rest.endswith(b"\nINFO t=9 wifi")  # 덜 온 줄은 남김
+    rest = module_logs(rest + " ok\n".encode(), got.append)
+    assert got[1].endswith(" 모듈 INFO t=9 wifi ok") and b"INFO" not in rest
+    assert split_jpegs(rest)[0] == [jpg]  # 영상은 그대로
+    print("logs ok")
+
+
 def reader(read):
     """read()가 주는 바이트에서 JPEG를 잘라 latest에 넣음. read()가 None이면 끝"""
     buf = b""
     while (chunk := read()) is not None:
-        buf += chunk
+        buf = module_logs(buf + chunk)
         frames, buf = split_jpegs(buf)
         for f in frames:
             latest["jpg"], latest["n"] = f, latest["n"] + 1

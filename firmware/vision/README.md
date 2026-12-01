@@ -23,6 +23,7 @@ python firmware/vision/view.py [포트] [--url URL] [--thr N]
 - `--thr N`: 검정 기준 밝기(1~254, 처음 160). 바닥까지 검정으로 잡히면 낮추고, 테이프를 놓치면 올립니다. 모듈에 저장됩니다. USB로만 됩니다.
   - 처음 값 160은 집 바닥에서 임시로 잰 값입니다. 미션맵 바닥·테이프·조명에서 다시 재서 `patrol_cam.ino`의 `THR_DEFAULT`를 고쳐야 합니다.
 - 포트를 안 주면 `.env`의 `VISION_PORT`를 씁니다. 포트는 기기마다 다르니 `python -m edge.hwcheck ports`로 찾습니다. 비전 모듈과 MechDog 보드는 같은 CH340 칩이라 Pi에서는 꽂은 USB 자리로 정해지는 `/dev/serial/by-path/...` 이름이 안 헷갈립니다.
+- 모듈 기록: USB로 받는 동안 모듈이 영상 사이에 보내는 기록 줄을 날짜 · 시각을 붙여 찍습니다 (`2026-12-01 16:20:03 모듈 WARNING t=812 wifi 끊김 → …`). 레벨은 `INFO`(정상 흐름) · `WARNING`(이상하지만 계속) · `ERROR`(기능이 안 됨), `t`는 모듈이 켜진 뒤 초입니다. 카메라 · PSRAM 실패, Wi-Fi 붙음 · 끊김 · 직접 띄움, Wi-Fi로 굽기 거부 · 실패를 남깁니다. Pi에서 `view.py`를 파일로 돌려 두면(`> ~/vision-view.log`) 그대로 기록이 됩니다. Wi-Fi로만 받을 때는 안 보입니다.
 
 ### Wi-Fi 설정 (모듈마다 한 번)
 
