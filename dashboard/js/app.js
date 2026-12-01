@@ -261,7 +261,8 @@ function healthHtml(h) {
   ].filter(Boolean);
   // 항목마다 span: 카드가 좁으면 "·" 사이에서만 줄이 바뀐다
   const items = (list) => list.map((x) => `<span>${esc(x)}</span>`).join(" · ");
-  return `${h.pi.length ? `<div class="health-pi">Pi ${items(h.pi)}</div>` : ""}${
+  const timing = h.timing.map((t) => `<span${t.over ? ' class="over"' : ""}>${esc(t.name)} ${esc(t.text)}</span>`).join(" · ");
+  return `${timing ? `<div class="health-pi health-timing">응답 ${timing}</div>` : ""}${h.pi.length ? `<div class="health-pi">Pi ${items(h.pi)}</div>` : ""}${
     h.notYet.length ? `<div class="health-notyet"><span>아직 없음:</span> ${items(h.notYet)}</div>` : ""}${
     links.length ? `<div class="health-links">${links.join("")}</div>` : ""}`;
 }
@@ -863,9 +864,10 @@ const evacAlarm = { ringing: false, timer: null };
 function noticeEvent(msg, now = Date.now()) {
   if (!admin || msg.kind !== "event" || msg.checked || alertState.seen.has(msg.id)) return;
   alertState.seen.add(msg.id);
-  if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 있던 경보
+  noteDelay(msg, now);
+  if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   if (msg.type === "flame") {
     // 불꽃 감지는 최우선: 대기 줄에서 다른 불꽃 감지 뒤 · 다른 경보 앞에 넣고,
     // 눌러서 보고 있던 팝업(다른 종류)이 있으면 닫아서 바로 보이게 한다 (닫힌 것은 최근 경보에서 다시 볼 수 있음)
@@ -931,6 +933,20 @@ function openPopup(id) {
   render();
 }
 
+// 감지부터 화면까지 (시험 G1, 목표 2초). 새 경보를 받은 순간 Date.now() − ts_ms(Pi가 감지한 시각).
+// 서버가 받은 시각(received_ms)이 있으면 서버까지 걸린 시간도. Pi · 서버 · 이 PC 시계가 서로 달라 참고용.
+// 화면을 연 뒤 새로 온 경보만 (화면을 열 때 이미 있던 경보는 기다린 시간이 섞임)
+const DELAY_GOAL_MS = 2000;
+const delays = new Map(); // 경보 id → { total, server }
+function noteDelay(msg, now) {
+  if (typeof msg.ts_ms !== "number") return;
+  delays.set(msg.id, { total: now - msg.ts_ms, server: typeof msg.received_ms === "number" ? msg.received_ms - msg.ts_ms : null });
+}
+function delayText(d) {
+  const sec = (ms) => `${(ms / 1000).toFixed(1)}초`;
+  return `${sec(d.total)}${d.server != null ? ` (서버까지 ${sec(d.server)})` : ""}${d.total > DELAY_GOAL_MS ? ", 목표 2초 넘음" : ""} · 참고용`;
+}
+
 // 팝업에 보여 줄 값 (관리자 화면). 예전 경보 상세 칸에 있던 것
 function popupFields(e) {
   const rows = [["시각", e.ts ? `${dateText(e.ts * 1000)} ${clock(e.ts * 1000)}` : "-"], ["로봇", robotLabel(e.robot)]];
@@ -941,6 +957,7 @@ function popupFields(e) {
   if (e.conf != null && e.type !== "heat") rows.push(["신뢰도", `${Math.round(e.conf * 100)}%`]);
   if ((e.type === "flame" || e.type === "heat") && e.temp_c != null) rows.push(["온도", `${e.temp_c}°C`]);
   if (e.type === "obstacle" && e.person != null) rows.push(["사람", e.person ? "있음" : "없음"]);
+  if (delays.has(e.id)) rows.push(["감지→화면", delayText(delays.get(e.id))]);
   return `<dl class="fields">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 }
 

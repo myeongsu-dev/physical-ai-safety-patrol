@@ -124,11 +124,12 @@ class FakeRobot {
   health() {
     const f = this.fault;
     return {
-      board: { ok: !f.board, version: "fake", age_s: f.board ? 5.2 : 0.1, line: 80, sonar_cm: Math.round(this.sonar * 10) / 10, error: f.board ? "no reply" : null },
+      board: { ok: !f.board, version: "fake", age_s: f.board ? 5.2 : 0.1, line: 80, sonar_cm: Math.round(this.sonar * 10) / 10, error: f.board ? "no reply" : null,
+        ack_ms: f.board ? null : 40, d_gap_ms: f.board ? 5200 : 60 },
       cam: { ok: !f.cam, fps: f.cam ? 0 : 14, age_s: f.cam ? 6.1 : 0.04 },
-      model: { ready: false, version: null },
+      model: { ready: false, version: null, ms: 85 },
       thermo: { ok: false },
-      pi: { cpu_temp_c: 46.9, cpu_pct: 23, mem_pct: 41, undervolt: !!f.undervolt, throttled: false },
+      pi: { cpu_temp_c: 46.9, cpu_pct: 23, mem_pct: 41, undervolt: !!f.undervolt, throttled: false, loop_ms: 30 },
       web: "http://127.0.0.1:8080",
       floor_web: null,
     };
@@ -441,7 +442,7 @@ export class FakeServer {
     this._push(this._stateMsg(r));
   }
 
-  // 로봇 상태 고장 흉내 (콘솔 fake.healthBad("A", "cam")). part: board · cam · undervolt. healthOk로 되돌림
+  // 로봇 상태 고장 흉내 (콘솔 fake.healthBad("A", "cam")). part: board · cam · undervolt · slow(서버 왕복 650ms). healthOk로 되돌림
   healthBad(name, part) {
     const r = this.robots[name] || this._pickRobot();
     r.fault[part] = true;
@@ -502,7 +503,8 @@ export class FakeServer {
   }
 
   _stateMsg(r) {
-    return { kind: "state", robot: r.name, ...r.state(), call_human: !!r.callHuman, online: true };
+    // rtt_ms: 서버가 계산해 붙이는 왕복 시간 (공통 약속). fake.healthBad(로봇, "slow")면 느리게
+    return { kind: "state", robot: r.name, ...r.state(), call_human: !!r.callHuman, online: true, rtt_ms: r.fault.slow ? 650 : 120 };
   }
 
   _addEvent(r, type, extra = {}) {
@@ -512,6 +514,9 @@ export class FakeServer {
       robot: r.name,
       type,
       ts: Math.floor(Date.now() / 1000),
+      // 공통 약속: ts_ms는 Pi가 감지한 순간, received_ms는 서버가 받은 순간 (가짜는 감지 0.3초 뒤 서버, 그 뒤 바로 화면)
+      ts_ms: Date.now() - 300,
+      received_ms: Date.now() - 50,
       marker: r.marker,
       photo: null,
       ...r.eventFields(type),

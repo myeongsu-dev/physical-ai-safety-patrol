@@ -897,6 +897,30 @@ class FakeAudioContext {
   app.stop();
 }
 
+// ---------- 감지부터 화면까지 (시험 G1): 새 경보 팝업에 참고용으로 ----------
+{
+  const app = await bootApp("?fake&admin", "delay");
+  const { el, fake } = app;
+  await tickWait(550);
+  const ob = fake.emit("obstacle", "A");
+  await tickWait();
+  assert.match(el("popup").innerHTML, /<dt>감지→화면<\/dt><dd>0\.\d초 \(서버까지 0\.\d초\) · 참고용<\/dd>/);
+  await app.click({ popupClose: "1" });
+  // ts_ms가 없는 예전 Pi 경보는 줄 없음
+  const old = fake._addEvent(fake.robots.B, "obstacle", { ts_ms: undefined, received_ms: undefined });
+  await tickWait();
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${old.id}"`));
+  assert.ok(!el("popup").innerHTML.includes("감지→화면"));
+  // 카드 진단 정보에 응답 시간, 느리면 주황 줄과 문구
+  fake.healthBad("A", "slow");
+  await tickWait();
+  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  assert.match(card, /health-bad/);
+  assert.match(card, /서버 응답 느림 \(왕복 650ms\)/);
+  assert.match(card, /<span class="over">서버 왕복 650ms<\/span>/);
+  app.stop();
+}
+
 // ---------- 대피 중 불꽃 감지 오탐 → 대피도 해제 ----------
 {
   const app = await bootApp("?fake&admin", "evac-false");
@@ -1374,6 +1398,19 @@ class FakeAudioContext {
   assert.equal(arr(["F", "비전 모듈 없음"]), "보드 응답 없음 (마지막 오류 F 비전 모듈 없음)");
   assert.equal(arr(["F", null]), "보드 응답 없음 (마지막 오류 F)");
   assert.equal(arr([]), "보드 응답 없음", "빈 배열이면 오류 없음과 같음");
+  // 응답 시간: 오는 칸만 숫자로, 기준(TIMING_LIMITS, 지금은 rtt_ms 500)을 넘으면 상태 문제로
+  {
+    const { TIMING_LIMITS } = await import("./js/store.js");
+    assert.deepEqual(TIMING_LIMITS, { rtt_ms: 500 });
+    const t = robotHealth({ rtt_ms: 120, health: { ...good, board: { ...good.board, age_s: 0.1, ack_ms: 40 }, pi: { ...good.pi, loop_ms: 30 }, model: { ready: false, ms: 85 } } });
+    assert.deepEqual(t.timing.map((x) => `${x.name} ${x.text}`), ["서버 왕복 120ms", "보드 값 0.1초 전", "보드 응답 40ms", "Pi 한 바퀴 30ms", "추론 85ms"]);
+    assert.deepEqual(t.problems, []);
+    const slow = robotHealth({ rtt_ms: 650, health: good });
+    assert.deepEqual(slow.problems, ["서버 응답 느림 (왕복 650ms)"]);
+    assert.equal(slow.timing[0].over, true);
+    assert.deepEqual(robotHealth({ rtt_ms: 90 }).timing.map((x) => x.name), ["서버 왕복"], "health 없이 rtt만 와도 보임");
+    assert.equal(robotHealth({ status: "idle" }), null, "둘 다 없으면 없음");
+  }
   // 보드가 괜찮으면 지난 오류는 안 보여 줌
   assert.deepEqual(robotHealth({ health: { ...good, board: { ...good.board, error: "old" } } }).problems, []);
   // Pi가 아닌 곳: pi 값이 모두 null이면 줄을 숨김, undervolt null은 문제 아님

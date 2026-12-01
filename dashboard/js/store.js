@@ -313,9 +313,23 @@ export function safeLink(url) {
 }
 
 // { problems: [문구], notYet: [이름], pi: ["46.9°C", "CPU 23%", "메모리 41%"] (없으면 []), web, floorWeb } 또는 null (health 없음)
+// 응답 시간 (공통 약속: 서버가 state에 rtt_ms, Pi가 health에 board.age_s · board.ack_ms · pi.loop_ms · model.ms).
+// 진단 정보에 숫자로 보여 주고, 기준을 넘으면 상태 문제처럼 주황 줄과 한 줄 문구.
+// 기준값은 실기 숫자를 보고 정한다. 여기 없는 칸은 숫자만 보여 주고 경고하지 않는다
+export const TIMING_LIMITS = { rtt_ms: 500 };
+const TIMING_PARTS = [
+  // [칸, 값을 꺼내는 함수, 이름, 화면 글자, 넘었을 때 문구]
+  ["rtt_ms", (m) => m.rtt_ms, "서버 왕복", (v) => `${Math.round(v)}ms`, (v) => `서버 응답 느림 (왕복 ${Math.round(v)}ms)`],
+  ["board.age_s", (m) => m.health?.board?.age_s, "보드 값", (v) => `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)}초 전`, (v) => `보드 값이 늦음 (${Math.round(v * 10) / 10}초 전)`],
+  ["board.ack_ms", (m) => m.health?.board?.ack_ms, "보드 응답", (v) => `${Math.round(v)}ms`, (v) => `보드 응답 느림 (${Math.round(v)}ms)`],
+  ["pi.loop_ms", (m) => m.health?.pi?.loop_ms, "Pi 한 바퀴", (v) => `${Math.round(v)}ms`, (v) => `Pi 처리 느림 (한 바퀴 ${Math.round(v)}ms)`],
+  ["model.ms", (m) => m.health?.model?.ms, "추론", (v) => `${Math.round(v)}ms`, (v) => `추론 느림 (${Math.round(v)}ms)`],
+];
+
 export function robotHealth(msg) {
-  const h = msg?.health;
-  if (!h || typeof h !== "object") return null;
+  const hasRtt = typeof msg?.rtt_ms === "number";
+  const h = msg?.health && typeof msg.health === "object" ? msg.health : hasRtt ? {} : null;
+  if (!h) return null;
   const problems = [], notYet = [];
   for (const [part, ok, name, text] of HEALTH_PARTS) {
     if (ok(h) !== false) continue; // 칸이 없거나 true면 문제 아님
@@ -332,5 +346,13 @@ export function robotHealth(msg) {
     num(p.cpu_pct) ? `CPU ${Math.round(p.cpu_pct)}%` : null,
     num(p.mem_pct) ? `메모리 ${Math.round(p.mem_pct)}%` : null,
   ].filter(Boolean);
-  return { problems, notYet, pi, web: safeLink(h.web), floorWeb: safeLink(h.floor_web) };
+  const timing = [];
+  for (const [key, get, name, text, slow] of TIMING_PARTS) {
+    const v = get(msg);
+    if (!num(v)) continue; // 아직 안 보내는 칸은 숨김
+    const over = num(TIMING_LIMITS[key]) && v > TIMING_LIMITS[key];
+    if (over) problems.push(slow(v));
+    timing.push({ name, text: text(v), over });
+  }
+  return { problems, notYet, pi, timing, web: safeLink(h.web), floorWeb: safeLink(h.floor_web) };
 }
