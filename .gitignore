@@ -17,6 +17,7 @@ build/
 
 # 실행 중 생기는 것 (서버 사진·기록)
 server/photos/
+server/logs/
 *.sqlite3
 
 # OS

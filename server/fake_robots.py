@@ -19,7 +19,7 @@ from common import protocol
 from server import map_config
 from server import route
 
-log = logging.getLogger("fake")
+log = logging.getLogger("server.fake")
 
 STATUSES = ("idle", "patrol", "blocked", "heat_check", "go", "guide", "dock")
 MOVING = ("patrol", "go", "dock")
@@ -277,9 +277,11 @@ if __name__ == "__main__":
     p.add_argument("--robots", default="A,B,C,D")
     p.add_argument("--seed", type=int)
     p.add_argument("--selfcheck", action="store_true")
+    p.add_argument("--verbose", action="store_true", help="로그를 DEBUG까지")
     a = p.parse_args()
     if a.selfcheck:
         selfcheck()
     else:
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        from server import logsetup
+        logsetup.setup("fake", a.verbose)
         run(a.host, a.port, a.robots.split(","), a.seed)

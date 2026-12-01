@@ -97,7 +97,8 @@ class Hub:
             for ws in list(self.clients):
                 try:
                     await ws.send_json(msg)
-                except Exception:
+                except Exception as e:
+                    log.info("대시보드 연결 끊김, 보내기 목록에서 뺌: %r", e)
                     self.clients.discard(ws)
 
 
@@ -191,7 +192,7 @@ class Server:
             try:
                 e = self.events.add(robot, msg)
             except ValueError as err:
-                log.warning("%s: %s", robot, err)
+                log.warning("%s 이벤트 버림: %s", robot, err)
                 return
             log.info("이벤트 #%s %s %s", e["id"], robot, e["type"])
             self.hub.push(e)
@@ -434,6 +435,7 @@ def create_app(server):
             with server.lock:
                 sent = server.send_all(server.fleet.assign(robot, role))
         except ValueError as e:
+            log.warning("%s 역할 %s 배정 거부: %s", robot, role, e)
             raise HTTPException(409, str(e))
         return {"sent": sent}
 
@@ -442,6 +444,7 @@ def create_app(server):
         try:
             msg = protocol.command(body.pop("cmd", ""), **body)
         except (ValueError, TypeError) as e:
+            log.warning("%s 명령 거부: %s", robot, e)
             raise HTTPException(400, str(e))
         server.need_human.discard(robot)     # 사람이 보고 직접 명령 → 사람 호출 해제
         return {"sent": server.send_all([(protocol.topic(robot, "cmd"), msg)])}
@@ -451,6 +454,7 @@ def create_app(server):
         try:
             server.set_mode(body.get("mode"))
         except ValueError as e:
+            log.warning("모드 변경 거부: %s", e)
             raise HTTPException(400, str(e))
         return {"mode": server.mode}
 
@@ -747,6 +751,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="관제 서버")
     p.add_argument("--selfcheck", action="store_true")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--verbose", action="store_true", help="server 로그를 DEBUG까지")
     a = p.parse_args()
     if a.selfcheck:
         selfcheck()
@@ -757,9 +762,11 @@ if __name__ == "__main__":
             load_dotenv(ROOT / ".env")
         except ImportError:
             pass
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        from server import logsetup
+        logsetup.setup("server", a.verbose)
         srv = Server(db_path=DB_PATH, host=os.getenv("MQTT_HOST", "localhost"),
                      port=int(os.getenv("MQTT_PORT", "1883")), admin_password=os.getenv("ADMIN_PASSWORD"))
         if not srv.admin_password:
             log.warning("ADMIN_PASSWORD가 없어 관리자 요청을 잠그지 않음 (개발용)")
-        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port)
+        log.info("관제 서버 시작: http://0.0.0.0:%s (기록 %s)", a.port, logsetup.LOG_DIR)
+        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port, log_config=None)  # uvicorn 로그도 같은 형식 · 파일로
