@@ -166,15 +166,20 @@ class Health:
         thr = self.stats.throttled() or {}
         mem = self.stats.mem() or {}
         det = ag.model
+        dg = getattr(ag.dog, "d_gap", None)
         return {
             "board": {"ok": bool(ag.dog.connected) and d_age is not None and d_age <= config.BOARD_OK_S,
                       "version": b.version, "age_s": d_age, "line": b.line, "sonar_cm": b.sonar_cm,
-                      "error": b.last_error},
+                      "error": b.last_error,
+                      "ack_ms": ag.ack_ms,   # 마지막 F → 보드 ok (ms)
+                      "d_gap_ms": dg.max_ms() if dg else None},   # 최근 5초 가장 긴 측정값 D 간격 (받는 스레드에서 잼)
             "cam": self._cam(now),
-            "model": {"ready": bool(det is not None and det.ready), "version": getattr(det, "version", None) if det else None},
+            "model": {"ready": bool(det is not None and det.ready), "version": getattr(det, "version", None) if det else None,
+                      "ms": round(det.ms, 1) if det is not None and isinstance(getattr(det, "ms", None), (int, float)) else None},   # 마지막 추론
             "thermo": {"ok": getattr(ag.thermo, "last", None) is not None},
             "pi": {"cpu_temp_c": self.stats.cpu_temp(), "cpu_pct": self.stats.cpu_pct(), "mem_pct": mem.get("pct"),
-                   "undervolt": thr.get("undervolt_now"), "throttled": thr.get("throttled_now")},
+                   "undervolt": thr.get("undervolt_now"), "throttled": thr.get("throttled_now"),
+                   "loop_ms": ag.loop_ms_max()},   # 최근 5초 가장 오래 걸린 step (추론이 반복을 막는 정도)
             "web": f"http://{ip}:{self.web_port}" if ip and self.web_port else None,
             "floor_web": f"http://{ip}:{self.floor_port}" if ip and floor else None,
         }

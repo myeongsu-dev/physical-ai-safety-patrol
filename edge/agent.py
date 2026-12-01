@@ -47,6 +47,8 @@ PERSON_WAIT_S = 10.0   # F-07: 사람이 이만큼 계속 길을 막고 서 있�
 STREAM_LOST_S = 3.0    # 측정값이 이만큼 안 오면 T를 다시 보냄 (보드가 다시 켜졌을 때)
 
 
+LOOP_WINDOW_S = 5.0   # health.pi.loop_ms: 이 시간 동안 가장 오래 걸린 step
+
 def _same(a, b):
     """마커 비교: 보드는 "7"·7.0, 서버는 7로 줄 수 있음"""
     try:
@@ -95,6 +97,10 @@ class Agent:
         self.resume_to = None     # 막힘·과열·정지가 끝나면 돌아갈 상태
         self.temp_c = None
         self.alive_at = None      # 서버 신호를 마지막으로 받은 시각 (None: 아직 한 번도 못 받음 → 감시 안 함)
+        self.alive_ts_ms = None   # 마지막 서버 신호의 서버 시각(ms). state에 그대로 돌려줌
+        self.alive_rx = None      # 그 신호를 MQTT에서 받은 time.monotonic() (state alive_hold_ms 계산)
+        self.ack_ms = None        # 마지막 F를 보내고 보드 ok가 처리되기까지 (ms)
+        self.loop_ms = collections.deque()  # (time.monotonic(), step 걸린 ms) 최근 LOOP_WINDOW_S
         self.server_lost = False
         self.solo = None          # 단독 모드에서 멈추러 가는 중: {"from": 끊길 때 마커, "by": 늦어도 멈출 시각}
         self.bat_samples = collections.deque()  # (시각, %) 최근 BATTERY_AVG_S 동안의 보드 배터리
@@ -155,6 +161,20 @@ class Agent:
             time.sleep(max(0.0, period - (time.perf_counter() - t)))
 
     def step(self):
+        t0 = time.perf_counter()
+        try:
+            self._step()
+        finally:
+            done = time.monotonic()
+            self.loop_ms.append((done, (time.perf_counter() - t0) * 1000))
+            while self.loop_ms and done - self.loop_ms[0][0] > LOOP_WINDOW_S:
+                self.loop_ms.popleft()
+
+    def loop_ms_max(self):
+        """최근 LOOP_WINDOW_S 동안 가장 오래 걸린 step (ms). 추론 · 사진 저장이 반복을 얼마나 막는지"""
+        return round(max(ms for _, ms in self.loop_ms), 1) if self.loop_ms else None
+
+    def _step(self):
         now = self.clock()
         self._drain(self.dog.inbox, self.on_board)
         self._drain(self.reporter.inbox, self.on_server)
@@ -186,6 +206,9 @@ class Agent:
         return {"marker": self.marker, "status": status, "role": self.role, "battery": self.battery,
                 "sonar_cm": self.board.sonar_cm, "temp_c": self.temp_c, "version": self.version,
                 "hold": self.hold,   # 다시 걷지 않는 이유 (없으면 None → null). 서버는 이것이 None일 때만 자동 출발
+                # 서버 신호 왕복: 서버가 (state 받은 시각 - alive_ts_ms - alive_hold_ms)로 Pi 시계 없이 지연을 잼
+                "alive_ts_ms": self.alive_ts_ms,
+                "alive_hold_ms": None if self.alive_rx is None else round((time.monotonic() - self.alive_rx) * 1000),
                 "health": self.health.snapshot()}   # Pi · 보드 · 카메라 · 센서 상태 (#54, edge/health.py)
 
     # ---------- 움직임 ----------
@@ -328,6 +351,8 @@ class Agent:
     def on_ack(self, name, error):
         """보드 답: CMD|F|ok|$ (error=None) · CMD|!|F|이유|$. 보낸 것(쓰기 성공)과 보드가 받아들인 것을 나눔"""
         if name == "F":
+            if self.await_ack is not None and error is None:
+                self.ack_ms = round((self.clock() - self.await_ack) * 1000)
             self.await_ack = None
             if error is None:
                 if self.status in MOVING and not self.hold and not self.acked:  # 정지 뒤 늦게 온 ok는 무시
@@ -510,6 +535,11 @@ class Agent:
     def on_alive(self, msg):
         """서버가 1초마다 보내는 살아 있다는 신호. 다시 와도 스스로 걷지 않음 (서버가 위치를 보고 resume)"""
         self.alive_at = self.clock()
+        if isinstance(msg, dict):
+            ts_ms, ts = msg.get("ts_ms"), msg.get("ts")
+            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+            self.alive_ts_ms = int(ts_ms) if num(ts_ms) else (round(ts * 1000) if num(ts) else None)
+            self.alive_rx = msg.get("_rx") if num(msg.get("_rx")) else time.monotonic()
         if self.server_lost:
             log.info("서버 신호 다시 옴 → 멈춘 채 서버 resume·patrol을 기다림")
             self.server_lost = False
