@@ -2,6 +2,22 @@
 
 로봇 Pi에서 MechDog을 직접 움직여 선 따라가기 · 걷는 속도 · 도는 속도를 재고 기록을 남깁니다. edge agent 없이 보드에 바로 명령을 보내니, agent가 켜져 있으면 먼저 끕니다.
 
+## Pi 찾기 (MechDog 위 Raspberry Pi 5)
+
+호스트명은 `rpi5`, SSH 사용자는 `pi5`(`ssh pi5@<주소>`)입니다. 주소와 MAC은 저장소에 적지 않습니다.
+
+- 주소는 DHCP라 켤 때마다 바뀔 수 있습니다. 지난번 주소를 그대로 믿지 않습니다.
+- MAC은 흔히 아는 라즈베리파이 앞자리(`b8:27:eb`, `dc:a6:32`, `e4:5f:01`, `d8:3a:dd`, `2c:cf:67`)로 시작하지 않습니다. 제조사 앞자리로 거르면 못 찾습니다. 전체 MAC은 팀 공유 메모(에이전트는 memory MCP에서 "MechDog Pi MAC" 검색)에 있습니다.
+- `pi5`라는 이름으로 ping · ssh하지 않습니다. Tailscale에 있는 다른 기기로 갑니다.
+- 찾는 순서
+  1. 내 PC가 붙은 대역을 확인 (`ipconfig`의 IPv4, 예: `<a.b.c>.x`)
+  2. 그 대역을 ping으로 한 번 깨우고 ARP 표에서 MAC을 찾음 (Windows Git Bash, Windows 표기는 `aa-bb-cc-…`)
+     ```sh
+     NET=<a.b.c>; for i in $(seq 1 254); do (ping -n 1 -w 300 $NET.$i >/dev/null 2>&1 &); done; sleep 3; arp -a | grep -i "<Pi MAC, - 로 이은 것>"
+     ```
+  3. 찾은 주소에서 `ssh pi5@<주소> hostname`이 `rpi5`인지 확인
+- 바닥 카메라(비전 모듈)는 호스트명 `patrol-cam`이고, Pi에서 `patrol-cam.local`이 안 풀리면 같은 방법으로 찾습니다(모듈 MAC도 같은 메모에 있음).
+
 ## Pi에 두는 곳
 
 | 무엇 | 경로 |
