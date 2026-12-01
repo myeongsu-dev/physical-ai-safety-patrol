@@ -117,6 +117,21 @@ class FakeRobot {
     this.sonar = 120;
     this.temp = 24;
     this.hold = null;       // 멈춘 이유 (stop · wait · line ...), 없으면 null
+    this.fault = {};        // 로봇 상태 시험용 고장: { board, cam, undervolt } (fake.healthBad)
+  }
+
+  // edge/health.py와 같은 모양. 지금 로봇처럼 AI 모델 · 온도 센서는 없음(false)
+  health() {
+    const f = this.fault;
+    return {
+      board: { ok: !f.board, version: "fake", age_s: f.board ? 5.2 : 0.1, line: 80, sonar_cm: Math.round(this.sonar * 10) / 10, error: f.board ? "no reply" : null },
+      cam: { ok: !f.cam, fps: f.cam ? 0 : 14, age_s: f.cam ? 6.1 : 0.04 },
+      model: { ready: false, version: null },
+      thermo: { ok: false },
+      pi: { cpu_temp_c: 46.9, cpu_pct: 23, mem_pct: 41, undervolt: !!f.undervolt, throttled: false },
+      web: "http://127.0.0.1:8080",
+      floor_web: null,
+    };
   }
 
   state() {
@@ -129,6 +144,7 @@ class FakeRobot {
       temp_c: Math.round(this.temp * 10) / 10,
       version: "fake",
       hold: this.hold, // 멈춘 이유, 없으면 null (server/fake_robots.py · edge/agent.py와 같게)
+      health: this.health(),
     };
   }
 
@@ -282,6 +298,7 @@ export class FakeServer {
       C: new FakeRobot("C", { battery: 100, role: null, rng: this.rng }),
       D: new FakeRobot("D", { battery: 40, role: null, rng: this.rng }),
     };
+    this.linkAlerts = {}; // 로봇 이름 → active인 link_alert
     if (past > 0) this._seedPast(past);
   }
 
@@ -361,7 +378,13 @@ export class FakeServer {
     }
     if (path === "/mode" && method === "POST") {
       if (!MODES.includes(body.mode)) return jsonResponse(400, { detail: "모르는 모드: " + body.mode });
-      this.setMode(body.mode);
+      // fire: 관리자가 불꽃 감지 팝업에서 화재로 확정한 마커 (서버에 받아 달라고 부탁한 값)
+      // 진짜 서버처럼: 지도에 없는 마커나 normal에 fire를 주면 400
+      if (body.fire != null && (body.mode !== "evacuate" || !Number.isInteger(body.fire) || !(body.fire in MARKERS))) {
+        return jsonResponse(400, { detail: "모르는 fire: " + body.fire });
+      }
+      const fire = body.fire ?? null;
+      this.setMode(body.mode, fire);
       return jsonResponse(200, { mode: this.mode });
     }
     if (path === "/status" && method === "GET") {
@@ -382,6 +405,28 @@ export class FakeServer {
     return this._addEvent(r, type);
   }
 
+  // 사람 호출 (이슈 #39): 로봇이 서버와 끊겨 stopMarker에서 멈춤. linkBack으로 내림
+  // 진짜 서버처럼: 멈춘 state(call_human false)가 먼저 오고, 30초 뒤 사람 호출은 link_alert만 온다
+  linkLost(name, stopMarker) {
+    const r = this.robots[name] || this._pickRobot();
+    r.halt("server");
+    this._push(this._stateMsg(r));
+    r.callHuman = true;
+    const msg = { kind: "link_alert", robot: r.name, marker: r.marker, stop_marker: stopMarker ?? r.marker, online: false, active: true };
+    this.linkAlerts[r.name] = msg;
+    this._push(msg);
+    return msg;
+  }
+
+  linkBack(name) {
+    const r = this.robots[name];
+    if (!r) return;
+    r.callHuman = false;
+    delete this.linkAlerts[r.name];
+    this._push({ kind: "link_alert", robot: r.name, marker: r.marker, stop_marker: r.marker, online: true, active: false });
+    this._push(this._stateMsg(r));
+  }
+
   halt(name, hold = null) {
     const r = this.robots[name] || this._pickRobot();
     r.halt(hold);
@@ -393,6 +438,21 @@ export class FakeServer {
     const r = this.robots[name];
     if (!r) return;
     r.resume();
+    this._push(this._stateMsg(r));
+  }
+
+  // 로봇 상태 고장 흉내 (콘솔 fake.healthBad("A", "cam")). part: board · cam · undervolt. healthOk로 되돌림
+  healthBad(name, part) {
+    const r = this.robots[name] || this._pickRobot();
+    r.fault[part] = true;
+    this._push(this._stateMsg(r));
+    return r.name;
+  }
+
+  healthOk(name) {
+    const r = this.robots[name];
+    if (!r) return;
+    r.fault = {};
     this._push(this._stateMsg(r));
   }
 
@@ -433,6 +493,7 @@ export class FakeServer {
       { kind: "mode", mode: this.mode },
       ...(this.evac ? [this.evac] : []),
       ...this._openEvents(),
+      ...Object.values(this.linkAlerts), // 사람 호출: 붙자마자 active인 것 (서버도 같게 보내 달라고 부탁)
     ];
   }
 
@@ -441,7 +502,7 @@ export class FakeServer {
   }
 
   _stateMsg(r) {
-    return { kind: "state", robot: r.name, ...r.state(), online: true };
+    return { kind: "state", robot: r.name, ...r.state(), call_human: !!r.callHuman, online: true };
   }
 
   _addEvent(r, type, extra = {}) {

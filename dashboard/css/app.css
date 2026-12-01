@@ -7,6 +7,8 @@
   --ok: #1f7a3a;
   --bad: #b3261e;
   --bad-bg: #fbeaea;
+  /* 흰 글자를 얹는 위험 바탕 (대피 띠, 화재 확정, 화재 단계). 흰 글자와 4.5:1 이상 */
+  --bad-strong: #b3261e;
   --warn: #8a5a00;
   --warn-bg: #fff3d6;
   --gap: 8px;
@@ -25,23 +27,28 @@ body {
 h1, h2 { margin: 0; font-weight: 600; }
 h1 { font-size: 18px; }
 h2 { font-size: 15px; margin-bottom: calc(var(--gap) * 1.5); }
+/* 지금 화면 이름. 버튼("기본모드")과 헷갈리지 않게 테두리 없이 제목 옆 흐린 글자로, 세로줄로만 나눈다 */
 .view-name {
-  margin-left: var(--gap);
-  padding: 1px 8px;
-  border: 1px solid var(--text);
-  border-radius: var(--radius);
-  font-size: 13px;
-  font-weight: 600;
-  vertical-align: middle;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 400;
 }
 h2 .sub { color: var(--muted); font-weight: 400; }
 ul { list-style: none; margin: 0; padding: 0; }
 
 /* ---------- 대피 모드: 화면 맨 위에 크게 ---------- */
 .evacuate {
+  /* 스크롤해도, 팝업 · 사진 보기가 떠도 맨 위에 보인다. 팝업 바탕은 이 띠 아래에서 시작 (--evac-h, app.js) */
+  position: sticky;
+  top: 0;
+  z-index: 30;
   padding: calc(var(--gap) * 2);
-  background: var(--bad);
+  background: var(--bad-strong);
   color: #ffffff;
+  word-break: keep-all;
   font-size: 24px;
   font-weight: 700;
   text-align: center;
@@ -58,7 +65,11 @@ ul { list-style: none; margin: 0; padding: 0; }
   color: #ffffff;
   cursor: pointer;
 }
-.evac-btn.sure { background: #ffffff; color: var(--bad); }
+.evac-btn.sure { background: #ffffff; color: var(--bad-strong); }
+/* 대피 지도 보기: 띠 안에서 가장 먼저 눈에 띄게. 대피 해제 · 취소는 작게 */
+.evac-btn.main { background: #ffffff; color: var(--bad-strong); font-weight: 700; }
+.evac-btn.minor { padding: 3px 10px; border-width: 1px; font-size: 14px; font-weight: 400; }
+.evac-confirm { font-size: 14px; font-weight: 400; }
 .evac-btn:disabled { opacity: 0.7; cursor: default; }
 .evac-btn:focus-visible { outline: 3px solid #ffffff; outline-offset: 2px; }
 .evac-error { width: 100%; font-size: 14px; }
@@ -75,7 +86,9 @@ ul { list-style: none; margin: 0; padding: 0; }
   border-bottom: 1px solid var(--line);
 }
 
-.conn { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--gap) * 3); }
+.conn { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--gap) * 1.5); }
+.conn .conn-item { margin-right: calc(var(--gap) * 1.5); }
+.conn .clock { margin-left: calc(var(--gap) * 1.5); }
 .conn-item { display: flex; align-items: center; gap: 6px; }
 .conn-item .label { color: var(--muted); }
 .conn-item .value { font-variant-numeric: tabular-nums; }
@@ -126,7 +139,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .shell.has-tabs { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: start; }
 .tabs {
   position: sticky;
-  top: 0;
+  top: var(--evac-h, 0px);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -153,7 +166,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .tab:hover { background: var(--bg); color: var(--text); }
 .tab.on { background: var(--text); color: #ffffff; }
 .tab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-.badge { min-width: 22px; padding: 1px 7px; border-radius: 11px; background: var(--bad); color: #ffffff; font-size: 12px; text-align: center; }
+.badge { min-width: 22px; padding: 1px 7px; border-radius: 11px; background: var(--bad-strong); color: #ffffff; font-size: 12px; text-align: center; }
 .badge[hidden] { display: none; }
 /* 실시간 관제: 지도 + 오른쪽 칸. 기록: 경보 이력 + 기록 오른쪽 칸 */
 .shell.tab-live .history-panel,
@@ -244,12 +257,6 @@ ul { list-style: none; margin: 0; padding: 0; }
   border: 1px solid #1f3350;
   border-radius: var(--radius);
   overflow: hidden;
-}
-.map-panel h2 {
-  margin: 0;
-  padding: calc(var(--gap) * 1.5) calc(var(--gap) * 2);
-  background: #0d1a2c;
-  border-bottom: 1px solid #1f3350;
 }
 .map-area { padding: var(--gap); }
 .map-area svg { display: block; width: 100%; height: auto; }
@@ -346,7 +353,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 }
 .level.safe { color: var(--ok); border-color: var(--ok); }
 .level.caution { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
-.level.fire { color: #ffffff; border-color: var(--bad); background: var(--bad); }
+.level.fire { color: #ffffff; border-color: var(--bad-strong); background: var(--bad-strong); }
 .level.unknown { color: var(--muted); }
 
 
@@ -372,6 +379,15 @@ ul { list-style: none; margin: 0; padding: 0; }
 .robot-cards .version { margin-top: 2px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .robot-cards .battery.low { color: var(--warn); font-weight: 600; }
 .robot-cards .battery.empty { color: var(--bad); font-weight: 600; }
+/* ---------- 로봇 상태 (health, 이슈 #54): 문제 있으면 카드 왼쪽 주황 줄과 한 줄 문구 ---------- */
+/* 테두리 대신 안쪽 그림자: 테마가 카드 테두리를 없애도 보이게 */
+.robot-cards li.health-bad { box-shadow: inset 4px 0 0 var(--warn); }
+.robot-cards .health-problem { font-size: 13px; color: var(--warn); font-weight: 600; }
+.robot-cards .health-pi { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.robot-cards .health-notyet { font-size: 12px; color: var(--muted); }
+.robot-cards .health-pi > span, .robot-cards .health-notyet > span { white-space: nowrap; }
+.robot-cards .health-links { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
+.robot-cards .health-links a { color: var(--text); }
 
 /* ---------- 최근 경보 ---------- */
 .alerts li {
@@ -425,7 +441,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .error { margin: var(--gap) 0 0; color: var(--bad); font-size: 13px; }
 
 /* ---------- 경보음 켜기 (관리자 화면) ---------- */
-/* 위 막대 버튼(경보음, 관리자 화면 · 기본 화면으로)은 옆의 서버 · 로봇 글자와 같은 크기 */
+/* 위 막대 버튼(경보음, 관리자모드 · 기본모드)은 옆의 서버 · 로봇 글자와 같은 크기 */
 .sound-btn,
 .bar-btn {
   font: inherit;
@@ -436,7 +452,27 @@ ul { list-style: none; margin: 0; padding: 0; }
   color: var(--text);
   cursor: pointer;
 }
-.sound-btn.off { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+/* 아이콘 버튼 (경보음, 다크 모드): 옆 버튼과 같은 높이, 정사각 */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.icon-btn[hidden] { display: none; }
+.icon-btn:hover { background: var(--bg); }
+.icon-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.sound-btn.off { color: var(--muted); }
+.bar-btn { height: 32px; box-sizing: border-box; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .sound-btn:focus-visible,
 .bar-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .bar-btn { display: inline-block; text-decoration: none; font-weight: 600; }
@@ -457,6 +493,8 @@ ul { list-style: none; margin: 0; padding: 0; }
   padding: 16px;
   background: rgba(0, 0, 0, 0.45);
 }
+/* 대피 중에는 띠 아래에서 시작해 띠를 어둡게 덮지 않는다 */
+.popup-wrap { top: var(--evac-h, 0px); }
 .popup-wrap[hidden] { display: none; }
 .popup {
   width: min(720px, 100%);
@@ -494,6 +532,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 .viewer-wrap {
   position: fixed;
   inset: 0;
+  /* 대피 중에는 띠 아래에서 시작 (inset 뒤에 둬야 덮이지 않음) */
+  top: var(--evac-h, 0px);
   z-index: 20;
   display: flex;
   align-items: center;
@@ -502,8 +542,10 @@ ul { list-style: none; margin: 0; padding: 0; }
   background: rgba(0, 0, 0, 0.8);
 }
 .viewer-wrap[hidden] { display: none; }
-.viewer { display: flex; flex-direction: column; align-items: center; gap: var(--gap); max-width: 100%; max-height: 100%; }
-.viewer img { display: block; max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: var(--radius); }
+/* 사진과 닫기 버튼이 띠 아래 남은 높이에 다 들어가게. 사진이 줄어들고 버튼은 그대로 */
+.viewer { display: flex; flex-direction: column; align-items: center; gap: var(--gap); max-width: 100%; max-height: 100%; min-height: 0; }
+.viewer .viewer-close { flex: none; }
+.viewer img { display: block; min-height: 0; max-width: 100%; max-height: calc(100vh - var(--evac-h, 0px) - 32px - 48px); object-fit: contain; border-radius: var(--radius); }
 .viewer-close {
   font: inherit;
   padding: 8px 24px;
@@ -562,6 +604,9 @@ ul { list-style: none; margin: 0; padding: 0; }
 .check-row .check { width: auto; flex: 2 1 0; }
 .check-row .check.false-alarm { flex: 1 1 0; background: var(--panel); color: var(--text); }
 .check-row .check.false-alarm:hover { background: var(--bg); }
+/* 대피 중 불꽃 감지 오탐 확인: 묻는 글은 한 줄 전부, 버튼은 그 아래 (화재 확정 확인과 같은 모양) */
+.check-row.asking { flex-wrap: wrap; padding: 10px; border: 1px solid var(--bad); border-radius: var(--radius); background: var(--bad-bg, #fdecec); }
+.check-row.asking .fire-ask { flex-basis: 100%; }
 
 /* ---------- 정탐률, 경보 이력 더 보기 (관리자 화면) ---------- */
 /* 정탐률: 오른쪽 칸 맨 아래, 작은 글씨 (참고용 정보) */
@@ -625,6 +670,7 @@ ul { list-style: none; margin: 0; padding: 0; }
   border: 0;
   border-radius: var(--radius);
   background: none;
+  color: var(--text);
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -635,3 +681,94 @@ ul { list-style: none; margin: 0; padding: 0; }
 .helmet-btn:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .helmet-photo { color: var(--text); text-decoration: underline; }
 .helmet-photo.none { color: var(--muted); text-decoration: none; }
+
+/* ---------- 경보 이력: 종류 거르기, 표 높이 고정(10줄), 쪽 번호 (안전모 기록도 같은 쪽 번호) ---------- */
+.hist-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 10px; }
+.chip { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text); cursor: pointer; }
+.chip span { color: var(--muted); margin-left: 2px; font-variant-numeric: tabular-nums; }
+.chip.on { background: var(--text); border-color: var(--text); color: var(--panel); }
+.chip.on span { color: inherit; opacity: 0.75; }
+.chip:focus-visible, .pg:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.hist-box { height: 424px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+.hist-box thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.hist-box .history td, .hist-box .history th { padding: 8px 10px; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1; }
+.pg { font: inherit; font-size: 13px; min-width: 32px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); cursor: pointer; }
+.pg:hover:not(:disabled) { background: var(--bg); }
+.pg:disabled { opacity: 0.4; cursor: default; }
+.pg.on { background: var(--text); border-color: var(--text); color: var(--panel); font-weight: 600; }
+.pg-gap { padding: 0 4px; color: var(--muted); }
+.pg-info { margin-left: auto; font-size: 13px; }
+.helmet-panel .pager { margin-top: 8px; }
+.helmet-panel .pg { min-width: 28px; height: 26px; padding: 0 7px; font-size: 12px; }
+
+/* ---------- 불꽃 감지 팝업: 화재 확정 (대피 모드) ---------- */
+.fire-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); margin-bottom: var(--gap); }
+.fire-row.asking { padding: 10px; border: 1px solid var(--bad); border-radius: var(--radius); background: var(--bad-bg, #fdecec); }
+.fire-ask { flex-basis: 100%; margin: 0; color: var(--bad); font-weight: 600; font-size: 14px; }
+.fire-btn { flex: 1; min-height: 44px; padding: 8px 16px; border: 0; border-radius: var(--radius); background: var(--bad-strong); color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.fire-btn:hover:not(:disabled) { filter: brightness(0.92); }
+.fire-btn:disabled { opacity: 0.6; cursor: default; }
+.fire-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.fire-row .check { flex: 0 0 auto; }
+/* 두 번째 단계의 취소는 보조 버튼 (테두리만) */
+.popup .fire-cancel { flex: 0 0 auto; min-height: 44px; padding: 8px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--text); font-weight: 400; }
+.popup .fire-cancel:hover { background: var(--bg); }
+
+/* ---------- 사람 호출 (서버와 끊겨 멈춘 로봇, 이슈 #39) ---------- */
+.link-alerts { margin: 0 0 var(--gap); padding: 10px 14px; border: 1px solid var(--warn); border-left-width: 6px; border-radius: var(--radius); background: var(--warn-bg); color: var(--text); }
+.link-alerts[hidden] { display: none; }
+.link-alerts p { margin: 0; font-size: 15px; }
+.link-alerts p + p { margin-top: 4px; }
+.link-alerts b { color: var(--warn); margin-right: 6px; }
+.robot-cards .call-human { margin-top: 4px; color: var(--warn); font-weight: 700; font-size: 13px; }
+
+/* ==================== 디자인 리뷰 반영 (review/DESIGN_REVIEW.md) ==================== */
+
+/* 대피 지도 보기로 내려왔을 때 지도 제목이 띠에 가리지 않게 */
+.map-panel { scroll-margin-top: calc(var(--evac-h, 0px) + 8px); }
+
+/* 지도 위 글자(비상구, 경보, 화재, 출구): 지도가 작아져도 화면에서 12~13px 아래로 줄지 않게.
+   --k는 SVG 단위를 화면 px로 바꾸는 값 (app.js scaleMapLabels). SVG 안에서 px는 SVG 단위 */
+.map-label { font-size: max(30px, calc(var(--k, 1) * 12px)); stroke: var(--map-bg, #08111f); }
+.fire-ask { word-break: keep-all; }
+/* 비상구 이름은 비상구 상자 위(지도 바탕 위)에 있어 테두리도 지도 바탕색 */
+.map-label-exit { font-size: max(28px, calc(var(--k, 1) * 12px)); stroke: var(--map-bg, #08111f); }
+.map-label-alert { font-size: max(40px, calc(var(--k, 1) * 13px)); }
+
+/* 경보 팝업 머리: 제목, 대기 건수, 시각, 닫기 */
+.popup-head { align-items: center; justify-content: flex-start; }
+.popup-head h2:focus { outline: none; }
+.popup-head h2:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.queue-count { padding: 2px 8px; border: 1px solid var(--text); border-radius: var(--radius); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.popup-time { font-variant-numeric: tabular-nums; }
+.popup .popup-x { margin-left: auto; padding: 4px 12px; border: 1px solid var(--line); background: transparent; color: var(--text); font-size: 14px; }
+.popup .popup-x:hover { background: var(--bg); }
+/* 위치 글은 지도 위, 크게 */
+.popup-where { margin: 0 0 6px; }
+.popup-where .where-main { font-size: 17px; font-weight: 700; }
+.popup-where .where-robot { color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
+
+/* 로봇 카드: 진단 정보(버전, Pi 값, 링크)는 접어 둔다 */
+.diag-btn { display: block; margin-top: 4px; padding: 2px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.diag-btn:hover { color: var(--text); }
+.diag-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.diag[hidden] { display: none; }
+
+@media (max-width: 600px) {
+  /* 경보 4칸은 2열, 로봇 3칸은 한 줄. 이름은 잘리지 않고 필요하면 두 줄 */
+  .kpi { flex: 1 1 calc(50% - 6px); }
+  .kpi.robot-tile { flex: 1 1 calc(33.3% - 6px); }
+  .kpi-label { overflow: visible; white-space: normal; word-break: keep-all; text-overflow: clip; }
+  /* 경보 이력: 시각 · 종류 · 위치 · 해제만. 로봇 · 경로 · 사진은 시각을 눌러 팝업에서 */
+  .history { min-width: 0; }
+  .history th:nth-child(3), .history td:nth-child(3),
+  .history th:nth-child(4), .history td:nth-child(4),
+  .history th:nth-child(7), .history td:nth-child(7) { display: none; }
+  .hist-box { height: auto; max-height: 70vh; }
+  .evacuate { font-size: 20px; padding: 12px; }
+}
+
+/* 대피 지도 보기로 초점을 받는 지도 제목: 마우스로는 테두리 없이, 키보드일 때만 */
+#map-title:focus { outline: none; }
+#map-title:focus-visible { outline: 2px solid var(--accent, #0f62fe); outline-offset: -2px; }

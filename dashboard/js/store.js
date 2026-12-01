@@ -15,7 +15,7 @@ export function robotLabel(name) {
 }
 
 // 이 시간 안에 state가 와야 연결된 것으로 본다. server/fleet.py의 ONLINE_SEC과 같게 둔다
-export const ONLINE_SEC = 5;
+export const ONLINE_SEC = 7;
 
 export function createStore() {
   return {
@@ -32,6 +32,9 @@ export function createStore() {
     // 경보 이력: id → { event, role }. 해제된 경보도 남긴다 (event.checked).
     // 이 화면을 연 뒤에 받은 경보 + 서버에서 꺼내 온 지난 경보(GET /events, loadHistory)
     history: new Map(),
+    // 사람 호출 (이슈 #39): 로봇 이름 → 서버가 보낸 link_alert (active인 것만).
+    // 로봇이 서버와 끊겨 단독 모드로 stop_marker에서 멈추면, 사람이 가서 확인하라고 서버가 보낸다
+    linkAlerts: {},
   };
 }
 
@@ -45,6 +48,9 @@ export function setServer(store, status, now = Date.now()) {
 export function apply(store, msg, now = Date.now()) {
   if (msg.kind === "state") {
     store.robots[msg.robot] = msg;
+    // 사람 호출 띠는 active:false로 내리지만, 대시보드가 끊긴 사이에 풀렸거나 서버가 다시 켜지면
+    // 그 메시지를 못 받는다. state의 call_human이 false면 띠도 내린다 (칸이 없으면 그대로 둠)
+    if (msg.call_human === false) delete store.linkAlerts[msg.robot];
     if (msg.online === false) {
       // 서버가 끊겼다고 알려 준 경우: 화면을 새로 열 때의 첫 묶음, 또는 5초 넘게 state가 안 와서
       // 서버가 한 번 보내 주는 알림 (server/link-status). 이 state의 다른 값은 마지막으로 받은 것
@@ -65,6 +71,11 @@ export function apply(store, msg, now = Date.now()) {
       exits: Array.isArray(msg.exits) ? msg.exits : [],
       arrows: Array.isArray(msg.arrows) ? msg.arrows : [],
     };
+  } else if (msg.kind === "link_alert") {
+    // {"kind": "link_alert", robot, marker, stop_marker, online, active}. active가 false면 내린다
+    if (!msg.robot) return;
+    if (msg.active) store.linkAlerts[msg.robot] = { ...msg, since: store.linkAlerts[msg.robot]?.since ?? now };
+    else delete store.linkAlerts[msg.robot];
   } else if (msg.kind === "event") {
     if (msg.checked) store.events.delete(msg.id);
     else store.events.set(msg.id, msg);
@@ -162,10 +173,10 @@ export function robotOnline(store, name, now = Date.now()) {
 }
 
 // 안전 현황 (README "안전 현황")
-//   화재: 대피 모드. 화재는 서버가 교차 확인(server/events.py)으로 확정하고 대피 모드로 바꾼다.
-//         화면이 서버보다 먼저 화재라고 하지 않는다
+//   화재: 대피 모드. 관리자가 불꽃 감지 팝업의 "화재 확정"으로 대피 모드로 바꾼다 (교차 확인은 하지 않기로 함).
+//         대피 모드가 되기 전에는 화재라고 하지 않는다
 //   주의: 해제 안 된 통로 차단 · 밟힘 주의 · 과열 · 불꽃 감지 경보가 있거나, 끊긴 로봇이 있음.
-//         불꽃 감지(flame)는 로봇 한 대가 불꽃을 본 것이라 서버가 아직 확인하는 중이다
+//         불꽃 감지(flame)는 관리자가 화재로 확정하기 전이다
 //   안전: 그 밖
 // 안전모 미착용(helmet)은 현장 음성 안내만 하고 대시보드에는 보여 주지 않는다 (팀 결정). 서버는 보내지만 화면이 거른다.
 // 서버가 끊겨 있으면 지금 상태를 알 수 없으므로 level은 "unknown"
@@ -196,7 +207,7 @@ export function openAlerts(store, limit = 5) {
 }
 
 // 지도에 그릴 대피 안내: 대피 모드일 때 서버가 보낸 evac 메시지. 아니면 null.
-// 불꽃 감지(flame) 경보만으로는 그리지 않는다. 화재는 서버가 확정한 것만 보여 준다
+// 불꽃 감지(flame) 경보만으로는 그리지 않는다. 화재는 대피 모드가 된 것만 보여 준다
 export function evacView(store) {
   return store.mode === "evacuate" ? store.evac : null;
 }
@@ -210,6 +221,8 @@ export function evacView(store) {
 // reason: hold를 화면 말로. hold가 없으면 null (화면은 "현장 확인 필요")
 export const HOLD_TEXT = {
   wait: "서버 대기: 길이 비면 서버가 다시 출발시킴",
+  server: "서버 연결 끊김으로 정지", // 이슈 #39: 서버 신호가 끊겨 단독 모드로 다음 마커에서 멈춤
+  battery: "배터리 부족으로 정지: 충전 스테이션으로 옮겨 주세요", // 15% 이하. 배터리가 그대로면 Pi가 patrol · resume을 안 받음
   stop: "관리자 정지",
   guide: "대피 안내 중",
   link: "안전 정지: 보드 연결 끊김",
@@ -233,6 +246,16 @@ export function robotStop(msg) {
 // 서버가 세운 대기 (hold "wait"). 멈춤이 아니라 순찰 중으로 센다
 export function robotWaiting(msg) {
   return !!msg && msg.status === "idle" && msg.hold === "wait";
+}
+
+// 사람 호출 목록 (먼저 온 것부터). 화면 말: "MD-2 연결 끊김, 마커 1로 가 주세요"
+// 갈 곳은 멈출 마커(stop_marker). 모르면 마지막 마커(marker)
+export function linkAlertList(store) {
+  return Object.values(store.linkAlerts).sort((a, b) => a.since - b.since || String(a.robot).localeCompare(String(b.robot)));
+}
+export function linkAlertText(a) {
+  const where = Number.isInteger(a.stop_marker) ? a.stop_marker : Number.isInteger(a.marker) ? a.marker : null;
+  return `${robotLabel(a.robot)} 연결 끊김, ${where != null ? `마커 ${where}로 가 주세요` : "로봇 위치를 확인해 주세요"}`;
 }
 
 // 로봇 위치를 글자로. 예: "A 경로 · 마커 8", "충전 스테이션", "마커 14"
@@ -260,4 +283,54 @@ export function connectionSummary(store, now = Date.now()) {
     total: robots.length,
     robots,
   };
+}
+
+// 로봇 상태 (state의 health, 이슈 #54 · edge #55). Pi가 ok를 판단해 매초 state에 실어 보낸다.
+// 대시보드는 ok 값만 본다 (시간 기준을 따로 두지 않음). 문제가 있으면 카드 색과 한 줄 문구만 (소리 · 팝업 없음)
+//
+// 아직 로봇에 안 붙은 장치: false가 와도 문제로 보지 않고 "아직 없음"으로 흐리게 보여 준다.
+// 실제로 붙이면 여기서 지우면 된다 (그때부터 false면 경고 색)
+export const HEALTH_NOT_YET = ["model", "thermo"];
+
+// 보드 마지막 오류. edge는 dog_link.last_error 튜플을 그대로 보내 배열(["F", "비전 모듈 없음"])로 오고,
+// 문서 예시 · 가짜 서버는 문자열이다. 배열이면 빈 칸을 빼고 띄어 써서 "F 비전 모듈 없음"으로
+function boardError(err) {
+  if (Array.isArray(err)) return err.filter((x) => x != null && x !== "").join(" ");
+  return err == null ? "" : String(err);
+}
+
+const HEALTH_PARTS = [
+  // [칸, ok 값을 꺼내는 함수, 아직 없음일 때 이름, 문제일 때 문구]
+  ["board", (h) => h.board?.ok, "보드", (h) => (boardError(h.board?.error) ? `보드 응답 없음 (마지막 오류 ${boardError(h.board.error)})` : "보드 응답 없음")],
+  ["cam", (h) => h.cam?.ok, "카메라", () => "카메라 영상 끊김"],
+  ["model", (h) => h.model?.ready, "AI 모델", () => "AI 모델 없음"],
+  ["thermo", (h) => h.thermo?.ok, "온도 센서", () => "온도 센서 안 읽힘"],
+];
+
+// 로봇이 보낸 주소는 http(s)로 시작할 때만 링크로 쓴다 (javascript: 같은 것 막기)
+export function safeLink(url) {
+  return typeof url === "string" && /^https?:\/\/[^\s"'<>`]+$/i.test(url) ? url : null;
+}
+
+// { problems: [문구], notYet: [이름], pi: ["46.9°C", "CPU 23%", "메모리 41%"] (없으면 []), web, floorWeb } 또는 null (health 없음)
+export function robotHealth(msg) {
+  const h = msg?.health;
+  if (!h || typeof h !== "object") return null;
+  const problems = [], notYet = [];
+  for (const [part, ok, name, text] of HEALTH_PARTS) {
+    if (ok(h) !== false) continue; // 칸이 없거나 true면 문제 아님
+    if (HEALTH_NOT_YET.includes(part)) notYet.push(name);
+    else problems.push(text(h));
+  }
+  // Pi가 아닌 곳(Windows --fake 등)에서는 pi 값이 모두 null. true일 때만 문제
+  const p = h.pi ?? {};
+  if (p.undervolt === true) problems.push("Pi 전원 전압 부족");
+  if (p.throttled === true) problems.push("Pi 성능 제한 (과열 또는 전원)");
+  const num = (v) => typeof v === "number" && Number.isFinite(v);
+  const pi = [
+    num(p.cpu_temp_c) ? `${p.cpu_temp_c}°C` : null,
+    num(p.cpu_pct) ? `CPU ${Math.round(p.cpu_pct)}%` : null,
+    num(p.mem_pct) ? `메모리 ${Math.round(p.mem_pct)}%` : null,
+  ].filter(Boolean);
+  return { problems, notYet, pi, web: safeLink(h.web), floorWeb: safeLink(h.floor_web) };
 }

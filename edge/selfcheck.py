@@ -11,6 +11,7 @@ from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_ord
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
 from edge.reporter import Reporter, photo_name, photo_url_from
 from edge.thermo import FakeThermo, raw_to_c
+from server import route
 
 
 class Clock:
@@ -140,7 +141,7 @@ def check_agent(spool):
     run(ag, clock, 1.2)
     assert ag.status == "patrol" and ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS) in dog.sent
     assert states[-1]["battery"] == 50 and states[-1]["sonar_cm"] == 50.0 and states[-1]["version"] == "test"
-    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold"}
+    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold", "health"}
 
     # 마커: 새 마커를 읽으면 1초를 기다리지 않고 state를 바로 보냄. 같은 마커가 다시 와도 더 보내지 않음
     run(ag, clock, 0.5)
@@ -265,10 +266,13 @@ def check_messages(spool):
     on("potent/B/cmd", b'[1, 2]')                           # 객체가 아님
     on("potent/B/cmd", b'{"cmd":"patrol"}', retain=True)    # 브로커에 남은 옛 명령
     on("potent/mode", b'{"mode":"normal"}')
+    on("potent/server/alive", b'{"ts":1,"mode":"normal"}')
+    on("potent/server/alive", b'{"ts":0,"mode":"normal"}', retain=True)  # 보관된 신호는 살아 있다는 뜻이 아님
     got = []
     while not r.inbox.empty():
         got.append(r.inbox.get())
-    assert got == [("cmd", {"cmd": "patrol", "role": "A"}), ("mode", {"mode": "normal"})], got
+    assert got == [("cmd", {"cmd": "patrol", "role": "A"}), ("mode", {"mode": "normal"}),
+                   ("alive", {"ts": 1, "mode": "normal"})], got
 
     assert line_side(80) == "straight" and line_side(59) == "left" and line_side(101) == "right"
     assert line_side(-1) == "lost" and line_side(None) == "lost" and line_side(60) == line_side(100) == "straight"
@@ -484,6 +488,169 @@ def check_patrol(spool):
     assert dog.sent[0] == ("S",) and states[-1]["status"] == "idle"
 
 
+def alive(ag, clock, secs, mode="normal"):
+    """서버가 1초마다 potent/server/alive를 보내는 동안"""
+    for _ in range(int(round(secs))):
+        ag.reporter.inbox.put(("alive", {"ts": int(clock.t), "mode": mode}))
+        run(ag, clock, 1.0)
+
+
+def check_server(spool):
+    """서버 신호가 끊기면 다음 마커까지 가서 멈춤(hold server), 다시 붙어도 resume을 기다림. 배터리 15% 정지"""
+    ag, dog, th, clock, events, states = make(spool)
+    run(ag, clock, 0.5)
+
+    # 서버 신호를 한 번도 못 받았으면(예전 서버) 감시 안 함: 계속 걸음
+    ag.on_command(protocol.command("patrol", role="A"))
+    run(ag, clock, config.ALIVE_TIMEOUT_S * 3)
+    assert ag.status == "patrol" and ag.hold is None
+
+    # 신호가 오다가 끊김 → 단독 모드. 다음 마커 전까지는 계속 걷고(F 다시 보냄), 마커를 읽으면 멈춤
+    dog.inject("E", 1, "color", 3)
+    alive(ag, clock, 3)
+    assert ag.status == "patrol" and not ag.server_lost
+    dog.sent.clear()
+    run(ag, clock, config.ALIVE_TIMEOUT_S + config.MOVE_MS / 1000)
+    assert ag.server_lost and ag.solo and ag.status == "patrol" and ag.hold is None and F() in dog.sent
+    dog.inject("E", 2, "color", 3)   # 같은 마커가 다시 보임 → 아직
+    run(ag, clock, 0.2)
+    assert ag.status == "patrol"
+    dog.inject("E", 3, "color", 7)   # 다음 마커
+    run(ag, clock, 0.2)
+    assert ag.status == "idle" and ag.hold == "server" and dog.sent[-1] == ("S",)
+    assert ag.state()["hold"] == "server" and states[-1]["hold"] == "server" and states[-1]["marker"] == 7
+
+    # 다시 붙어도 스스로 안 걸음 → resume으로만
+    dog.sent.clear()
+    alive(ag, clock, 3 + config.MOVE_MS / 1000)
+    assert not ag.server_lost and ag.status == "idle" and ag.hold == "server" and F() not in dog.sent
+    alive(ag, clock, 1)
+    ag.on_command(protocol.command("resume"))
+    run(ag, clock, 0.3)
+    assert ag.status == "patrol" and ag.hold is None and dog.sent[-1] == F()
+
+    # 끊긴 뒤 다음 마커가 SERVER_STOP_MAX_S 안 나오면 그 자리에서 멈춤
+    alive(ag, clock, 2)
+    run(ag, clock, config.ALIVE_TIMEOUT_S + config.SERVER_STOP_MAX_S - 1)
+    assert ag.status == "patrol" and ag.solo
+    run(ag, clock, 1.5)
+    assert ag.status == "idle" and ag.hold == "server" and ag.solo is None
+
+    # 끊긴 동안 막혔으면 물건이 치워져도 안 걸음
+    alive(ag, clock, 1)
+    ag.on_command(protocol.command("patrol"))
+    run(ag, clock, 0.3)
+    alive(ag, clock, 1)
+    run(ag, clock, config.ALIVE_TIMEOUT_S + 0.5)
+    dog.sonar = 10.0
+    run(ag, clock, 0.4)
+    assert ag.status == "blocked" and ag.hold == "server"
+    dog.sonar = 60.0
+    run(ag, clock, 0.5)
+    assert ag.status == "idle" and ag.hold == "server"
+
+    # 신호의 mode로 끊긴 동안 놓친 대피 모드를 맞춤
+    alive(ag, clock, 1, mode="evacuate")
+    assert ag.mode == "evacuate"
+    alive(ag, clock, 1)
+    assert ag.mode == "normal"
+
+    # state battery는 최근 BATTERY_AVG_S 평균: 50%·70%가 번갈아 와도 60% 근처
+    ag, dog, th, clock, events, states = make(spool)
+    for i in range(int(config.BATTERY_AVG_S * 10) + 5):
+        dog.bat = 7400 if i % 2 else 7800
+        run(ag, clock, 0.1)
+    assert 58 <= ag.state()["battery"] <= 62, ag.state()["battery"]
+    assert 58 <= states[-1]["battery"] <= 62   # 실제로 보낸 state도 평균
+
+    # 보드가 배터리를 0으로 잘못 읽은 값은 평균에서 뺌 (20%대에서 0이 섞여도 15% 정지 안 함)
+    ok20 = 6400 + 22 / 100 * 2000   # 22%
+    for i in range(int(config.BATTERY_AVG_S * 10) + 15):   # 평균 시간 + 실제로 보낸 state가 새 값만 담을 1초 더
+        dog.bat = 0 if i % 3 == 0 else ok20
+        run(ag, clock, 0.1)
+    assert ag.battery == 22 and states[-1]["battery"] == 22 and not ag._battery_low()
+
+    # 출발 판단도 평균: 켜자마자 표본 몇 개가 낮아도 patrol을 막지 않음 (평균 시간을 채운 뒤 낮으면 그때 멈춤)
+    ag2, dog2, _, clock2, _, _ = make(spool)
+    dog2.bat = 6400 + 10 / 100 * 2000   # 10%
+    run(ag2, clock2, 0.3)
+    ag2.on_command(protocol.command("patrol"))
+    run(ag2, clock2, 0.3)
+    assert ag2.status == "patrol" and ag2.hold is None
+    run(ag2, clock2, config.BATTERY_AVG_S)
+    assert ag2.status == "idle" and ag2.hold == "battery"
+
+    # 배터리 평균이 15% 이하면 그 자리에서 멈춤. 잠깐 떨어진 것은 평균에 묻혀 무시
+    dog.bat = 7800
+    run(ag, clock, config.BATTERY_AVG_S + 0.5)
+    ag.on_command(protocol.command("patrol"))
+    run(ag, clock, 0.5)
+    low = 6400 + (config.BATTERY_STOP_PCT - 1) / 100 * 2000   # mV
+    dog.bat = low
+    run(ag, clock, 1.0)
+    dog.bat = 7800
+    run(ag, clock, 0.5)
+    assert ag.status == "patrol"
+    dog.bat = low
+    run(ag, clock, config.BATTERY_AVG_S + 0.5)
+    assert ag.status == "idle" and ag.hold == "battery" and ag.state()["battery"] <= config.BATTERY_STOP_PCT
+    ag.on_command(protocol.command("patrol"))   # 배터리가 그대로면 patrol도 안 됨
+    run(ag, clock, 0.3)
+    assert ag.status == "idle" and ag.hold == "battery"
+    dog.bat = 7800
+    run(ag, clock, config.BATTERY_AVG_S + 0.5)
+    ag.on_command(protocol.command("patrol"))
+    run(ag, clock, 0.3)
+    assert ag.status == "patrol" and ag.hold is None
+
+
+def check_health(spool):
+    """state의 health (#54): 매초 같이 감, ok는 Pi가 판단, 주소는 http://로 시작하는 전체 주소, JSON으로 보낼 수 있음"""
+    ag, dog, th, clock, events, states = make(spool)
+    run(ag, clock, 1.5)
+    h = states[-1]["health"]
+    assert set(h) == {"board", "cam", "model", "thermo", "pi", "web", "floor_web"}, h
+    assert h["board"]["ok"] is True and h["board"]["version"] and h["board"]["age_s"] <= config.BOARD_OK_S
+    assert h["cam"]["ok"] is True and h["thermo"]["ok"] is True and h["model"]["ready"] is False
+    assert set(h["pi"]) == {"cpu_temp_c", "cpu_pct", "mem_pct", "undervolt", "throttled"}
+    assert h["web"] is None or h["web"].startswith("http://"), h["web"]
+    assert protocol.unpack(protocol.pack(states[-1]))["health"] == h   # MQTT로 그대로 감
+    assert all("health" in s for s in states), "매초 state마다 health"
+
+    # 보드가 끊기면 board.ok False (측정값이 BOARD_OK_S 넘게 안 와도)
+    dog.disconnect()
+    run(ag, clock, 1.2)
+    assert states[-1]["health"]["board"]["ok"] is False
+    dog.reconnect()
+    run(ag, clock, 1.2)
+    assert states[-1]["health"]["board"]["ok"] is True
+    dog.mute = True
+    run(ag, clock, config.BOARD_OK_S + 1.2)
+    assert states[-1]["health"]["board"]["ok"] is False
+    dog.mute = False
+
+    # 카메라 장이 CAM_OK_S 넘게 안 오면 cam.ok False, 온도 센서를 못 읽으면 thermo.ok False
+    old = ag.cam.latest
+    ag.cam.latest = lambda max_age=1.0: Frame(clock() - config.CAM_OK_S - 1, jpeg=SOI + EOI)
+    th.read = lambda: setattr(th, "last", None)
+    run(ag, clock, 1.2)
+    h = states[-1]["health"]
+    assert h["cam"]["ok"] is False and h["cam"]["age_s"] > config.CAM_OK_S and h["thermo"]["ok"] is False
+    ag.cam.latest = old
+
+    # 주소: 디버그 화면은 WEB_PORT, 바닥 비전 모듈 화면은 8090이 켜져 있을 때만
+    from edge.health import Health
+    hl = Health(ag, web_port=8080, floor_port=0)
+    hl._addr = (1e18, "192.168.0.141", False)   # 주소 확인을 건너뜀
+    s = hl.snapshot()
+    assert s["web"] == "http://192.168.0.141:8080" and s["floor_web"] is None
+    hl._addr = (1e18, "192.168.0.141", True)
+    hl.floor_port = 8090
+    assert hl.snapshot()["floor_web"] == "http://192.168.0.141:8090"
+    hl._addr = (1e18, None, False)
+    assert hl.snapshot()["web"] is None   # 주소를 모르면 링크 없음
+
+
 def check_web(spool):
     """디버그 웹 화면: 상태 JSON·기록·사진이 나오고 마지막 인식 결과가 담기는지 (빈 포트로 실제로 띄움)"""
     import json
@@ -517,6 +684,70 @@ def check_web(spool):
         web.stop()
 
 
+def check_turn(spool):
+    """갈림길: 역할 · 지난 마커 · 지금 마커로 방향을 정하고, left · right면 조금 더 걷고 M으로 돈 뒤 yaw가 차면 F"""
+    ag, dog, th, clock, events, states = make(spool)
+    run(ag, clock, 0.5)
+    ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+    run(ag, clock, 0.5)
+    M = lambda d: ("M", config.TURN_STRIDE, d * config.TURN_ANGLE, config.TURN_MS)  # noqa: E731
+    turns = lambda: [s for s in dog.sent if s[0] == "M"]  # noqa: E731
+
+    # B: 15 → 12는 줄기 따라 straight → 돌지 않음
+    for m in (15, 12):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert ag.turn is None and turns() == [] and ag.prev_marker == 15
+
+    # 12 → 7은 left: 바로 돌지 않고 TURN_APPROACH_S 뒤 M(+), 도는 중에는 F를 다시 안 보냄
+    dog.inject("E", 1, "color", 7)
+    run(ag, clock, 0.3)
+    assert ag.turn["name"] == "left" and turns() == []
+    run(ag, clock, config.TURN_APPROACH_S)
+    assert turns() == [M(1)] and ag.status == "patrol"
+    dog.sent.clear()
+    run(ag, clock, config.MOVE_MS / 1000)
+    assert F() not in dog.sent and ag.turn is not None
+    dog.yaw = config.TURN_DEG + 1
+    run(ag, clock, 0.3)
+    assert dog.sent.count(F()) == 1 and ag.turn is None and ag.acked
+    dog.yaw = 0.0
+
+    # 6 → 5는 right → M(-). 기다리는 사이 stop이 오면 돌지 않음
+    for m in (6, 5):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    assert ag.turn["name"] == "right"
+    ag.reporter.inbox.put(("cmd", {"cmd": "stop"}))
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert ag.turn is None and turns() == [] and ag.status == "idle"
+
+    # 다시 patrol, 5에서 right로 돌다 yaw가 안 오면 보드 done(TURN_MS 끝) → F
+    ag.reporter.inbox.put(("cmd", {"cmd": "patrol"}))
+    run(ag, clock, 0.3)
+    dog.inject("E", 1, "color", 6)
+    run(ag, clock, 0.3)
+    dog.inject("E", 1, "color", 5)
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert turns() == [M(-1)]
+    dog.sent.clear()
+    dog.inject("E", 9, "done", 1)
+    run(ag, clock, 0.3)
+    assert dog.sent.count(F()) == 1 and ag.turn is None
+
+    # 복귀(dock): A가 13 → 12에서 도크 쪽 left, 순찰이면 straight
+    assert route.turn_at("A", 13, 12, going="dock") == "left" and route.turn_at("A", 13, 12) == "straight"
+    ag.role = "A"
+    ag.reporter.inbox.put(("cmd", {"cmd": "dock"}))
+    run(ag, clock, 0.3)
+    dog.sent.clear()
+    for m in (13, 12):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    assert ag.turn["name"] == "left" and ag.status == "dock"
+
+
 if __name__ == "__main__":
     import logging
 
@@ -527,5 +758,8 @@ if __name__ == "__main__":
         check_messages(Path(d) / "m")
         check_agent(Path(d) / "a")
         check_patrol(Path(d) / "p")
+        check_turn(Path(d) / "t")
+        check_server(Path(d) / "s")
+        check_health(Path(d) / "h")
         check_web(Path(d) / "w")
     print("edge ok")

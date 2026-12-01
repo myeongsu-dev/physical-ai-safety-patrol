@@ -47,7 +47,7 @@ SPOOL_DIR = Path(_get("EDGE_SPOOL", str(Path.home() / "potent-spool")))  # 못 �
 
 # ---------- 보드 명령 ----------
 STREAM_MS = _get("STREAM_MS", 200, _int)                 # T 측정값 주기
-STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). color는 이벤트 채널(바뀔 때만 옴)
+STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. color는 이벤트 채널(바뀔 때만 옴)
 HEARTBEAT_S = _get("HEARTBEAT_S", 0.8, float)            # 보드 2초 감시보다 짧게
 HEARTBEAT_CMD = _get("HEARTBEAT_CMD", "V")               # 확인 필요: 전용 명령이 생기면 바꿈
 BOARD_QUIET_S = _get("BOARD_QUIET_S", 2.0, float)        # 보드 감시 시간 (firmware/dog/main.py QUIET_MS). 넘게 못 보냈으면 보드가 멈췄다고 봄
@@ -58,9 +58,19 @@ ACK_TIMEOUT_S = _get("ACK_TIMEOUT_S", 1.5, float)        # F를 보낸 뒤 보�
 SENSOR_STALE_S = _get("SENSOR_STALE_S", 1.0, float)     # 걷는 중 측정값(D)이 이만큼 안 오면 Pi가 멈춤 (보드 끊김·재시작)
 LINE_GUARD = _get("LINE_GUARD", 1, _int)                 # 선을 못 찾으면(line=-1) Pi가 멈춤 (보드 F는 선을 놓치면 직진함)
 LINE_LOST_S = _get("LINE_LOST_S", 10.0, float)           # 선이 이만큼 계속 안 보이면 멈춤 (보드가 먼저 0.6초 걸으며 꺾고 최대 8초 제자리 돌며 찾은 뒤 E lost를 보냄, 이건 그 뒤 예비)
+ALIVE_TIMEOUT_S = _get("ALIVE_TIMEOUT_S", 5.0, float)    # 서버 신호(potent/server/alive)가 이만큼 안 오면 단독 모드: 다음 마커에서 멈춤 (0이면 끔)
+SERVER_STOP_MAX_S = _get("SERVER_STOP_MAX_S", 20.0, float)  # 단독 모드에서 다음 마커가 이만큼 안 나오면 그 자리에서 멈춤
+BATTERY_STOP_PCT = _get("BATTERY_STOP_PCT", 15, _int)   # 배터리(BATTERY_AVG_S 평균)가 이 % 이하면 그 자리에서 멈춤 (map_config BATTERY_EMERGENCY)
+BATTERY_AVG_S = _get("BATTERY_AVG_S", 3.0, float)        # state battery·15% 정지에 쓰는 평균 시간. 보드 값은 1초 사이에도 10% 넘게 흔들림
 PI_GUARD = _get("PI_GUARD", 1, _int)                     # F(선 따라가기) 중 Pi도 초음파로 멈춤(보조)
 SONAR_STOP_CM = _get("SONAR_STOP_CM", 14.0, float)
 SONAR_RESUME_CM = _get("SONAR_RESUME_CM", 18.0, float)
+# 갈림길 돌기 (server/route.turn_at이 left·right를 줄 때). 숫자는 짐작값이라 실제 맵에서 맞춤
+TURN_APPROACH_S = _get("TURN_APPROACH_S", 3.0, float)    # 마커를 읽고 이만큼 더 선을 따라간 뒤 돎 (몸 가운데가 갈림길에 올 때까지)
+TURN_STRIDE = _get("TURN_STRIDE", 30, _int)              # 도는 동안 M 보폭 · 조향. 30 · 40은 초당 약 16° (firmware PIVOT, 2026-11-27 실측)
+TURN_ANGLE = _get("TURN_ANGLE", 40, _int)
+TURN_DEG = _get("TURN_DEG", 80.0, float)                 # yaw로 이만큼 돌면 F로 새 길을 따라감 (남은 각도는 보드 F가 맞춤)
+TURN_MS = _get("TURN_MS", 8000, _int)                    # yaw가 안 오면(IMU 없음) 이 시간만 돌고 보드 done → F
 VOICE_VOLUME = _get("VOICE_VOLUME", 20, _int)
 VOICE_OBSTACLE = _get("VOICE_OBSTACLE", 1, _int)         # MP3/0001.mp3 "통로의 물건을 치워 주세요"
 VOICE_HELMET = _get("VOICE_HELMET", 2, _int)             # MP3/0002.mp3 "안전모를 착용해 주세요"
@@ -77,6 +87,11 @@ VOTE_K = _get("VOTE_K", 3, _int)                         # 3장이면 확정
 HELMET_CONF = _get("HELMET_CONF", 0.5, float)
 FLAME_CONF = _get("FLAME_CONF", 0.4, float)
 EVENT_COOLDOWN_S = _get("EVENT_COOLDOWN_S", 30.0, float)  # 같은 종류 이벤트 반복 막기
+
+# ---------- 로봇 상태 health (edge/health.py, state에 매초) ----------
+BOARD_OK_S = _get("BOARD_OK_S", 1.0, float)            # 보드 측정값(D)이 이 안에 왔으면 board.ok
+CAM_OK_S = _get("CAM_OK_S", 2.0, float)                # 머리 카메라 장이 이 안에 왔으면 cam.ok
+FLOOR_WEB_PORT = _get("FLOOR_WEB_PORT", 8090, _int)    # 바닥 비전 모듈 화면(firmware/vision/view.py). 켜져 있을 때만 floor_web 링크
 
 # ---------- 디버그 웹 화면 (edge/webview.py) ----------
 WEB_PORT = _get("WEB_PORT", 8080, _int)                  # 0이면 안 띄움. 브라우저에서 http://<Pi IP>:8080
