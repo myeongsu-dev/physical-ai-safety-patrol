@@ -4,7 +4,7 @@
 # 업데이트 뒤: git pull && sudo systemctl restart potent-edge
 # 기록: journalctl -u potent-edge -f   (journald가 받고 크기로 자동 로테이션. 사용량: journalctl --disk-usage)
 #       재부팅 전 기록도 보려면: journalctl -u potent-edge -b -1
-# 계정·경로는 지금 Pi 기준 (pi5 계정, ~/physical-ai-safety-patrol, ~/venv). 다른 Pi면 아래 세 줄을 고칠 것
+# 계정·경로는 지금 Pi 기준 (pi5 계정, ~/physical-ai-safety-patrol, AI까지 깔린 저장소 .venv). 다른 Pi면 아래 세 줄을 고칠 것
 # 이 서비스로 켤 때는 LOG_FILE을 비워 둘 것 (journald와 파일에 두 번 남음)
 [Unit]
 Description=potent edge agent (Raspberry Pi 5)
@@ -14,7 +14,7 @@ Wants=network-online.target
 [Service]
 User=pi5
 WorkingDirectory=/home/pi5/physical-ai-safety-patrol
-ExecStart=/home/pi5/venv/bin/python -m edge.agent
+ExecStart=/home/pi5/physical-ai-safety-patrol/.venv/bin/python -m edge.agent
 Restart=always
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
