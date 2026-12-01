@@ -9,6 +9,7 @@
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -29,8 +30,9 @@ class Stop(Exception):
 class Test:
     """시나리오가 받는 t. 서버 HTTP로 명령하고, 대시보드와 같은 /ws로 상황을 본다."""
 
-    def __init__(self, server, robot="A", role="A", answers=None, out=print):
+    def __init__(self, server, robot="A", role="A", answers=None, out=print, admin_password=None):
         self.server, self.robot, self.role = server.rstrip("/"), robot, role
+        self.admin_password = admin_password  # 서버 관리자 잠금이 켜져 있으면 X-Admin-Password로 붙임
         self.answers = answers  # 셀프 체크용: 사람 답을 미리 줌
         self.out = out
         self.results = []       # (단계, PASS/FAIL, 내용)
@@ -87,7 +89,10 @@ class Test:
     def http(self, method, path, body=None, **params):
         url = self.server + path + ("?" + urllib.parse.urlencode(params) if params else "")
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if self.admin_password:
+            headers["X-Admin-Password"] = self.admin_password
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
         with urllib.request.urlopen(req, timeout=5) as r:
             raw, ctype = r.read(), r.headers.get("Content-Type", "")
         return json.loads(raw) if "json" in ctype else raw.decode(errors="replace")
@@ -226,6 +231,15 @@ def selfcheck():
         pi["obey"] = True  # 사람이 n이라고 하면 FAIL
         t = Test(url, answers=["y", "n"], out=quiet)
         assert run(load("patrol_line"), t) == 1 and t.results[-1][1] == "FAIL"
+        srv.admin_password = "pw1234"  # 관리자 잠금: 비밀번호가 맞을 때만 명령이 들어감
+        t = Test(url, out=quiet, admin_password="pw1234")
+        t.do("명령 (비밀번호 맞음)", lambda: t.cmd("stop"))
+        t = Test(url, out=quiet)
+        try:
+            t.do("명령 (비밀번호 없음)", lambda: t.cmd("stop"))
+        except Stop:
+            pass
+        assert t.results[-1][1] == "FAIL" and "HTTP 401" in t.results[-1][2], t.results
     finally:
         web.should_exit = True
     print("integration-test ok")
@@ -244,7 +258,12 @@ def main():
     if not a.scenario:
         names = sorted(p.stem for p in (HERE / "scenarios").glob("*.py"))
         ap.error("시나리오를 주세요: " + ", ".join(names))
-    return run(load(a.scenario), Test(a.server, a.robot, a.role))
+    try:  # 서버와 같은 .env (ADMIN_PASSWORD). 환경 변수가 이미 있으면 그것이 먼저
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+    except ImportError:
+        pass
+    return run(load(a.scenario), Test(a.server, a.robot, a.role, admin_password=os.getenv("ADMIN_PASSWORD")))
 
 
 if __name__ == "__main__":

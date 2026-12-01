@@ -32,6 +32,7 @@ python tools/integration-test/itest.py patrol_line --server http://192.168.0.10:
 ```
 
 - `--server`: 서버 주소 (기본 `http://localhost:8000`). `--robot`: 시험할 로봇(Pi `.env`의 `ROBOT_ID`, 기본 `A`). `--role`: 순찰 역할(기본 `A`).
+- 서버에 관리자 잠금(`ADMIN_PASSWORD`)을 켰으면 같은 비밀번호를 환경 변수 `ADMIN_PASSWORD`로 주거나 저장소 루트 `.env`에 적어 둡니다. 명령에 `X-Admin-Password`를 붙여 보냅니다. 비어 있으면 붙이지 않습니다.
 - 진행하며 `[PASS]`·`[FAIL]` 줄이 찍히고, 묻는 단계에서 `y`/`n`을 칩니다. 걷는 중에 묻는 단계는 테이프 끝에 닿기 전에 답합니다.
 - 끝나면 마크다운 결과표(결과, 시각, 커밋, 단계별 PASS/FAIL)가 찍힙니다. 그대로 PR에 붙입니다. 전부 PASS면 종료 코드 0, 아니면 1.
 

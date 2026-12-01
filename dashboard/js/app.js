@@ -2,14 +2,15 @@
 // 지도: 바탕(구역, 통로, 마커, 비상구, 충전 스테이션) 위에 화재 위치, 대피 화살표, (관리자 화면) 로봇 위치를 얹는다.
 
 import {
-  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, helmetLog,
+  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, helmetLog, linkAlertList, linkAlertText,
 } from "./store.js";
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
 import { checkAdmin, withPassword, loadPassword, savePassword } from "./auth.js";
-import { VIEWBOX, baseMap, legendHtml, robotLayer, fireLayer, guideLayer, MARKER_POS } from "./map.js";
+import { VIEWBOX, baseMap, legendHtml, robotLayer, fireLayer, guideLayer, markerPlaceText, alertSpot } from "./map.js";
 import { createAlarm } from "./sound.js";
-import { DOCK_MARKER } from "./mapdata.js";
+import { robotHealth } from "./store.js";
+import { DOCK_MARKER, MARKERS } from "./mapdata.js";
 
 const store = createStore();
 const params = new URLSearchParams(location.search);
@@ -40,8 +41,8 @@ const ROBOT_STATUS_TEXT = {
 };
 
 // 경보 종류 → 화면 말과 색.
-// flame은 로봇 한 대가 과열을 다시 재다가 불꽃까지 본 것(edge/agent.py). 화재는 서버가 교차 확인으로
-// 확정하고 대피 모드로 바꿀 때만 띄우므로, flame 경보는 "불꽃 감지"로 보여 준다
+// flame은 로봇이 카메라로 불꽃을 본 것(edge/agent.py). 화면에는 "불꽃 감지"로 보여 준다.
+// 화재는 관리자가 사진이나 현장을 보고 불꽃 감지 팝업의 "화재 확정" 버튼으로 정한다 (대피 모드로 바꿈)
 const ALERT_TEXT = {
   flame: ["불꽃 감지", "fire"],
   heat: ["과열", "fire"],
@@ -52,9 +53,14 @@ const ALERT_TEXT = {
 
 // 경보 알림 방식 (README "경보", 관리자 화면)
 //   통로 차단 · 밟힘 주의 · 과열 · 불꽃 감지: 팝업 + 경보음 (종류별 소리, js/sound.js)
+//   불꽃 감지 소리와 대피 소리는 "경보음 끄기" 상태여도 난다 (FORCE_SOUND)
 //   화재(대피 모드): 맨 위 빨간 띠 + 경보음 반복. 관리자가 "경보음 멈춤"을 누르거나 대피가 풀리면 멈춤
 // 기본 화면은 새 경보에 팝업 · 경보음이 없고, 요약 칸이나 최근 경보를 누를 때만 위치 팝업
 const POPUP_TYPES = ["obstacle", "floor_object", "heat", "flame"];
+const FORCE_SOUND = ["flame", "evacuate"];
+function playAlarm(type) {
+  return alarm.play(type, { force: FORCE_SOUND.includes(type) });
+}
 const FIRE_REPEAT_MS = 3000;
 // 화면을 연 직후 서버가 보내는 첫 묶음(이미 있던 경보)은 새 경보로 치지 않는다
 const SNAPSHOT_MS = 500;
@@ -70,19 +76,20 @@ function render() {
 
   renderClock(now);
 
-  // 서버
-  setItem("server", serverOpen ? "ok" : s.server === "closed" ? "bad" : "", STATUS_TEXT[s.server]);
-
-  // 로봇 "3/4대". 서버가 끊겨 있으면 로봇 상태를 알 수 없다
+  // 서버 · 로봇 연결 한 줄. 모두 정상이면 "연결 정상 · 로봇 4/4", 아니면 무엇이 문제인지 빨강
+  // 서버가 끊겨 있으면 로봇 상태를 알 수 없다
   if (serverOpen) {
-    setItem("robots", s.online === s.total ? "ok" : "bad", `${s.online}/${s.total}대`);
+    const allOn = s.online === s.total;
+    setItem("conn-status", allOn ? "ok" : "bad", allOn ? `연결 정상 · 로봇 ${s.online}/${s.total}` : `로봇 끊김 · ${s.online}/${s.total}`);
   } else {
-    setItem("robots", "", `-/${s.total}대`);
+    setItem("conn-status", s.server === "closed" ? "bad" : "", s.server === "closed" ? "서버 끊김" : "서버 연결 중");
   }
 
-  // 알림 줄
+  renderLinkAlerts();
+
+  // 알림 줄. 사람 호출이 떠 있는 로봇은 위 띠에 나오므로 여기서는 뺀다
   const notice = document.getElementById("notice");
-  const off = s.robots.filter((r) => !r.online);
+  const off = s.robots.filter((r) => !r.online && !store.linkAlerts[r.name]);
   if (s.server === "closed") {
     notice.textContent = `서버와 연결이 끊겼습니다. 다시 연결하는 중 (${ago(s.serverSince, now)}째)`;
     notice.hidden = false;
@@ -94,6 +101,7 @@ function render() {
   }
 
   renderSafety(serverOpen, now);
+  syncEvacHeight();
   renderKpis(s, serverOpen, now);
   if (admin) renderTabBadge();
   if (admin) renderRobots(s, serverOpen, now); // 로봇 현황 카드는 관리자 화면에만 (README "화면별 항목")
@@ -166,10 +174,12 @@ function renderKpis(s, serverOpen, now) {
   kpiKey = key;
   document.getElementById("kpis").innerHTML = tiles.map((t) => {
     const cls = ["kpi", t.type ? "" : "robot-tile", t.tone, t.last ? "group-end" : ""].filter(Boolean).join(" ");
+    // data-k: 칸마다 아이콘 (theme.css. 다크 모드에서 보임)
+    const k = t.type ?? { "순찰 중": "patrol", "충전 스테이션": "dock", "확인 필요": "check" }[t.label];
     const inner = `<span class="kpi-label">${esc(t.label)}</span><b>${serverOpen ? t.n : "-"}</b><span class="kpi-unit">${t.unit}</span>`;
     return t.type && serverOpen && t.n > 0
-      ? `<button type="button" class="${cls} kpi-btn" data-kpi="${t.type}" title="눌러서 경보 보기">${inner}</button>`
-      : `<div class="${cls}">${inner}</div>`;
+      ? `<button type="button" class="${cls} kpi-btn" data-k="${k}" data-kpi="${t.type}" title="눌러서 경보 보기">${inner}</button>`
+      : `<div class="${cls}" data-k="${k}">${inner}</div>`;
   }).join("");
 }
 
@@ -218,6 +228,8 @@ function setTab(name) {
   } catch {
     // 주소를 못 바꿔도 탭은 바뀐다
   }
+  // 기록 탭에서는 지도가 숨겨져 폭이 0이라 글자 크기를 못 쟀다. 지도가 다시 보이면 바로 잰다
+  scaleMapLabels(document.getElementById("map"));
 }
 
 // 실시간 관제 탭 옆 숫자: 해제 안 된 경보 수 (기록 탭을 보는 동안에도 보이게)
@@ -239,7 +251,25 @@ function versionLine(msg) {
   return `<div class="version">버전 ${esc(msg.version)}</div>`;
 }
 
+// 로봇 상태 (health) 아래 줄: Pi 값, 아직 없는 장치, 디버그 화면 링크 (같은 Wi-Fi에서만 열림).
+// 문제 문구는 위치 줄 바로 아래 (renderRobots)
+function healthHtml(h) {
+  if (!h) return "";
+  const links = [
+    h.web ? `<a href="${esc(h.web)}" target="_blank" rel="noopener noreferrer">디버그 화면</a>` : "",
+    h.floorWeb ? `<a href="${esc(h.floorWeb)}" target="_blank" rel="noopener noreferrer">바닥 비전 화면</a>` : "",
+  ].filter(Boolean);
+  // 항목마다 span: 카드가 좁으면 "·" 사이에서만 줄이 바뀐다
+  const items = (list) => list.map((x) => `<span>${esc(x)}</span>`).join(" · ");
+  return `${h.pi.length ? `<div class="health-pi">Pi ${items(h.pi)}</div>` : ""}${
+    h.notYet.length ? `<div class="health-notyet"><span>아직 없음:</span> ${items(h.notYet)}</div>` : ""}${
+    links.length ? `<div class="health-links">${links.join("")}</div>` : ""}`;
+}
+
 // 로봇 현황 카드
+// 진단 정보(버전, Pi 값, 아직 없는 장치, 디버그 링크)를 펼쳐 둔 로봇. 카드를 다시 그려도 유지한다
+const diagOpen = new Set();
+
 function renderRobots(s, serverOpen, now) {
   document.getElementById("robot-count").textContent = `(${s.total}대)`;
   document.getElementById("robot-list").innerHTML = s.robots
@@ -258,6 +288,9 @@ function renderRobots(s, serverOpen, now) {
         state = "멈춤";
         cls += " stopped";
       }
+      // 로봇 상태 (health): 연결된 로봇만. 끊긴 로봇의 값은 지난 것이라 보여 주지 않는다
+      const health = admin && r.online ? robotHealth(msg) : null;
+      if (health?.problems.length) cls += " health-bad";
       const waiting = r.online && robotWaiting(msg);
       if (waiting) state = "서버 대기";
       if (!r.online) state = connText;
@@ -276,14 +309,19 @@ function renderRobots(s, serverOpen, now) {
         else meta.push("<span>화면을 열기 전부터 끊김</span>");
       }
 
+      // 먼저 상태 · 위치 · 할 일(사람 호출, 멈춘 이유와 다시 출발, 상태 문제), 그다음 배터리. 진단 정보는 접어 둔다
+      const diag = versionLine(msg) + healthHtml(health);
+      const open = diagOpen.has(r.name);
       return `<li class="${cls}">
         <div class="top"><span class="dot"></span><span class="name">${esc(robotLabel(r.name))}</span>
           <span class="state">${esc(state)}</span></div>
-        <div class="place">${esc(robotPlace(msg))}</div>
-        ${waiting ? `<div class="wait-reason muted">${esc(HOLD_TEXT.wait)}</div>` : ""}
+        <div class="place">${esc(robotPlace(msg))}</div>${health ? health.problems.map((p) => `<div class="health-problem">${esc(p)}</div>`).join("") : ""}
+        ${store.linkAlerts[r.name] || msg?.call_human ? `<div class="call-human">사람 호출 중</div>` : ""}
         ${stop ? `<div class="stop-reason">${esc(stop.reason ?? "현장 확인 필요")}</div>${resumeHtml(r.name, stop)}` : ""}
+        ${waiting ? `<div class="wait-reason muted">${esc(HOLD_TEXT.wait)}</div>` : ""}
         <div class="meta">${meta.join(" · ")}</div>
-        ${versionLine(msg)}
+        ${diag ? `<button type="button" class="diag-btn" data-diag="${esc(r.name)}" aria-expanded="${open}">진단 정보 ${open ? "접기" : "보기"}</button>
+        <div class="diag"${open ? "" : " hidden"}>${diag}</div>` : ""}
       </li>`;
     })
     .join("");
@@ -296,7 +334,8 @@ function renderRobots(s, serverOpen, now) {
 const resume = { pending: new Set(), error: null }; // error: { robot, text }
 
 function resumeHtml(robot, stop) {
-  if (stop.hold === "wait") return "";
+  // 배터리 부족 정지는 다시 출발을 보내도 Pi가 받지 않는다 (충전이 먼저)
+  if (stop.hold === "wait" || stop.hold === "battery") return "";
   const err = resume.error?.robot === robot ? `<p class="error">${esc(resume.error.text)}</p>` : "";
   if (resume.pending.has(robot)) return `<button type="button" class="resume-btn" disabled>보내는 중</button>${err}`;
   return `<button type="button" class="resume-btn" data-resume="${esc(robot)}">다시 출발</button>${err}`;
@@ -340,6 +379,7 @@ function renderRobotLayer(s) {
 const release = {
   pending: null,
   error: null, // { id, text }
+  asking: null, // 대피 중 불꽃 감지 오탐: 대피도 같이 해제되므로 한 번 더 묻고 있는 경보 id
 };
 let alertsKey = null; // 처음 한 번은 꼭 그린다 (경보가 없을 때 "남은 경보가 없습니다")
 
@@ -354,6 +394,7 @@ function renderAlerts() {
       : `<li class="empty">남은 경보가 없습니다</li>`;
   }
   renderPopup();
+  syncModal();
   if (admin) {
     renderHistory();
     // 정탐률 · 안전모 기록은 각자 바뀐 게 있을 때만 다시 그린다 (안전모 경보는 경보 이력 표에 안 나와서 따로)
@@ -364,12 +405,39 @@ function renderAlerts() {
 
 // ---------- 경보 이력 (관리자 화면) ----------
 // 지난 경보는 서버에서 꺼내 온다 (GET /events, PR #23). 처음에 PAST_PAGE건을 받아 정탐률을 세고,
-// 표에는 SHOW_STEP건씩 보여 준다. "더 보기"로 다 보면 서버에서 그 앞의 PAST_PAGE건을 더 받는다
+// 표는 종류 버튼으로 거르고 PER_PAGE건씩 쪽 번호로 넘긴다. 받은 것의 마지막 쪽에서 서버에 더 있으면
+// "이전 기록 더 받기"로 그 앞의 PAST_PAGE건을 받는다
 const PAST_PAGE = 500; // 서버가 한 번에 주는 최대 건수
-const SHOW_STEP = 50;
+const PER_PAGE = 10; // 경보 이력 · 안전모 기록 한 쪽에 보이는 건수
 // status: idle · loading · done · none(GET /events가 없는 예전 서버) · error
-const past = { status: "idle", more: false, shown: SHOW_STEP, error: null };
+const past = { status: "idle", more: false, error: null };
+const hist = { type: "all", page: 0 }; // 경보 이력: 거른 종류, 보고 있는 쪽
+const HIST_TYPES = [["all", "전체"], ["obstacle", "통로 차단"], ["floor_object", "밟힘 주의"], ["heat", "과열"], ["flame", "불꽃 감지"]];
 let historyKey = "";
+
+// 쪽 번호 (경보 이력 · 안전모 기록). attr: 누를 때 쓰는 data 이름. 첫 쪽, 끝 쪽, 지금 쪽 앞뒤만 번호, 나머지는 …
+function pagerHtml(total, page, attr) {
+  const pages = Math.max(1, Math.ceil(total / PER_PAGE));
+  const nums = [];
+  for (let i = 0; i < pages; i++) {
+    if (i === 0 || i === pages - 1 || Math.abs(i - page) <= 1) nums.push(i);
+    else if (nums[nums.length - 1] !== "gap") nums.push("gap");
+  }
+  const btns = nums.map((n) => n === "gap"
+    ? `<span class="pg-gap">…</span>`
+    : `<button type="button" class="pg${n === page ? " on" : ""}" data-${attr}="${n}"${n === page ? ' aria-current="page"' : ""}>${n + 1}</button>`).join("");
+  const from = total ? page * PER_PAGE + 1 : 0;
+  return `<nav class="pager" aria-label="쪽">
+    <button type="button" class="pg" data-${attr}="${page - 1}"${page === 0 ? " disabled" : ""}>이전</button>${btns}
+    <button type="button" class="pg" data-${attr}="${page + 1}"${page >= pages - 1 ? " disabled" : ""}>다음</button>
+    <span class="pg-info muted">${total}건 중 ${from}–${Math.min(total, (page + 1) * PER_PAGE)}</span>
+  </nav>`;
+}
+
+// 쪽 번호가 범위를 넘지 않게
+function clampPage(page, total) {
+  return Math.min(Math.max(0, page), Math.max(0, Math.ceil(total / PER_PAGE) - 1));
+}
 
 async function loadPast(before = null) {
   if (past.status === "loading") return;
@@ -397,32 +465,35 @@ async function loadPast(before = null) {
   }
 }
 
-// 표에 더 보여 준다. 화면에 있는 것을 다 보여 줬고 서버에 더 있으면 그 앞을 받아 온다
-function showMore() {
-  past.shown += SHOW_STEP;
+// 받은 것보다 앞의 지난 경보를 서버에서 더 받는다
+function loadOlder() {
   const all = alertHistory(store, Infinity);
-  if (past.shown > all.length && past.more) loadPast(Math.min(...all.map((h) => h.event.id)));
-  render();
+  if (past.more && all.length) loadPast(Math.min(...all.map((h) => h.event.id)));
 }
 
 function renderHistory() {
   const all = alertHistory(store, Infinity);
-  const list = all.slice(0, past.shown);
-  const canMore = all.length > past.shown || past.more;
+  const rows = hist.type === "all" ? all : all.filter((h) => h.event.type === hist.type);
+  hist.page = clampPage(hist.page, rows.length);
+  const list = rows.slice(hist.page * PER_PAGE, (hist.page + 1) * PER_PAGE);
+  const lastPage = (hist.page + 1) * PER_PAGE >= rows.length;
+  const counts = HIST_TYPES.map(([t]) => (t === "all" ? all.length : all.filter((h) => h.event.type === t).length));
   const key = list.map((h) => `${h.event.id}${h.event.checked ? (h.event.false_alarm ? "f" : "c") : ""}`).join(",") +
-    `|${past.status}|${canMore}|${past.error ?? ""}`;
+    `|${hist.type}|${hist.page}|${rows.length}|${counts}|${past.status}|${past.more}|${past.error ?? ""}`;
   if (key === historyKey) return;
   historyKey = key;
+  document.getElementById("history-tools").innerHTML = HIST_TYPES.map(([t, label], i) =>
+    `<button type="button" class="chip${hist.type === t ? " on" : ""}" data-htype="${t}" aria-pressed="${hist.type === t}">${label} <span>${counts[i]}</span></button>`).join("");
   document.getElementById("history").innerHTML = list.length
     ? list.map(historyRow).join("")
-    : `<tr><td colspan="7" class="empty">${past.status === "loading" ? "지난 경보를 받는 중" : "아직 받은 경보가 없습니다"}</td></tr>`;
+    : `<tr><td colspan="7" class="empty">${past.status === "loading" ? "지난 경보를 받는 중" : all.length ? "이 종류의 경보가 없습니다" : "아직 받은 경보가 없습니다"}</td></tr>`;
   document.getElementById("history-sub").textContent = past.status === "none"
     ? "이 화면을 연 뒤에 받은 경보 (서버가 지난 경보를 주지 않음)"
     : "서버에 기록된 경보, 최근 것부터";
-  let more = "";
+  let more = rows.length > 0 ? pagerHtml(rows.length, hist.page, "hpage") : "";
   if (past.error) more += `<p class="error">${esc(past.error)}</p> <button type="button" class="more-btn" data-past-retry="1">다시 받기</button>`;
-  else if (past.status === "loading" && list.length) more += `<span class="muted">받는 중</span>`;
-  else if (canMore) more += `<button type="button" class="more-btn" data-more="1">더 보기</button>`;
+  else if (past.status === "loading" && all.length) more += `<span class="muted">받는 중</span>`;
+  else if (past.more && lastPage) more += `<button type="button" class="more-btn" data-more="1">이전 기록 더 받기</button>`;
   document.getElementById("history-more").innerHTML = more;
 }
 
@@ -442,11 +513,13 @@ function renderStats() {
   <p class="stat-note">정탐은 "경보 해제", 오탐은 "오탐"으로 해제한 것. 해제 전 경보와 로봇이 놓친 위험은 세지 않습니다. 경보 이력에 받아 온 경보 기준</p>`;
 }
 
-// 안전모 미착용 기록: 오늘 · 전체 건수, 자주 나온 위치, 최근 기록. 사진은 보여 주지 않는다
+// 안전모 미착용 기록: 오늘 · 전체 건수, 자주 나온 위치, 기록 10건씩 쪽 번호. 줄을 누르면 사진과 위치
 let helmetKey = "";
+let helmetPage = 0;
 function renderHelmet(now) {
-  const h = helmetLog(store, now);
-  const key = JSON.stringify([h, new Date(now).toDateString()]);
+  const h = helmetLog(store, now, Infinity);
+  helmetPage = clampPage(helmetPage, h.recent.length);
+  const key = JSON.stringify([h, helmetPage, new Date(now).toDateString()]);
   if (key === helmetKey) return;
   helmetKey = key;
   const el = document.getElementById("helmet");
@@ -457,11 +530,12 @@ function renderHelmet(now) {
   const top = h.byMarker.slice(0, 3).map((m) => `마커 ${esc(m.marker)} ${m.count}건`).join(", ");
   el.innerHTML = `<p class="helmet-count"><b>오늘 ${h.today}건</b> <span class="muted">받아 온 기록 ${h.total}건</span></p>
     ${top ? `<p class="helmet-where"><span class="muted">자주 나온 위치</span> ${top}</p>` : ""}
-    <p class="helmet-hint muted">최근 ${h.recent.length}건. 누르면 사진과 위치</p>
-    <ul class="helmet-list">${h.recent.map((e) => `<li><button type="button" class="helmet-btn" data-alert="${e.id}">
+    <p class="helmet-hint muted">최근 것부터. 누르면 사진과 위치</p>
+    <ul class="helmet-list">${h.recent.slice(helmetPage * PER_PAGE, (helmetPage + 1) * PER_PAGE).map((e) => `<li><button type="button" class="helmet-btn" data-alert="${e.id}">
       <span>${e.ts ? whenText(e.ts) : "-"}</span><span>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</span>
       <span class="muted">${esc(robotLabel(e.robot))}</span><span class="helmet-photo${e.photo ? "" : " none"}">${e.photo ? "사진" : "사진 없음"}</span>
-    </button></li>`).join("")}</ul>`;
+    </button></li>`).join("")}</ul>
+    ${h.recent.length > PER_PAGE ? pagerHtml(h.recent.length, helmetPage, "mpage") : ""}`;
 }
 
 // 경보 시각: 오늘이면 시:분:초, 아니면 월.일 시:분
@@ -498,8 +572,9 @@ const evac = { confirming: false, pending: false, error: null };
 let evacKey = "";
 
 function renderEvacActions(evacuate) {
-  const ringing = evacuate && evacAlarm.ringing && alarm.enabled;
-  const key = JSON.stringify([evacuate, evac, ringing]);
+  const ringing = evacuate && evacAlarm.ringing;
+  const waiting = evacuate ? popupCount() : 0;
+  const key = JSON.stringify([evacuate, evac, ringing, alertState.mapPeek, waiting, tab]);
   if (key === evacKey) return;
   evacKey = key;
   const el = document.getElementById("evacuate-actions");
@@ -509,20 +584,84 @@ function renderEvacActions(evacuate) {
     evac.error = null;
     return;
   }
-  let html;
-  if (evac.pending) {
-    html = `<button type="button" class="evac-btn" disabled>보내는 중</button>`;
-  } else if (evac.confirming) {
-    // 누르기 전에 화면 안에서 한 번 더 확인한다
-    html = `<span class="evac-confirm">현장 안전을 확인했나요? 대피를 해제하면 평상시로 돌아갑니다.</span>
-      <button type="button" class="evac-btn sure" data-evac="1" data-sure="1">대피 해제</button>
-      <button type="button" class="evac-btn" data-evac-cancel="1">취소</button>`;
-  } else {
-    html = `<button type="button" class="evac-btn" data-evac="1">대피 해제</button>`;
-  }
+  // 순서: 대피 지도 보기(가장 먼저) · 경보음 멈춤 · 대피 해제(작게, 맨 끝). 대피 해제는 한 번 더 확인한다
+  // 경보 팝업이 떠 있으면 "대피 지도 보기"가 팝업을 잠시 내려 지도를 보여 주고, "경보 팝업 다시 보기"로 되돌린다
+  let html = alertState.mapPeek && waiting
+    ? `<button type="button" class="evac-btn main" data-evac-map="back">경보 팝업 다시 보기 (${waiting}건)</button>`
+    : `<button type="button" class="evac-btn main" data-evac-map="show">대피 지도 보기</button>`;
   if (ringing) html += `<button type="button" class="evac-btn" data-evac-mute="1">경보음 멈춤</button>`;
+  if (evac.pending) {
+    html += `<button type="button" class="evac-btn minor" disabled>보내는 중</button>`;
+  } else if (evac.confirming) {
+    html += `<span class="evac-confirm">현장 안전을 확인했나요? 대피를 해제하면 평상시로 돌아갑니다.</span>
+      <button type="button" class="evac-btn sure" data-evac="1" data-sure="1">대피 해제</button>
+      <button type="button" class="evac-btn minor" data-evac-cancel="1">취소</button>`;
+  } else {
+    html += `<button type="button" class="evac-btn minor" data-evac="1">대피 해제</button>`;
+  }
   if (evac.error) html += `<span class="evac-error">${esc(evac.error)}</span>`;
   el.innerHTML = html;
+}
+
+// 지금 떠 있거나 기다리는 경보 팝업 수 (대피 띠의 "경보 팝업 다시 보기")
+function popupCount() {
+  return currentPopup() ? alertState.queue.length + (alertState.view != null ? 1 : 0) : 0;
+}
+
+// 대피 지도 보기: 실시간 관제 탭으로 가서 지도까지 내리고, 떠 있는 팝업 · 사진은 잠시 내린다.
+// 초점은 지도 제목으로 (누른 버튼이 "경보 팝업 다시 보기"로 바뀌어 사라지므로)
+function showEvacMap() {
+  closeViewer(false);
+  alertState.mapPeek = true;
+  if (admin) setTab("live");
+  render();
+  document.querySelector?.(".map-panel")?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  document.getElementById("map-title")?.focus?.({ preventScroll: true });
+}
+
+// ---------- 팝업 · 사진 보기가 떠 있는 동안 ----------
+// 뒤 화면(위 막대, 탭, 본문, 경보 칸 목록)은 inert로 키보드 · 마우스에서 뺀다. 대피 띠는 그대로 쓸 수 있다.
+// 사진 보기가 떠 있으면 그 아래 경보 팝업도 뺀다
+function modalEl() {
+  const viewer = document.getElementById("viewer");
+  if (!viewer.hidden) return viewer;
+  const popup = document.getElementById("popup");
+  return popup.hidden ? null : popup;
+}
+function syncModal() {
+  const m = modalEl();
+  for (const id of ["shell", "kpi-pick"]) setInert(document.getElementById(id), !!m);
+  setInert(document.querySelector?.(".bar"), !!m);
+  setInert(document.getElementById("popup"), m?.id === "viewer");
+}
+function setInert(el, on) {
+  if (!el || !("inert" in el)) return;
+  if (el.inert !== on) el.inert = on;
+}
+// Tab · Shift+Tab: 대피 띠의 버튼과 열린 창 안에서만 돈다 (브라우저 주소창이나 뒤 화면으로 빠지지 않게)
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+function trapTab(ev) {
+  const m = modalEl();
+  if (!m || ev.key !== "Tab") return;
+  const ev2 = document.getElementById("evacuate");
+  const list = [...(ev2.hidden ? [] : ev2.querySelectorAll(FOCUSABLE)), ...m.querySelectorAll(FOCUSABLE)]
+    .filter((el) => el.offsetParent !== null || el.getClientRects().length);
+  if (!list.length) return;
+  const i = list.indexOf(document.activeElement);
+  let next = null;
+  if (ev.shiftKey && i <= 0) next = list[list.length - 1];
+  else if (!ev.shiftKey && (i === -1 || i === list.length - 1)) next = list[0];
+  if (next) {
+    ev.preventDefault();
+    next.focus();
+  }
+}
+
+// 대피 띠 높이. 팝업 · 사진 보기의 어두운 바탕이 띠를 덮지 않게 그만큼 아래에서 시작한다 (css --evac-h)
+function syncEvacHeight() {
+  const el = document.getElementById("evacuate");
+  const h = el.hidden ? 0 : Math.round(el.getBoundingClientRect?.().height ?? 0);
+  document.documentElement?.style?.setProperty?.("--evac-h", `${h}px`);
 }
 
 async function releaseEvac(sure) {
@@ -537,19 +676,53 @@ async function releaseEvac(sure) {
   evac.error = null;
   render();
   try {
-    const res = await adminRequest("/mode", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "normal" }),
-    });
-    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-    // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
-    apply(store, { kind: "mode", mode: (await res.json()).mode });
+    if (await sendNormal()) await releaseFlames();
   } catch (err) {
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
     render();
+  }
+}
+
+// POST /mode normal. 평상시가 되었으면 true
+async function sendNormal() {
+  const res = await adminRequest("/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: "normal" }),
+  });
+  if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+  // 서버가 WebSocket으로도 mode를 다시 보내지만, 받은 답으로 바로 반영한다
+  const mode = (await res.json()).mode;
+  apply(store, { kind: "mode", mode });
+  return mode === "normal";
+}
+
+// 같은 화재로 보는 과열: 열린 불꽃 감지와 같은 마커이고 시각이 FIRE_LINK_SEC 안.
+// 서버 과열 교차 확인은 두 번째 로봇 보고를 90초(server/events.py CHECK_TIMEOUT_S)까지 기다리므로 여유를 둬 2분
+const FIRE_LINK_SEC = 120;
+function fireEvents() {
+  const open = [...store.events.values()].filter((e) => !e.checked);
+  const flames = open.filter((e) => e.type === "flame");
+  const linked = (h) => h.type === "heat" && Number.isInteger(h.marker) &&
+    flames.some((f) => f.marker === h.marker && Math.abs((f.ts ?? 0) - (h.ts ?? 0)) <= FIRE_LINK_SEC);
+  return [...flames, ...open.filter(linked)];
+}
+
+// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지와 같은 화재의 과열 경보를 정탐(경보 해제)으로 같이 닫는다.
+// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다. 과열은 그 전에 따로 해제해도 된다.
+// 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
+async function releaseFlames() {
+  const open = fireEvents();
+  for (const e of open) {
+    try {
+      const res = await adminRequest(`/events/${e.id}/check`, { method: "POST" });
+      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+      apply(store, await res.json());
+    } catch (err) {
+      release.error = { id: e.id, text: `대피 해제 때 이 경보를 같이 해제하지 못했습니다 (${err.message})` };
+    }
   }
 }
 
@@ -570,9 +743,90 @@ function closedText(e) {
 // 팝업의 경보 해제 버튼 두 개 (관리자 화면)
 //   경보 해제: 실제로 일어난 일이고 현장 조치를 확인함 (정탐)
 //   오탐: 로봇이 잘못 본 것. 서버에 오탐으로 기록해 나중에 모델을 고칠 때 쓴다
+// 불꽃 감지 팝업에만: 관리자가 사진이나 현장을 보고 화재로 확정하면 대피 모드로 바꾼다.
+// POST /mode {"mode": "evacuate", "fire": 마커}. 누르기 전에 팝업 안에서 한 번 더 묻는다.
+// fire는 서버가 지도에 불난 곳을 그리고 대피 길에서 빼는 데 쓴다 (서버가 받도록 부탁함. 안 받아도 대피 모드는 됨)
+const fireConfirm = { asking: null, pending: false, error: null }; // asking: 묻고 있는 경보 id
+
+function fireHtml(e) {
+  if (e.type !== "flame" || e.checked) return ""; // 해제한(오탐 포함) 지난 경보에는 버튼 없음
+  if (store.mode === "evacuate") return ""; // 대피 중임은 위 빨간 띠가 이미 알린다
+  const err = fireConfirm.error ? `<p class="error">${esc(fireConfirm.error)}</p>` : "";
+  if (fireConfirm.pending) return `<div class="fire-row"><button type="button" class="fire-btn" disabled>보내는 중</button></div>${err}`;
+  if (fireConfirm.asking === e.id) {
+    return `<div class="fire-row asking">
+      <p class="fire-ask">사진이나 현장에서 불을 확인했나요? 화재로 확정하면 대피 모드가 되어 모든 화면에 대피 안내가 나가고, 로봇이 대피 안내를 합니다.</p>
+      <button type="button" class="fire-btn" data-fire="${e.id}" data-sure="1">대피 모드 시작</button>
+      <button type="button" class="fire-cancel" data-fire-cancel="1">취소</button>
+    </div>${err}`;
+  }
+  return `<div class="fire-row"><button type="button" class="fire-btn" data-fire="${e.id}">화재 확정 (대피 모드)</button></div>${err}`;
+}
+
+async function confirmFire(id, sure) {
+  if (fireConfirm.pending) return;
+  if (!sure) {
+    fireConfirm.asking = id;
+    fireConfirm.error = null;
+    render();
+    return;
+  }
+  const e = store.history.get(id)?.event;
+  fireConfirm.pending = true;
+  fireConfirm.error = null;
+  render();
+  try {
+    // 서버는 지도에 없는 마커를 fire로 받으면 400으로 거절한다. 대피는 꼭 되어야 하므로
+    // 지도에 있는 마커 번호일 때만 fire를 싣고, 그래도 400이면 fire 없이 한 번 더 보낸다
+    const send = (body) => adminRequest("/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const fire = Number.isInteger(e?.marker) && e.marker in MARKERS ? e.marker : null;
+    let res = await send(fire != null ? { mode: "evacuate", fire } : { mode: "evacuate" });
+    if (res.status === 400 && fire != null) res = await send({ mode: "evacuate" });
+    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    const prevMode = store.mode;
+    apply(store, { kind: "mode", mode: (await res.json()).mode });
+    // 응답이 WebSocket mode보다 먼저 오면 noticeMode가 바뀐 것을 못 보므로 여기서 울린다
+    if (prevMode !== "evacuate" && store.mode === "evacuate") {
+      evacAlarm.ringing = true;
+      playAlarm("evacuate");
+    }
+    fireConfirm.asking = null;
+  } catch (err) {
+    fireConfirm.error = `화재 확정을 보내지 못했습니다 (${err.message})`;
+  } finally {
+    fireConfirm.pending = false;
+    render();
+  }
+}
+
 function actionHtml(e) {
   if (release.pending === e.id) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
+  }
+  // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김.
+  // 과열은 화재가 아닐 수도 있으므로(기계 과열 등) 대피 중에도 경보 해제를 그대로 둔다
+  // 오탐을 누르면 불이 아니었던 것이므로 대피도 같이 해제한다 (다른 불꽃 감지가 남아 있으면 대피 유지). 누르기 전에 한 번 더 묻는다
+  if (e.type === "flame" && store.mode === "evacuate") {
+    if (release.asking === e.id) {
+      const others = otherFlames(e.id).length;
+      return `<div class="check-row asking">
+    <p class="fire-ask">${others
+      ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
+      : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
+    <button type="button" class="check" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐으로 해제 (대피 해제)</button>
+    <button type="button" class="check false-alarm" data-check-cancel="1">취소</button>
+  </div>`;
+    }
+    // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)
+    return `<div class="check-row">
+    <button type="button" class="check" data-popup-close="1" data-evac-view="1">대피 경로 확인</button>
+    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
+  </div>
+  <p class="muted">불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
   }
   return `<div class="check-row">
     <button type="button" class="check" data-check="${e.id}">경보 해제</button>
@@ -590,6 +844,7 @@ const alertState = {
   seen: new Set(), // 이미 본 경보 id (다시 붙어도 또 띄우지 않으려고)
   queue: [], // 새 경보라서 저절로 띄울 팝업 id, 먼저 온 것부터 (관리자 화면)
   view: null, // 눌러서 연 경보 id (요약 칸, 최근 경보, 경보 이력). 저절로 뜬 팝업보다 먼저 보인다
+  mapPeek: false, // 대피 중 "대피 지도 보기"로 팝업을 잠시 내린 상태
   openedAt: null, // 첫 연결이 열린 시각
 };
 let popupKey = "";
@@ -603,8 +858,35 @@ function noticeEvent(msg, now = Date.now()) {
   if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 있던 경보
-  if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
-  alarm.play(msg.type);
+  if (msg.type === "flame") {
+    // 불꽃 감지는 최우선: 대기 줄에서 다른 불꽃 감지 뒤 · 다른 경보 앞에 넣고,
+    // 눌러서 보고 있던 팝업(다른 종류)이 있으면 닫아서 바로 보이게 한다 (닫힌 것은 최근 경보에서 다시 볼 수 있음)
+    const flames = alertState.queue.filter((id) => store.events.get(id)?.type === "flame").length;
+    alertState.queue.splice(flames, 0, msg.id);
+    if (alertState.view != null && store.events.get(alertState.view)?.type !== "flame") alertState.view = null;
+    alertState.mapPeek = false; // "대피 지도 보기"로 팝업을 내려 둔 중이어도 새 불꽃 감지는 띄운다
+    release.asking = null;
+  } else if (POPUP_TYPES.includes(msg.type)) alertState.queue.push(msg.id);
+  playAlarm(msg.type);
+}
+
+// 사람 호출 (이슈 #39). 새로 뜨면 관리자 화면에서 경보음 한 번 (경보음을 켜 뒀을 때)
+function noticeLinkAlert(msg, wasActive, now = Date.now()) {
+  if (!admin || msg.kind !== "link_alert" || !msg.active || wasActive) return;
+  const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
+  if (!first) playAlarm("link");
+}
+
+let linkKey = "";
+function renderLinkAlerts() {
+  const list = linkAlertList(store);
+  const key = JSON.stringify(list.map((a) => [a.robot, a.marker, a.stop_marker]));
+  if (key === linkKey) return;
+  linkKey = key;
+  const el = document.getElementById("link-alerts");
+  el.hidden = !list.length;
+  el.innerHTML = list.map((a) => `<p><b>사람 호출</b> ${esc(linkAlertText(a))}${
+    Number.isInteger(a.marker) && Number.isInteger(a.stop_marker) && a.marker !== a.stop_marker ? ` <span class="muted">(마지막으로 본 마커 ${esc(a.marker)})</span>` : ""}</p>`).join("");
 }
 
 // 서버 메시지가 올 때마다 부른다. 평상시 → 대피로 바뀌면 대피 경보음
@@ -618,7 +900,7 @@ function noticeMode(msg, prevMode, now = Date.now()) {
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 대피 중이었음
   evacAlarm.ringing = true;
-  alarm.play("evacuate");
+  playAlarm("evacuate");
 }
 
 function currentPopup() {
@@ -636,6 +918,7 @@ function currentPopup() {
 // 누른 경보를 팝업으로
 function openPopup(id) {
   alertState.view = id;
+  alertState.mapPeek = false;
   closePick();
   render();
 }
@@ -658,10 +941,15 @@ function popupFields(e) {
 function renderPopup() {
   const e = currentPopup();
   const wrap = document.getElementById("popup");
-  const key = JSON.stringify([e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error]);
+  if (store.mode !== "evacuate") alertState.mapPeek = false;
+  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking, alertState.mapPeek]);
   syncEvacRepeat();
   if (key === popupKey) return;
   popupKey = key;
+  if (e && alertState.mapPeek) {
+    wrap.hidden = true;
+    return;
+  }
   if (!e) {
     wrap.hidden = true;
     wrap.innerHTML = "";
@@ -669,13 +957,12 @@ function renderPopup() {
   }
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
   const more = alertState.view == null ? alertState.queue.length - 1 : 0;
-  const pos = MARKER_POS[e.marker];
-  const mark = pos
-    ? `<circle cx="${pos[0]}" cy="${pos[1]}" r="70" fill="none" stroke="#ff4d4d" stroke-width="12"/>`
-    : "";
-  const where = [e.marker != null ? `마커 ${esc(e.marker)}` : "", esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
-  const mapSide = `<svg class="mini-map" viewBox="${VIEWBOX}" role="img" aria-label="경보 위치: ${where}">${baseMap()}${mark}</svg>
-        <p class="popup-where">${where}</p>`;
+  // 위치 글: "마커 7 · 가운데 갈림길 (위)"를 크게, 감지한 로봇은 작게. 지도보다 먼저 읽히게 지도 위에 둔다
+  const place = markerPlaceText(e.marker);
+  const whereMain = e.marker != null ? `마커 ${esc(e.marker)}${place ? ` · ${esc(place)}` : ""}` : "위치 모름";
+  const where = [whereMain, esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
+  const mapSide = `<p class="popup-where"><span class="where-main">${whereMain}</span> <span class="where-robot">${esc(robotLabel(e.robot))}</span></p>
+        <svg class="mini-map" viewBox="${VIEWBOX}" role="img" aria-label="경보 위치: ${where}">${baseMap()}${alertSpot(e.marker)}</svg>`;
 
   let body, actions = "";
   if (admin) {
@@ -686,30 +973,70 @@ function renderPopup() {
     // 값은 사진 · 지도 아래 한 줄로 (오른쪽 좁은 칸에 넣으면 지도가 작아짐)
     body = `<div class="popup-body">${photo}<div class="popup-side">${mapSide}</div></div>${popupFields(e)}`;
     if (e.type === "helmet") actions = `<p class="done-text">현장에서 음성으로 안내함 (경보 해제 없음)</p>`;
-    else actions = e.checked ? `<p class="done-text">${closedText(e)}</p>` : actionHtml(e) + errorHtml(e);
+    else actions = fireHtml(e) + (e.checked ? `<p class="done-text">${closedText(e)}</p>` : actionHtml(e) + errorHtml(e));
   } else {
     body = `<div class="popup-body where-only"><div class="popup-side">${mapSide}</div></div>`;
   }
 
+  // 대기 건수는 제목 바로 옆에. 닫기는 제목 줄 오른쪽 (첫 초점은 제목, 처리 버튼은 내용을 본 뒤에)
   wrap.innerHTML = `<div class="popup ${cls}" role="alertdialog" aria-modal="true" aria-labelledby="popup-title">
     <div class="popup-head">
-      <h2 id="popup-title">${esc(label)} 경보</h2>
-      <span class="muted">${e.ts ? clock(e.ts * 1000) : ""}${more > 0 ? ` · 대기 중인 팝업 ${more}건` : ""}</span>
+      <h2 id="popup-title" tabindex="-1">${esc(label)} 경보</h2>
+      ${more > 0 ? `<span class="queue-count">대기 중인 팝업 ${more}건</span>` : ""}
+      <span class="muted popup-time">${e.ts ? clock(e.ts * 1000) : ""}</span>
+      <button type="button" class="popup-x" data-popup-close="1" aria-label="닫기">닫기</button>
     </div>
     ${body}
     ${actions}
-    <button type="button" class="popup-close" data-popup-close="1">${admin ? "닫기 (위 요약 칸이나 최근 경보를 누르면 다시 볼 수 있음)" : "닫기"}</button>
+    ${admin ? `<button type="button" class="popup-close" data-popup-close="1">닫기 (위 요약 칸이나 최근 경보를 누르면 다시 볼 수 있음)</button>` : ""}
   </div>`;
   wrap.hidden = false;
-  // 좁은 화면에서 팝업이 버튼 쪽으로 내려가 제목·사진이 가려지지 않게, 초점만 주고 스크롤은 하지 않는다
-  wrap.querySelector?.(".check:not([disabled])")?.focus?.({ preventScroll: true });
+  scaleMapLabels(wrap.querySelector?.(".mini-map"));
+  // 첫 초점: 새로 연 팝업은 제목. 화재 확정을 묻는 단계는 취소 (Enter를 두 번 눌러 대피가 시작되지 않게).
+  // 좁은 화면에서 팝업이 아래로 밀리지 않게 스크롤은 하지 않는다
+  // 사진 보기가 떠 있으면 뒤 팝업이 다시 그려져도(예: 대피 시작) 초점은 사진 보기에 둔다
+  if (!document.getElementById("viewer").hidden) return;
+  const focusEl = fireConfirm.asking === e.id ? wrap.querySelector?.(".fire-cancel") : wrap.querySelector?.("#popup-title");
+  focusEl?.focus?.({ preventScroll: true });
+}
+
+// 지도 위 글자(비상구, 경보, 화재, 출구)를 지도 폭에 맞춰 키운다. --k = SVG 단위 / 화면 px (css .map-label)
+const VIEW_W = Number(VIEWBOX.split(" ")[2]);
+function scaleMapLabels(svg) {
+  const w = svg?.getBoundingClientRect?.().width;
+  if (w) svg.style?.setProperty?.("--k", (VIEW_W / w).toFixed(2));
+  // 숨겨졌다 보이거나(탭, 대피 지도 보기) 칸 폭이 바뀌면 다시 잰다. 창 크기가 그대로여도
+  if (svg && mapObserver && !observed.has(svg)) {
+    observed.add(svg);
+    mapObserver.observe(svg);
+  }
+}
+const observed = new WeakSet();
+const mapObserver = globalThis.ResizeObserver
+  ? new ResizeObserver((entries) => entries.forEach((en) => { if (en.contentRect.width) scaleMapLabels(en.target); }))
+  : null;
+
+// 직접 연 팝업을 닫으면 연 버튼으로 초점을 돌려준다. 버튼은 다시 그려질 수 있어 data 속성으로 다시 찾는다
+let popupOrigin = null; // { el, sel }. sel 예: '[data-alert="12"]'
+function rememberOrigin(t) {
+  const d = t?.dataset ?? {};
+  const k = ["kpi", "alert"].find((x) => d[x] != null);
+  popupOrigin = k ? { el: t, sel: `[data-${k}="${d[k]}"]` } : null;
+}
+function restoreFocus() {
+  const o = popupOrigin;
+  popupOrigin = null;
+  if (!o) return;
+  // 같은 경보 버튼이 최근 경보와 경보 이력에 둘 다 있을 수 있어, 보이는 것(offsetParent가 있는 것)을 고른다
+  const el = o.el?.isConnected ? o.el : [...(document.querySelectorAll?.(o.sel) ?? [])].find((x) => x.offsetParent);
+  el?.focus?.({ preventScroll: true });
 }
 
 // 대피 중이고 관리자가 멈추지 않았으면 경보음을 반복한다
 function syncEvacRepeat() {
   if (store.mode !== "evacuate") evacAlarm.ringing = false;
-  const want = evacAlarm.ringing && alarm.enabled;
-  if (want && !evacAlarm.timer) evacAlarm.timer = setInterval(() => alarm.play("evacuate"), FIRE_REPEAT_MS);
+  const want = evacAlarm.ringing; // 경보음을 꺼 둬도 대피 소리는 반복 ("경보음 멈춤"으로만 멈춤)
+  if (want && !evacAlarm.timer) evacAlarm.timer = setInterval(() => playAlarm("evacuate"), FIRE_REPEAT_MS);
   if (!want && evacAlarm.timer) {
     clearInterval(evacAlarm.timer);
     evacAlarm.timer = null;
@@ -718,34 +1045,91 @@ function syncEvacRepeat() {
 
 // 눌러서 연 팝업이면 그것만 닫고, 저절로 뜬 팝업이면 다음 대기 팝업으로
 function closePopup() {
-  if (alertState.view != null) alertState.view = null;
+  fireConfirm.asking = null;
+  fireConfirm.error = null;
+  const opened = alertState.view != null;
+  if (opened) alertState.view = null;
   else alertState.queue.shift();
+  release.asking = null;
   render();
+  if (opened) restoreFocus();
 }
+
+// 경보음 버튼: 스피커 아이콘. 꺼져 있으면 사선. 글(켜기 · 끄기)은 화면 읽기와 마우스를 올렸을 때
+const SPEAKER = '<path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>';
+const WAVES = '<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
+const SLASH = '<path d="M3 3l18 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>';
+function setSoundButton(b, text, on) {
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${SPEAKER}${on ? WAVES : SLASH}</svg><span class="sr-only">${text}</span>`;
+  b.title = text;
+  b.className = "icon-btn sound-btn" + (on ? "" : " off");
+}
+// 다크 모드: html에 data-theme="dark"를 붙이면 theme.css의 다크 색이 쓰인다. 고른 것은 이 브라우저에 기억
+// (index.html 머리의 짧은 스크립트가 화면을 그리기 전에 먼저 켠다)
+const THEME_KEY = "dash-theme";
+const MOON = '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>';
+const SUN = '<circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
+function savedTheme() {
+  try { return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light"; } catch { return "light"; }
+}
+let theme = savedTheme();
+function renderTheme() {
+  const root = document.documentElement;
+  if (root) {
+    if (theme === "dark") root.dataset.theme = "dark";
+    else delete root.dataset.theme;
+  }
+  const b = document.getElementById("theme");
+  const text = theme === "dark" ? "밝은 화면으로" : "다크 모드";
+  // 스크린리더용 이름은 "다크 모드"로 고정하고 켜짐은 aria-pressed로 (이름까지 바꾸면 "밝은 화면으로, 눌림"처럼 읽힘)
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${theme === "dark" ? SUN : MOON}</svg><span class="sr-only">다크 모드</span>`;
+  b.title = text;
+  b.setAttribute("aria-label", "다크 모드");
+  b.setAttribute("aria-pressed", String(theme === "dark"));
+}
+function toggleTheme() {
+  theme = theme === "dark" ? "light" : "dark";
+  try { localStorage.setItem(THEME_KEY, theme); } catch { /* 저장이 막혀 있으면 이번 화면에서만 */ }
+  renderTheme();
+}
+renderTheme();
 
 function renderSoundButton() {
   const b = document.getElementById("sound");
   if (!alarm.supported) {
-    b.textContent = "경보음 지원 안 됨";
+    setSoundButton(b, "경보음 지원 안 됨", false);
     b.disabled = true;
     return;
   }
   if (alarm.blocked) {
     // 켰는데도 브라우저가 소리를 막고 있음. 다시 누르면 끄기, 한 번 더 누르면 다시 시도
-    b.textContent = "경보음 막힘 (브라우저 설정 확인)";
-    b.className = "sound-btn off";
+    setSoundButton(b, "경보음 막힘 (브라우저 설정 확인)", false);
     b.setAttribute("aria-pressed", "true");
     return;
   }
-  b.textContent = alarm.enabled ? "경보음 끄기" : "경보음 켜기";
-  b.className = "sound-btn" + (alarm.enabled ? "" : " off");
+  setSoundButton(b, alarm.enabled ? "경보음 끄기" : "경보음 켜기 (불꽃 감지 · 대피 소리는 꺼져 있어도 남)", alarm.enabled);
   b.setAttribute("aria-pressed", String(alarm.enabled));
 }
 
+// 열려 있는 다른 불꽃 감지 경보
+function otherFlames(id) {
+  return [...store.events.values()].filter((x) => x.type === "flame" && !x.checked && x.id !== id);
+}
+
 // falseAlarm: 오탐으로 해제. 서버에 {"false_alarm": true}를 보낸다 (body가 없으면 정탐)
-async function checkAlert(id, falseAlarm = false) {
+// 대피 중 불꽃 감지 오탐: 한 번 더 묻고(sure), 해제한 뒤 남은 불꽃 감지가 없으면 대피도 해제한다.
+// 이때 과열은 같이 닫지 않는다 (불꽃이 오탐이어도 과열은 따로 볼 일일 수 있음)
+async function checkAlert(id, falseAlarm = false, sure = false) {
   const e = store.events.get(id);
   if (!e || release.pending) return;
+  const evacFlame = falseAlarm && e.type === "flame" && store.mode === "evacuate";
+  if (evacFlame && !sure) {
+    release.asking = id;
+    release.error = null;
+    render();
+    return;
+  }
+  release.asking = null;
   release.pending = id;
   release.error = null;
   render();
@@ -761,6 +1145,15 @@ async function checkAlert(id, falseAlarm = false) {
     if (alertState.view === id) alertState.view = null;
   } catch (err) {
     release.error = { id, text: `경보 해제를 보내지 못했습니다 (${err.message})` };
+    release.pending = null;
+    render();
+    return;
+  }
+  try {
+    if (evacFlame && store.mode === "evacuate" && !otherFlames(id).length) await sendNormal();
+  } catch (err) {
+    // 경보는 오탐으로 닫혔고 대피만 남음. 위 막대의 대피 해제로 다시 할 수 있게 거기에 알린다
+    evac.error = `오탐은 해제했지만 대피 해제를 보내지 못했습니다 (${err.message}). 대피 해제를 눌러 주세요`;
   } finally {
     release.pending = null;
     render();
@@ -770,35 +1163,59 @@ async function checkAlert(id, falseAlarm = false) {
 // ---------- 사진 크게 보기 ----------
 // 다른 페이지로 열면 탭이 없는 브라우저(전체 화면, VS Code 안 브라우저)에서 대시보드로 돌아오기 어렵다.
 // 그래서 대시보드 위에 띄우고 닫기·Esc로 닫는다
+// 사진 보기를 닫으면 연 사진 링크로 초점을 돌려준다. 그 사이 팝업이 다시 그려졌으면 같은 사진의 새 링크를 찾는다
+let viewerOrigin = null, viewerUrl = null;
 function openViewer(url) {
+  viewerOrigin = document.activeElement ?? null;
+  viewerUrl = url;
   const el = document.getElementById("viewer");
   el.innerHTML = `<div class="viewer" role="dialog" aria-modal="true" aria-label="경보 사진">
     <img src="${esc(url)}" alt="경보 사진">
     <button type="button" class="viewer-close" data-viewer-close="1">닫기</button>
   </div>`;
   el.hidden = false;
+  syncModal();
   el.querySelector?.(".viewer-close")?.focus?.();
 }
 
-function closeViewer() {
+function closeViewer(returnFocus = true) {
   const el = document.getElementById("viewer");
+  const wasOpen = !el.hidden;
   el.hidden = true;
   el.innerHTML = "";
+  syncModal();
+  if (wasOpen && returnFocus) {
+    const back = viewerOrigin?.isConnected
+      ? viewerOrigin
+      : [...(document.querySelectorAll?.("#popup [data-photo]") ?? [])].find((a) => a.dataset.photo === viewerUrl);
+    back?.focus?.({ preventScroll: true });
+  }
+  viewerOrigin = null;
+  viewerUrl = null;
 }
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-kpi], [data-pick], [data-tab], [data-resume]",
+    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
   if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
   if (!t) return;
+  if (t.dataset.kpi || t.dataset.alert) rememberOrigin(t);
   if (t.dataset.kpi) {
     pickKpi(t.dataset.kpi, t);
   } else if (t.dataset.pick) {
     openPopup(Number(t.dataset.pick));
   } else if (t.dataset.tab) {
     setTab(t.dataset.tab);
+  } else if (t.dataset.fire) {
+    confirmFire(Number(t.dataset.fire), t.dataset.sure === "1");
+  } else if (t.dataset.checkCancel) {
+    release.asking = null;
+    render();
+  } else if (t.dataset.fireCancel) {
+    fireConfirm.asking = null;
+    render();
   } else if (t.dataset.resume) {
     resumeRobot(t.dataset.resume);
   } else if (t.dataset.photo) {
@@ -806,23 +1223,53 @@ function onClick(ev) {
     openViewer(t.dataset.photo);
   } else if (t.dataset.viewerClose) {
     closeViewer();
+  } else if (t.dataset.hpage != null) {
+    hist.page = Number(t.dataset.hpage);
+    render();
+  } else if (t.dataset.htype) {
+    hist.type = t.dataset.htype;
+    hist.page = 0;
+    render();
+  } else if (t.dataset.mpage != null) {
+    helmetPage = Number(t.dataset.mpage);
+    render();
   } else if (t.dataset.more) {
-    showMore();
+    loadOlder();
   } else if (t.dataset.pastRetry) {
     const all = alertHistory(store, Infinity);
     loadPast(past.more && all.length ? Math.min(...all.map((h) => h.event.id)) : null);
   } else if (t.dataset.alert) {
     openPopup(Number(t.dataset.alert));
   } else if (t.dataset.popupClose) {
-    closePopup();
+    if (t.dataset.evacView) {
+      // 같은 화재의 경보(불꽃 감지 · 같은 마커 과열)가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
+      // 다른 경보는 그대로 뜬다
+      const fireIds = new Set(fireEvents().map((x) => x.id));
+      alertState.queue = alertState.queue.filter((id) => !fireIds.has(id));
+      alertState.view = null;
+      release.asking = null;
+      setTab("live");
+      render();
+      document.querySelector?.(".map-panel")?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    } else closePopup();
   } else if (t.dataset.evac) {
     releaseEvac(t.dataset.sure === "1");
   } else if (t.dataset.evacCancel) {
     evac.confirming = false;
     render();
+  } else if (t.dataset.evacMap) {
+    if (t.dataset.evacMap === "back") {
+      alertState.mapPeek = false;
+      render();
+    } else showEvacMap();
+  } else if (t.dataset.diag) {
+    if (!diagOpen.delete(t.dataset.diag)) diagOpen.add(t.dataset.diag);
+    render();
   } else if (t.dataset.evacMute) {
     evacAlarm.ringing = false;
     render();
+  } else if (t.dataset.themeToggle) {
+    toggleTheme();
   } else if (t.dataset.sound) {
     if (alarm.enabled) {
       alarm.disable();
@@ -837,7 +1284,7 @@ function onClick(ev) {
       });
     }
   } else if (t.dataset.check) {
-    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1");
+    checkAlert(Number(t.dataset.check), t.dataset.falseAlarm === "1", t.dataset.sure === "1");
   }
 }
 
@@ -913,7 +1360,7 @@ async function askPassword(message) {
   const input = document.getElementById("login-password");
   const errEl = document.getElementById("login-error");
   const btn = document.getElementById("login-btn");
-  // 기본 화면으로: 주소에서 admin만 뺀다 (?fake 등은 그대로)
+  // 기본모드: 주소에서 admin만 뺀다 (?fake 등은 그대로)
   const q = new URLSearchParams(location.search);
   q.delete("admin");
   const qs = q.toString().replace(/=(&|$)/g, "$1");
@@ -952,7 +1399,14 @@ const mapEl = document.getElementById("map");
 mapEl.setAttribute("viewBox", VIEWBOX);
 mapEl.innerHTML = baseMap('<g class="fire"></g><g class="guides"></g>') + '<g class="robots"></g>';
 document.getElementById("legend").innerHTML = legendHtml({ robots: admin });
-// 위 막대의 화면 바꾸기 버튼: 기본 화면이면 "관리자 화면", 관리자 화면이면 "기본 화면으로".
+// 지도 글자 크기와 대피 띠 높이는 화면 폭이 바뀌면 다시 잰다
+function onResize() {
+  scaleMapLabels(mapEl);
+  scaleMapLabels(document.querySelector?.("#popup .mini-map"));
+  syncEvacHeight();
+}
+globalThis.addEventListener?.("resize", onResize);
+// 위 막대의 화면 바꾸기 버튼: 기본 화면이면 "관리자모드", 관리자 화면이면 "기본모드".
 // 주소의 다른 값(?fake 등)은 그대로 둔다. 관리자 화면에서 나가면 비밀번호도 지워 다음에 다시 묻는다
 {
   const q = new URLSearchParams(location.search);
@@ -961,7 +1415,7 @@ document.getElementById("legend").innerHTML = legendHtml({ robots: admin });
   const qs = q.toString().replace(/=(&|$)/g, "$1");
   const sw = document.getElementById("view-switch");
   sw.href = "./" + (qs ? "?" + qs : "");
-  sw.textContent = admin ? "기본 화면으로" : "관리자 화면";
+  sw.textContent = admin ? "기본모드" : "관리자모드";
   if (admin) sw.onclick = () => savePassword("");
 }
 // 관리자 화면은 비밀번호가 맞을 때까지 열지 않는다 (서버가 잠그지 않았으면 바로 열림)
@@ -978,8 +1432,13 @@ if (admin) {
   setTab(location.hash === "#records" ? "records" : "live");
   renderSoundButton();
 }
+onResize();
 // 누르기 · Esc는 두 화면 모두 (기본 화면에는 경보 해제 · 대피 해제 버튼이 없어서 누를 수 있는 것은 경보 보기뿐)
 document.addEventListener("click", onClick);
+// 불꽃 감지 · 대피 소리는 경보음을 꺼 둬도 나야 하므로, 화면을 누르거나 키를 칠 때마다 소리 장치를 깨워 둔다
+document.addEventListener("pointerdown", () => alarm.unlock());
+document.addEventListener("keydown", () => alarm.unlock());
+document.addEventListener("keydown", trapTab);
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
   closePick();
@@ -993,7 +1452,9 @@ const conn = connect({
   fake: fakeServer,
   onMessage: (msg) => {
     const prevMode = store.mode;
+    const wasLink = msg.kind === "link_alert" && !!store.linkAlerts[msg.robot];
     apply(store, msg);
+    noticeLinkAlert(msg, wasLink);
     noticeEvent(msg);
     noticeMode(msg, prevMode);
     render();

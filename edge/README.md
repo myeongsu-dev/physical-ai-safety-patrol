@@ -14,6 +14,7 @@
 | `hwcheck.py` | 장치 하나씩 확인 (포트, 보드, 선 위치, 짧은 주행, 카메라, 온도, 추론 속도, MQTT, 브로커 + 가짜 보드 흐름) |
 | `PATROL.md` | 서버 → Pi → MechDog 순찰 통신·선 따라가기 시험 순서, Pi 설치, 서버 명령 보내기 |
 | `selfcheck.py` | 장치 없이 판단 흐름 시험 → `edge ok` |
+| `health.py` | state의 `health`: 보드 · 카메라 · 모델 · 온도 센서 `ok`, Pi CPU 온도 · 사용률 · 메모리 · 저전압, 디버그 화면 주소 (#54). 매초 state에 같이 실어 대시보드로 감 |
 | `webview.py` · `webview.html` | 디버그 웹 화면 (agent 안에서 같이 뜸, 읽기 전용): 머리 카메라 영상 + 인식 상자, 판단·보드·MQTT 상태, Pi CPU 온도·사용률·메모리·저전압, 최근 기록. 브라우저로 `http://<Pi IP>:8080` (`WEB_PORT`, `--web 0`이면 끔) |
 | `xiao_cam/xiao_cam.ino` | XIAO ESP32-S3 Sense에 올리는 카메라 프로그램 (JPEG를 USB 시리얼로) |
 | `potent-edge.service` | Pi가 켜지면 자동 실행 (systemd) |
@@ -29,13 +30,15 @@
 | 서버 `guide` | 정지 + `L\|arrow\|left` 같은 LED 화살표. `mode normal`이 오면 끔 | |
 | 서버 `patrol`·`resume` | 보드 연결·측정값·선이 보일 때만 `F`. 보드 `F\|ok`가 와야 state가 `patrol` (`role`도 알림) | state `status`·`role` |
 | 서버 `stop` | `S`, 서버가 `resume`·`patrol`을 보내기 전에는 `F`를 다시 보내지 않음 | state `idle`, `hold` `stop` |
+| 서버 신호 끊김 | `potent/server/alive`가 5초(`ALIVE_TIMEOUT_S`) 안 오면 다음 마커까지 가서 `S` (20초 안에 마커가 없으면 그 자리). 다시 붙어도 `resume`·`patrol`을 기다림 | state `idle`, `hold` `server` |
+| 배터리 부족 | 최근 3초(`BATTERY_AVG_S`) 평균이 15%(`BATTERY_STOP_PCT`) 이하면 그 자리에서 `S`, 배터리가 그대로면 `patrol`도 안 받음. state `battery`도 이 평균 | state `idle`, `hold` `battery` |
 | 안전 정지 | 선 유실 1초, 보드 끊김·다시 붙음, 측정값 끊김, `F` 거부·무응답 → `S`, 다시 붙어도 저절로 안 걸음 ([PATROL.md](PATROL.md)) | state `idle`, `hold`에 이유 |
 
 state는 1초마다, 그리고 새 마커를 읽은 순간과 멈춘 순간에 바로 보냄
 
 state의 `status`: `idle`(대기) · `patrol`(순찰) · `blocked`(막힘 정지) · `heat_check`(과열 확인) · `go`(출동) · `guide`(대피 안내) · `dock`(복귀)
 
-state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(안전 정지) · `not_ready`(걸을 준비 안 됨) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
+state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
 
 ## 실행
 

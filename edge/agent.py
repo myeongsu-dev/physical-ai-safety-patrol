@@ -13,9 +13,15 @@
 - 서버 stop·wait·guide 뒤, 또는 Pi가 안전 정지한 뒤에는 서버가 patrol·resume을 보내기 전까지 F를 보내지 않음 (hold)
 - 안전 정지: 보드 포트 끊김·다시 붙음, 측정값(D) 끊김, 선 유실(line=-1이 LINE_LOST_S), F에 보드 오류·무응답
 - F에 보드 ok가 오기 전에는 state에 patrol이 아니라 idle로 알림
-- 서버(MQTT)가 끊긴 것은 안전 정지 이유가 아님 (순찰 계속)
+- 서버 신호(potent/server/alive, 1초마다)가 ALIVE_TIMEOUT_S 안 오면 단독 모드: 다음 마커까지 가서 멈춤 (hold server).
+  다시 붙어도 서버 resume·patrol을 기다림. 서버 신호를 한 번도 못 받았으면(예전 서버) 이 감시는 꺼져 있음
+- 배터리(최근 BATTERY_AVG_S 3초 평균, state battery도 이 값)가 BATTERY_STOP_PCT(15%) 이하면 그 자리에서 멈춤 (hold battery)
+
+갈림길: 새 마커를 읽으면 route.turn_at(역할, 지난 마커, 지금 마커, 하는 일)으로 방향을 정함. left·right면
+TURN_APPROACH_S 더 선을 따라간 뒤 M으로 제자리 돌기 → yaw가 TURN_DEG만큼 돌면 F로 새 길을 따라감. straight·follow는 F 그대로
 """
 import argparse
+import collections
 import logging
 import queue
 import signal
@@ -27,7 +33,9 @@ from common import protocol
 from edge import config
 from edge.detect import SAFETY, Detector, Voter, fire, has_person, no_helmet
 from edge.dog_link import BoardState
+from edge.health import Health
 from edge.thermo import is_suspect
+from server import route   # 서버 다른 모듈을 안 가져와 Pi에서도 됨 (server/route.py 머리말)
 
 log = logging.getLogger("edge.agent")
 
@@ -45,6 +53,14 @@ def _same(a, b):
         return float(a) == float(b)
     except (TypeError, ValueError):
         return str(a) == str(b)
+
+
+def _marker_id(v):
+    """보드 마커 값("7"·7.0) → 7. 마커가 아니면 None"""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
 
 
 def git_version():
@@ -67,15 +83,21 @@ class Agent:
         self.status = "idle"
         self.mode = "normal"
         self.role = None          # 서버가 patrol로 정해 준 순찰 역할 A·B (ROBOT_ID와 별개)
-        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send (patrol·resume으로만 풀림)
+        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready (patrol·resume으로만 풀림)
         self.acked = False        # 지금 이동(F)을 보드가 ok 했는지
         self.await_ack = None     # 보드 답을 기다리는 F를 보낸 시각
         self.line_lost_since = None
         self.link_mark = None     # (포트 연 횟수, 감시 끊김 횟수): 바뀌면 보드가 멈췄을 수 있음
         self.marker = None
+        self.prev_marker = None   # 지금 마커 바로 전 마커 (진행 방향 계산용)
+        self.turn = None          # 갈림길에서 돌기: {"name", "dir": +1 왼쪽·-1 오른쪽, "at": 돌기 시작 시각, "yaw0": 돌기 시작 yaw}
         self.target = None        # go·dock 목표 구역(마커)
         self.resume_to = None     # 막힘·과열·정지가 끝나면 돌아갈 상태
         self.temp_c = None
+        self.alive_at = None      # 서버 신호를 마지막으로 받은 시각 (None: 아직 한 번도 못 받음 → 감시 안 함)
+        self.server_lost = False
+        self.solo = None          # 단독 모드에서 멈추러 가는 중: {"from": 끊길 때 마커, "by": 늦어도 멈출 시각}
+        self.bat_samples = collections.deque()  # (시각, %) 최근 BATTERY_AVG_S 동안의 보드 배터리
 
         self.blocked = None       # {"since", "person", "reported"}
         self.heat = None          # {"temps", "next", "flame", "flame_hit", "reported", "until"}
@@ -92,6 +114,7 @@ class Agent:
         self.last_t_cmd = -1e9
         self.next_thermo = 0.0
         self.next_state = 0.0
+        self.health = Health(self)
 
     # ---------- 시작 · 끝 ----------
     def start(self):
@@ -134,8 +157,10 @@ class Agent:
     def step(self):
         now = self.clock()
         self._drain(self.dog.inbox, self.on_board)
-        self._drain(self.reporter.inbox, lambda m: self.on_command(m[1]) if m[0] == "cmd" else self.on_mode(m[1]))
+        self._drain(self.reporter.inbox, self.on_server)
         self._watch_link(now)
+        self._watch_server(now)
+        self._watch_battery(now)
         self._thermo(now)
         self._vision(now)
         self._keepalive(now)
@@ -158,15 +183,18 @@ class Agent:
     def state(self):
         """potent/{로봇}/state 내용 (docs/protocol.md 2절). 걷는 상태는 보드가 F에 ok 한 뒤에만 알림"""
         status = self.status if self.status not in MOVING or self.acked else "idle"
-        return {"marker": self.marker, "status": status, "role": self.role, "battery": self.board.battery,
+        return {"marker": self.marker, "status": status, "role": self.role, "battery": self.battery,
                 "sonar_cm": self.board.sonar_cm, "temp_c": self.temp_c, "version": self.version,
-                "hold": self.hold}   # 다시 걷지 않는 이유 (없으면 None → null). 서버는 이것이 None일 때만 자동 출발
+                "hold": self.hold,   # 다시 걷지 않는 이유 (없으면 None → null). 서버는 이것이 None일 때만 자동 출발
+                "health": self.health.snapshot()}   # Pi · 보드 · 카메라 · 센서 상태 (#54, edge/health.py)
 
     # ---------- 움직임 ----------
     def _move(self, force=False):
         """순찰·출동·복귀 중이면 선 따라가기를 보냄. 보드는 한 번에 최대 15초라 끝나기 전에 다시 보냄.
         hold(정지 명령·안전 정지) 중에는 절대 보내지 않음"""
         if self.status not in MOVING or self.hold:
+            return
+        if not force and self.turn and self.turn["yaw0"] is not None:  # 도는 중(M)에는 F로 끊지 않음
             return
         now = self.clock()
         if force or now - self.last_move > config.MOVE_MS / 1000 - 2:
@@ -178,8 +206,46 @@ class Agent:
             self.last_move = now
             self.await_ack = now
 
+    def _decide_turn(self, prev, cur):
+        """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
+        self.turn = None
+        role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
+        if role not in protocol.ROLES or cur is None:
+            return
+        zone = _marker_id(self.target) if self.status == "go" else None
+        if self.status == "go" and zone is None:
+            return
+        way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
+        log.info("마커 %s (전 %s, 역할 %s, %s) → %s", cur, prev, role, self.status, way)
+        if way in ("left", "right"):
+            self.turn = {"name": way, "dir": 1 if way == "left" else -1,
+                         "at": self.clock() + config.TURN_APPROACH_S, "yaw0": None}
+
+    def _turn_tick(self, now):
+        """예약한 돌기: 때가 되면 M(제자리 돌기), yaw가 TURN_DEG만큼 돌면 F. yaw가 안 오면 TURN_MS 뒤 보드 done → F"""
+        t = self.turn
+        if t is None:
+            return
+        if self.status not in MOVING or self.hold:
+            self.turn = None
+            return
+        yaw = self.board.values.get("yaw")
+        if t["yaw0"] is None:
+            if now < t["at"]:
+                return
+            if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
+                self._safe_halt("send")
+                return
+            t["yaw0"] = yaw if isinstance(yaw, float) else 0.0
+            log.info("갈림길 %s 돌기 시작", t["name"])
+        elif isinstance(yaw, float) and t["dir"] * (yaw - t["yaw0"]) >= config.TURN_DEG:
+            log.info("갈림길 %s 돌기 끝 (%.0f°) → 선 따라가기", t["name"], abs(yaw - t["yaw0"]))
+            self.turn = None
+            self._move(force=True)
+
     def _halt(self, status):
         self.dog.send("S")
+        self.turn = None
         self.status = status
         self.acked = False
         self.await_ack = None
@@ -191,6 +257,7 @@ class Agent:
             self.resume_to = self.status
         log.warning("안전 정지 (%s) → 서버 resume·patrol을 기다림", reason)
         self.hold = reason
+        self.solo = None
         self.near, self.line_lost_since = 0, None
         if self.status in MOVING or self.status == "blocked":
             self.blocked = None
@@ -219,6 +286,8 @@ class Agent:
             return "보드 연결 없음"
         if self.clock() - self.last_d > config.SENSOR_STALE_S:
             return "보드 측정값(D)이 안 옴"
+        if self._battery_low():
+            return "배터리 %s%% (%d%% 이하)" % (self.battery, config.BATTERY_STOP_PCT)
         if self.board.commands is not None and "F" not in self.board.commands:
             return "보드가 F를 지원하지 않음 (main.py 확인)"
         if config.LINE_GUARD and "line" in self.board.chans:
@@ -233,6 +302,7 @@ class Agent:
             self.await_ack = None
             if self.status in MOVING:
                 self._safe_halt("no_ack")
+        self._turn_tick(now)
         self._move()
         if self.dog.connected and now - self.last_d > STREAM_LOST_S and now - self.last_t_cmd > STREAM_LOST_S:
             self._start_stream()
@@ -245,6 +315,7 @@ class Agent:
             self.last_d = self.clock()
         ev = self.board.update(parts)
         if parts[0] == "D":
+            self._note_battery(self.last_d)
             self._pi_guard()
             self._line_guard()
         elif len(parts) >= 2 and parts[1] == "ok":
@@ -266,6 +337,9 @@ class Agent:
                 log.warning("보드가 F를 거부: %s", error)
                 if self.status in MOVING:
                     self._safe_halt("board")
+        elif name == "M" and error is not None and self.turn:  # 갈림길 돌기를 보드가 거부 → 그 자리에 서 있게 됨
+            log.warning("보드가 M(갈림길 돌기)을 거부: %s", error)
+            self._safe_halt("board")
         elif name == "loop" and error is not None:  # 보드 동작 반복에서 오류 → 보드가 스스로 멈춤
             log.warning("보드 동작 오류(보드가 멈춤): %s", error)
             if self.status in WATCHED and not self.hold:
@@ -295,14 +369,23 @@ class Agent:
         elif ch == "color":
             if val in ("-", ""):
                 return
-            if not _same(val, self.marker):
+            new = not _same(val, self.marker)
+            if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
+                self.prev_marker = self.marker
             self.marker = val
             if self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
                 log.info("목표 %s 도착", self.target)
                 self.target = None
                 self._halt("idle")
+            elif self.solo and self.status in MOVING and not _same(val, self.solo["from"]):
+                self._solo_stop("다음 마커 %s" % val)
+            elif new and self.status in MOVING and not self.hold:
+                self._decide_turn(_marker_id(self.prev_marker), _marker_id(val))
         elif ch == "done":
+            if self.turn and self.turn["yaw0"] is not None:  # yaw 없이 TURN_MS만큼 돌고 끝남
+                log.info("갈림길 %s 돌기 시간 끝 → 선 따라가기", self.turn["name"])
+                self.turn = None
             self._move(force=True)
         elif ch == "lost":  # 보드가 놓친 선을 제자리 돌며 찾다가 못 찾고 멈춤 (val = 돈 각도)
             log.warning("보드가 선을 못 찾음 (%s° 돌아 봄)", val)
@@ -408,11 +491,94 @@ class Agent:
             if self.status in MOVING or self.status == "blocked":
                 self.resume_to = status
                 self._halt("idle")
-            self.hold = self.hold or "not_ready"
+            self.hold = "battery" if self._battery_low() else (self.hold or "not_ready")
             return
+        self.solo, self.turn = None, None
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
         self._move(force=True)
+
+    def on_server(self, item):
+        kind, msg = item
+        if kind == "cmd":
+            self.on_command(msg)
+        elif kind == "mode":
+            self.on_mode(msg)
+        elif kind == "alive":
+            self.on_alive(msg)
+
+    def on_alive(self, msg):
+        """서버가 1초마다 보내는 살아 있다는 신호. 다시 와도 스스로 걷지 않음 (서버가 위치를 보고 resume)"""
+        self.alive_at = self.clock()
+        if self.server_lost:
+            log.info("서버 신호 다시 옴 → 멈춘 채 서버 resume·patrol을 기다림")
+            self.server_lost = False
+        mode = msg.get("mode") if isinstance(msg, dict) else None
+        if mode in protocol.MODES and mode != self.mode:  # 끊긴 동안 놓친 mode 바꿈을 맞춤
+            self.on_mode({"mode": mode})
+
+    def _watch_server(self, now):
+        """서버 신호가 ALIVE_TIMEOUT_S 안 오면 단독 모드: 걷는 중이면 다음 마커까지 가서 멈춤, 막힘·과열 확인 중이면 끝나도 안 걸음"""
+        if self.solo and now >= self.solo["by"] and self.status in MOVING:
+            self._solo_stop("%.0f초 안에 다음 마커가 안 나옴" % config.SERVER_STOP_MAX_S)
+        if self.solo and self.status not in MOVING:  # 그사이 막힘·과열·안전 정지·서버 명령으로 이미 멈춤
+            self.solo = None
+            if self.status in ("blocked", "heat_check"):
+                self.hold = self.hold or "server"
+        if config.ALIVE_TIMEOUT_S <= 0 or self.alive_at is None or self.server_lost:
+            return
+        if now - self.alive_at <= config.ALIVE_TIMEOUT_S:
+            return
+        self.server_lost = True
+        log.warning("서버 신호가 %.0f초 넘게 안 옴 → 단독 모드", now - self.alive_at)
+        if self.hold:
+            return
+        if self.status in MOVING:
+            self.solo = {"from": self.marker, "by": now + config.SERVER_STOP_MAX_S}
+            log.warning("단독 모드: 다음 마커까지 가서 멈춤 (지금 마커 %s)", self.marker)
+        elif self.status in ("blocked", "heat_check"):
+            self.hold = "server"
+
+    def _solo_stop(self, why):
+        log.warning("단독 모드 정지 (%s) → 서버 resume·patrol을 기다림", why)
+        self.solo = None
+        self.resume_to = self.status
+        self._halt("idle")
+        self.hold = "server"
+
+    def _note_battery(self, now):
+        """D 한 줄의 배터리를 평균에 넣음. 보드가 0으로 잘못 읽은 값은 뺌 (넣으면 20%대에서도 평균이 15% 아래로 떨어짐)"""
+        try:
+            raw = float(self.board.values.get("bat"))
+        except (TypeError, ValueError):
+            return
+        b = self.board.battery
+        if b is None or raw == 0:
+            return
+        q = self.bat_samples
+        q.append((now, b))
+        while now - q[0][0] > config.BATTERY_AVG_S:
+            q.popleft()
+
+    @property
+    def battery(self):
+        """보드 배터리 %의 최근 BATTERY_AVG_S 평균 (state battery). 걸을 때 전압이 잠깐 떨어지는 것을 거름"""
+        q = self.bat_samples
+        return int(round(sum(b for _, b in q) / len(q))) if q else None
+
+    def _battery_low(self):
+        """평균이 BATTERY_STOP_PCT 이하인지. 평균 시간을 거의 다 채운 뒤에만 판단 (표본 몇 개로 멈추거나 출발을 막지 않게).
+        걷는 중 정지와 출발 판단(patrol · resume · go · dock)이 같은 기준을 씀"""
+        b, q = self.battery, self.bat_samples
+        if b is None or b > config.BATTERY_STOP_PCT:
+            return False
+        return q[-1][0] - q[0][0] >= config.BATTERY_AVG_S * 0.8
+
+    def _watch_battery(self, now):
+        """배터리 평균이 BATTERY_STOP_PCT 이하면 그 자리에서 멈춤"""
+        if self._battery_low() and self.status in WATCHED and self.hold != "battery":
+            log.warning("배터리 %s%% (최근 %.0f초 평균) → 멈춤", self.battery, config.BATTERY_AVG_S)
+            self._safe_halt("battery")
 
     def on_mode(self, msg):
         mode = msg.get("mode")
