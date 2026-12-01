@@ -44,6 +44,22 @@ class EventLog:
             self.db.commit()
             return self._row(cur.lastrowid, robot, json.dumps(msg, ensure_ascii=False), now, None, None)
 
+    def set_photo(self, robot, ts_ms, url):
+        """robot + ts_ms(Pi가 이벤트에 실은 ms 시각) 이벤트에 사진을 붙인다. 바뀐 이벤트 dict, 못 찾으면 None.
+        Pi는 이벤트를 사진 없이 먼저 보내고 사진은 올라가는 대로 POST /photos(ts_ms)로 붙인다 (업로드가 늦어도 경보는 바로)"""
+        with self.lock:
+            rows = self.db.execute(f"SELECT {self.COLS} FROM events WHERE robot = ? ORDER BY id DESC LIMIT 200",
+                                   (robot,)).fetchall()
+            for r in rows:
+                body = json.loads(r[2])
+                if body.get("ts_ms") == ts_ms:
+                    body["photo"] = url
+                    text = json.dumps(body, ensure_ascii=False)
+                    self.db.execute("UPDATE events SET body = ? WHERE id = ?", (text, r[0]))
+                    self.db.commit()
+                    return self._row(r[0], r[1], text, *r[3:])
+        return None
+
     def check(self, event_id, false_alarm=False):
         """관리자가 경보를 닫음. false_alarm=True면 오탐(로봇이 잘못 봄), 아니면 실제로 일어나 조치함.
         이미 닫힌 경보는 그대로 둔다. 없는 번호면 None"""
@@ -87,10 +103,10 @@ class EventLog:
 if __name__ == "__main__":
     now = [1000.0]
     log = EventLog(clock=lambda: now[0])
-    e = log.add("B", protocol.event("obstacle", marker=14, sonar_cm=12, photo=None))
+    e = log.add("B", protocol.event("obstacle", marker=14, sonar_cm=12, photo=None, ts_ms=111))   # ts_ms를 정해 둠 (빨리 돌면 같은 ms)
     assert e["kind"] == "event" and e["id"] == 1 and e["robot"] == "B" and e["type"] == "obstacle" and not e["checked"]
     assert e["received_ms"] == 1_000_000 and log.open_events()[0]["received_ms"] == 1_000_000   # 받은 시각 (ms)
-    log.add("C", protocol.event("helmet", marker=3, conf=0.8))
+    log.add("C", protocol.event("helmet", marker=3, conf=0.8, ts_ms=222))
     assert [x["id"] for x in log.open_events()] == [1, 2]
     assert log.open_events()[0]["false_alarm"] is None
     c = log.check(1)
@@ -99,6 +115,13 @@ if __name__ == "__main__":
     assert log.check(99) is None
     assert log.check(2, false_alarm=True)["false_alarm"] is True     # 오탐으로 닫기
     assert log.check(2)["false_alarm"] is True                        # 이미 닫힌 건 그대로
+    # 사진은 나중에 robot + ts_ms로 붙임 (닫힌 경보에도), 다른 로봇 · 없는 ts_ms면 None
+    assert log.set_photo("C", 123, "/photos/x.jpg") is None
+    ts_ms = log.history(limit=1, before=3)[0]["ts_ms"]
+    assert log.set_photo("B", ts_ms, "/photos/x.jpg") is None                 # 2번은 C의 이벤트
+    p = log.set_photo("C", ts_ms, "/photos/x.jpg")
+    assert p["id"] == 2 and p["photo"] == "/photos/x.jpg" and p["checked"] is True and p["false_alarm"] is True
+    assert log.history(limit=1, before=3)[0]["photo"] == "/photos/x.jpg"
     # 지난 경보: 닫힌 것까지 최근 것부터, before로 다음 쪽, type으로 거르기
     log.add("A", protocol.event("obstacle", marker=5, sonar_cm=9, photo=None))
     assert [x["id"] for x in log.history()] == [3, 2, 1]
