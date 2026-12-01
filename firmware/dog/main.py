@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.22.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.23.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -250,17 +250,45 @@ def c_gait(lift, touch, height):
     dog.set_gait_params(int(lift), int(touch), int(height))
 
 
-ARROWS = {"left": "<", "right": ">", "up": "^", "down": "v", "x": "X"}  # down: 뒤로 돌아가라 (서버 대피 안내)
+ARROWS = {"left": "<", "right": ">", "up": "^", "down": "v", "x": "X"}  # 그림을 못 그릴 때 쓰는 글자. down: 뒤로 돌아가라
+# LED 16×8 화살표 그림 (#이 켜는 칸). 데크 위에 하늘을 보게 눕혀 달려 첫 줄이 로봇 앞 (CAD 기준, 실물 확인 전)
+# 위 = 로봇 앞, 아래 = 로봇 뒤, 좌우 = 로봇 기준. 실물에서 좌우나 앞뒤가 반대면 ARROW_FLIP_X · ARROW_FLIP_Y를 True로
+ARROW_ART = {
+    "right": ("........##......", "........####....", "........######..", "################",
+              "################", "........######..", "........####....", "........##......"),
+    "left": ("......##........", "....####........", "..######........", "################",
+             "################", "..######........", "....####........", "......##........"),
+    "up": (".......##.......", "......####......", ".....######.....", "....########....",
+           ".......##.......", ".......##.......", ".......##.......", ".......##......."),
+    "down": (".......##.......", ".......##.......", ".......##.......", ".......##.......",
+             "....########....", ".....######.....", "......####......", ".......##......."),
+    "x": ("...##......##...", "....##....##....", ".....##..##.....", "......####......",
+          "......####......", ".....##..##.....", "....##....##....", "...##......##..."),
+}
+ARROW_FLIP_X = False
+ARROW_FLIP_Y = False
+
+
+def draw_arrow(name):
+    """켜는 칸만 점으로 찍음 (화살표 하나에 28~56개). setLedOnOff가 없는 보드면 글자로"""
+    tube.clear()
+    if not hasattr(tube, "setLedOnOff"):
+        tube.drawStr(0, 0, ARROWS[name])
+        return
+    for y, row in enumerate(ARROW_ART[name]):
+        for x, c in enumerate(row):
+            if c == "#":
+                tube.setLedOnOff(15 - x if ARROW_FLIP_X else x, 7 - y if ARROW_FLIP_Y else y, 1)
 
 
 def c_led(mode, value=""):
     if not tube:
         raise ValueError("LED 없음")
-    if mode == "arrow":  # shortcut: 화살표 그림 대신 글자 한 개. 그림이 필요하면 tube.setLedOnOff(x, y, 1)로 점을 찍음
+    if mode == "arrow":  # 16×8 그림 (ARROW_ART)
         if value not in ARROWS:
             raise ValueError("모르는 화살표 " + value)
-        mode, value = "text", ARROWS[value]
-    if mode == "num":
+        draw_arrow(value)
+    elif mode == "num":
         tube.showNum(int(value))
     elif mode == "bright":
         tube.setBrightness(int(value))
