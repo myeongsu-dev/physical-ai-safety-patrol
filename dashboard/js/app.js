@@ -550,9 +550,10 @@ function whenText(ts) {
 function historyRow(h) {
   const e = h.event;
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
-  // 해제 시각은 서버가 알려 줄 때만 (checked_at, PR #23)
+  // 해제 시각은 서버가 알려 줄 때만 (checked_at, PR #23).
+  // 상태와 시각을 각각 span으로 묶어(css: 줄바꿈 안 함) 칸이 좁으면 "오탐으로 / 해제"가 아니라 둘 사이에서만 줄이 바뀐다
   const state = h.event.checked
-    ? closedText(e) + (typeof e.checked_at === "number" ? ` <span>${whenText(e.checked_at)}</span>` : "")
+    ? `<span>${closedText(e)}</span>` + (typeof e.checked_at === "number" ? ` <span>${whenText(e.checked_at)}</span>` : "")
     : "해제 전";
   return `<tr>
     <td><button type="button" class="row-btn" data-alert="${e.id}">${e.ts ? whenText(e.ts) : "-"}</button></td>
