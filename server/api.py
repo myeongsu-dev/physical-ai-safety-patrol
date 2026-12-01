@@ -97,7 +97,8 @@ class Hub:
             for ws in list(self.clients):
                 try:
                     await ws.send_json(msg)
-                except Exception:
+                except Exception as e:
+                    log.info("대시보드 연결 끊김, 보내기 목록에서 뺌: %r", e)
                     self.clients.discard(ws)
 
 
@@ -434,6 +435,7 @@ def create_app(server):
             with server.lock:
                 sent = server.send_all(server.fleet.assign(robot, role))
         except ValueError as e:
+            log.warning("%s 역할 %s 배정 거부: %s", robot, role, e)
             raise HTTPException(409, str(e))
         return {"sent": sent}
 
@@ -442,6 +444,7 @@ def create_app(server):
         try:
             msg = protocol.command(body.pop("cmd", ""), **body)
         except (ValueError, TypeError) as e:
+            log.warning("%s 명령 거부: %s", robot, e)
             raise HTTPException(400, str(e))
         server.need_human.discard(robot)     # 사람이 보고 직접 명령 → 사람 호출 해제
         return {"sent": server.send_all([(protocol.topic(robot, "cmd"), msg)])}
@@ -451,6 +454,7 @@ def create_app(server):
         try:
             server.set_mode(body.get("mode"))
         except ValueError as e:
+            log.warning("모드 변경 거부: %s", e)
             raise HTTPException(400, str(e))
         return {"mode": server.mode}
 
