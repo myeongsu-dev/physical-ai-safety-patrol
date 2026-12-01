@@ -844,7 +844,7 @@ class FakeAudioContext {
   assert.match(el("history").innerHTML, new RegExp(`data-alert="${fire.id}"`));
   assert.match(el("history").innerHTML, /해제 전/); // 과열은 아직 열려 있음
   assert.match(el("history").innerHTML, /A 경로/);
-  assert.match(el("history").innerHTML, /<td class="state done">경보 해제 <span>\d\d:\d\d:\d\d<\/span><\/td>/);
+  assert.match(el("history").innerHTML, /<td class="state done"><span>경보 해제<\/span> <span>\d\d:\d\d:\d\d<\/span><\/td>/);
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`)); // 최근 경보에서는 빠짐
   await app.click({ alert: String(fire.id) });
   const d = el("popup").innerHTML;
@@ -1040,7 +1040,7 @@ class FakeAudioContext {
   const sent = fake.events.find((x) => x.id === ob.id);
   assert.equal(sent.checked, true);
   assert.equal(sent.false_alarm, true);
-  assert.match(el("history").innerHTML, /<td class="state done false-alarm">오탐으로 해제 <span>\d\d:\d\d:\d\d<\/span><\/td>/);
+  assert.match(el("history").innerHTML, /<td class="state done false-alarm"><span>오탐으로 해제<\/span> <span>\d\d:\d\d:\d\d<\/span><\/td>/);
   await app.click({ alert: String(ob.id) });
   assert.match(el("popup").innerHTML, /<p class="done-text">오탐으로 해제<\/p>/);
   await app.click({ popupClose: "1" });
@@ -1050,7 +1050,7 @@ class FakeAudioContext {
   await app.click({ check: String(ob2.id) });
   await tickWait();
   assert.equal(fake.events.find((x) => x.id === ob2.id).false_alarm, false);
-  assert.match(el("history").innerHTML, /<td class="state done">경보 해제 <span>\d\d:\d\d:\d\d<\/span><\/td>/);
+  assert.match(el("history").innerHTML, /<td class="state done"><span>경보 해제<\/span> <span>\d\d:\d\d:\d\d<\/span><\/td>/);
   app.stop();
 }
 
