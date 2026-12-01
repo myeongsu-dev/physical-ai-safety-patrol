@@ -3,6 +3,8 @@
 //   1. 검은 선 찾기 (항상): MechDog 보드가 I2C(주소 0x53)로 읽는 Hiwonder 레지스터 형식 그대로 답한다.
 //      검정은 0xA8(화면 위 구역)·0xA9(가운데 구역, 못 찾으면 아래 구역), 7바이트. 0xB0은 세 구역 21바이트 [ID 5, 중심x, 중심y, 좌상x, 좌상y, 우하x, 우하y].
 //      좌표는 160x120 기준(가운데 x=80). 다른 레지스터는 0.
+//      매 줄 찾기 (rowscan.h): 줄마다 이어진 띠를 바닥 좌표로 바꿔 맞춘 선 방향 · 비켜남 · 곡률, 가지(옆으로 뻗은 선), 가로지르는 선을
+//      0xB2 16바이트로 (형식은 rowscan.h pack). 영상에는 따라간 줄 가운데를 빨간 점으로 그림.
 //   2. 영상 보내기 (켤 때만): USB 시리얼로 JPEG를 이어 보낸다. 찾은 선 상자와 구역 경계를 그려서 보냄.
 //      Wi-Fi로도 http://<이름>.local/stream (MJPEG)으로 보낸다. 받는 쪽이 붙어 있는 동안만 만든다.
 //      /stream?raw=1은 상자·구역 경계 없이 JPEG 품질을 높여 보낸다 (Pi에서 ArUco 읽기용).
@@ -16,7 +18,8 @@
 //   NAME <모듈 이름> (호스트명 · mDNS · 직접 띄우는 Wi-Fi 이름, 저장됨, 다시 켜면 적용. 로봇마다 다르게: patrol-cam-a …),
 //   APPASS <8자 이상> (직접 띄우는 Wi-Fi 비밀번호, 비우면 열린 Wi-Fi), AP 0 · AP 1 (못 붙을 때 직접 띄우기 끄기 · 켜기),
 //   TXP <0.25dBm 단위, 8~84> (Wi-Fi 송신 세기, 저장됨. USB 없이 I2C 전원만이면 낮춰야 덜 끊김),
-//   OTAKEY <열쇠, 32자까지> (저장됨. 있으면 Wi-Fi로 굽기 POST /update · Wi-Fi 더하기 POST /wifi 받음, 이름 없이 OTAKEY면 지움)
+//   OTAKEY <열쇠, 32자까지> (저장됨. 있으면 Wi-Fi로 굽기 POST /update · Wi-Fi 더하기 POST /wifi 받음, 이름 없이 OTAKEY면 지움),
+//   GEOM <각도°> <렌즈 높이 cm> <렌즈~회전 중심 cm> (매 줄 찾기의 바닥 좌표, 저장됨. 기본 20 4.2 10)
 // 빌드·굽기는 firmware/vision/README.md
 #include <Arduino.h>
 #include <Wire.h>
@@ -29,6 +32,7 @@
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "aruco_lite.h"
+#include "rowscan.h"
 #include <stdarg.h>
 
 // ---- 핀 (Hiwonder 비전 모듈 = ESP32-S3-EYE 배치) ----
@@ -74,6 +78,13 @@ static const int DATA_PINS[8] = {11, 9, 8, 10, 12, 18, 17, 16};  // Y2..Y9
 #define TRIO_REG 0xB0  // 이 레지스터를 읽으면 위 · 가운데 · 아래 구역 7바이트씩 21바이트 (가운데는 아래로 바꾸기 전 값)
 
 static uint8_t regs[256][7];  // I2C 레지스터 (주소 → 7바이트)
+// 매 줄 찾기 (0xB2)
+static uint8_t gray160[SW * SH];
+static rowscan::Geom geom;
+static rowscan::Table rtab;
+static rowscan::State rstate;
+static rowscan::Result rres;
+static uint8_t rowreg[rowscan::LEN];
 static uint8_t trio[21];      // TRIO_REG
 static portMUX_TYPE regLock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t reqReg = 0;
@@ -140,9 +151,9 @@ static void onReceive(int n) {
 
 static void onRequest() {
   uint8_t out[21];
-  int n = reqReg == TRIO_REG ? 21 : 7;
+  int n = reqReg == TRIO_REG ? 21 : reqReg == rowscan::REG ? rowscan::LEN : 7;
   portENTER_CRITICAL(&regLock);
-  memcpy(out, n == 21 ? trio : regs[reqReg], n);
+  memcpy(out, reqReg == TRIO_REG ? trio : reqReg == rowscan::REG ? rowreg : regs[reqReg], n);
   portEXIT_CRITICAL(&regLock);
   Wire.write(out, n);
 }
@@ -236,13 +247,18 @@ static void flipRows(uint8_t *buf) {
 }
 
 static void detectTask(void *) {
-  const uint16_t GREEN = 0xE007, GRAY = 0x1084;  // 큰 바이트 먼저 순서로 적은 RGB565
+  const uint16_t GREEN = 0xE007, GRAY = 0x1084, RED = 0x00F8;  // 큰 바이트 먼저 순서로 적은 RGB565
   uint8_t a8[7], a9[7], aa[7];
   int nearX = -1, nearMiss = 255;  // 바로 전까지 아래 구역 선 x, 놓친 장 수
   for (;;) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) { delay(10); continue; }
     flipRows(fb->buf);  // 이제 화면 위 = 로봇에서 먼 쪽 (0xA8 = 먼 구역)
+    for (int y = 0; y < SH; y++)
+      for (int x = 0; x < SW; x++) gray160[y * SW + x] = luma(px(fb->buf, x * 2, y * 2));
+    rowscan::scan(gray160, rtab, rstate, rres);
+    uint8_t rr[rowscan::LEN];
+    rowscan::pack(rres, rstate.seq, rr);
     // 아래(발 바로 앞) → 가운데 → 위 순서로, 바로 아래 구역 위치에서 이어지는 띠만 (JUMP_MAX)
     int k = nearMiss < NEAR_KEEP ? nearX : -1;
     findLine(fb->buf, 2, k, k, JUMP_MAX, aa);
@@ -253,6 +269,7 @@ static void detectTask(void *) {
     else findLine(fb->buf, 0, -1, -1, 0, a8);
     portENTER_CRITICAL(&regLock);
     memcpy(trio, a8, 7); memcpy(trio + 7, a9, 7); memcpy(trio + 14, aa, 7);
+    memcpy(rowreg, rr, rowscan::LEN);
     if (!a9[0]) memcpy(a9, aa, 7);  // Hiwonder 형식(0xA9): 가운데에서 놓치면 아래 구역. 중심 y(80~119)로 구분
     memcpy(regs[0xA8], a8, 7);
     memcpy(regs[0xA9], a9, 7);
@@ -270,6 +287,8 @@ static void detectTask(void *) {
         if (a8[0]) rect(shot, a8[3], a8[4], a8[5], a8[6], GREEN);
         if (a9[0]) rect(shot, a9[3], a9[4], a9[5], a9[6], GREEN);
         if (aa[0]) rect(shot, aa[3], aa[4], aa[5], aa[6], GREEN);
+        for (int y = 0; y < SH; y++)  // 매 줄 찾기로 따라간 띠 가운데
+          if (rres.ra[y] != 255) { int x = rres.ra[y] + rres.rb[y]; shot[y * 2 * W + x] = RED; shot[y * 2 * W + x + 1] = RED; }
       }
       xSemaphoreGive(shotReady);
     }
@@ -619,6 +638,10 @@ void setup() {
   loadNets();
   apAllowed = prefs.getBool("ap", true);
   rawAll = prefs.getBool("raw", false);
+  geom.pitch = prefs.getFloat("pitch", geom.pitch);
+  geom.camH = prefs.getFloat("camh", geom.camH);
+  geom.back = prefs.getFloat("back", geom.back);
+  rowscan::makeTable(geom, rtab);
   bool cam = startCamera();
   shot = (uint16_t *)ps_malloc(W * H * 2);
   shotReady = xSemaphoreCreateBinary();
@@ -692,6 +715,15 @@ void loop() {
     } else if (line == "AP 0" || line == "AP 1") {
       apAllowed = line == "AP 1";
       prefs.putBool("ap", apAllowed);
+    } else if (line.startsWith("GEOM ")) {  // 매 줄 찾기 카메라 기하: 각도 · 렌즈 높이 · 렌즈~회전 중심
+      float p, h, b;
+      if (sscanf(line.c_str() + 5, "%f %f %f", &p, &h, &b) == 3 && p >= 5 && p <= 45 && h >= 2 && h <= 10 && b >= 0 && b <= 30) {
+        geom.pitch = p; geom.camH = h; geom.back = b;
+        prefs.putFloat("pitch", p); prefs.putFloat("camh", h); prefs.putFloat("back", b);
+        static rowscan::Table t;
+        rowscan::makeTable(geom, t);
+        memcpy(&rtab, &t, sizeof t);
+      }
     } else if (line.startsWith("OTAKEY")) {  // 이름 없이 OTAKEY면 지움 (Wi-Fi 굽기 끔)
       String v = line.length() > 7 ? line.substring(7) : "";
       if (v.length() < sizeof(otaKey)) { prefs.putString("otakey", v); strcpy(otaKey, v.c_str()); }
@@ -705,8 +737,10 @@ void loop() {
       float mfps = (mframes - mf0) * 1000.0 / max(1UL, millis() - t0);
       String wifi = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString()
                     : apOn ? "ap:" + WiFi.softAPIP().toString() : WiFi.getMode() == WIFI_OFF ? "off" : "connecting";
-      Serial.printf("\nINFO stream=%d raw=%d thr=%d fps=%.1f mk=%d mfps=%.1f a9=%d,%d,%d wifi=%s web=%d rssi=%d txp=%d name=%s nets=%d\n", streaming, rawAll, thr, fps, mkId, mfps,
-                    a9[0], a9[1], a9[2], wifi.c_str(), webClients, (int)WiFi.RSSI(), (int)WiFi.getTxPower(), host, netN);
+      Serial.printf("\nINFO stream=%d raw=%d thr=%d fps=%.1f mk=%d mfps=%.1f a9=%d,%d,%d wifi=%s web=%d rssi=%d txp=%d name=%s nets=%d"
+                    " rows=%d phi=%.1f a=%.2f br=%d geom=%.1f,%.1f,%.1f\n", streaming, rawAll, thr, fps, mkId, mfps,
+                    a9[0], a9[1], a9[2], wifi.c_str(), webClients, (int)WiFi.RSSI(), (int)WiFi.getTxPower(), host, netN,
+                    rres.rows, rres.phi, rres.a, rres.branch, geom.pitch, geom.camH, geom.back);
       t0 = millis(); f0 = frames; mf0 = mframes;
     }
     line = "";
