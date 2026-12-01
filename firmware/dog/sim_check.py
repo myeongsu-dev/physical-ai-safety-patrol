@@ -282,6 +282,19 @@ fresh(40)
 for _ in range(25):
     m = rfollow(fit=False, n=3, bx=150)
 assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m
+# 곧은 길에서 비켜남이 남아 있으면(선이 0.5 cm 오른쪽, 몸이 5° 틀어져 두 항이 상쇄) 시간이 갈수록 오른쪽으로 더 꺾음 (12-02 실측)
+fresh(40); m0 = rfollow(phi=-5, a=0.5)
+for _ in range(40):
+    m1 = rfollow(phi=-5, a=0.5)                                                       # 0.8초
+for _ in range(110):
+    m2 = rfollow(phi=-5, a=0.5)                                                       # 3초
+assert m2[1] < m1[1] < m0[1] + 1 and m2[1] <= -10, (m0, m1, m2)
+assert abs(dt.st["ia"]) <= dt.ROWS_I_MAX / dt.ROWS_KI + 1e-9
+for _ in range(10):
+    rfollow(seen=False, fit=False, n=0, bx=255)                                       # 놓치면 지움
+assert dt.st["ia"] == 0.0
+fresh(40); rrun(phi=30, a=1.5, n=100); assert abs(dt.st["ia"]) < 0.05                 # 곡선에서는 쌓지 않음
+fresh(); assert rrun() == (50, 0) and dt.st["ia"] == 0.0                              # 가운데 · 곧으면 그대로
 # 왼쪽으로 꺾이던 선이 U자 꼭대기에서 맞춤이 끊겨도(맨 아래 띠는 가운데보다 조금 오른쪽) 왼쪽으로 찾음 (2026-12-02 실기)
 fresh(40); rrun(phi=-50, a=0.5, n=20)
 for _ in range(25):

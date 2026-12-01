@@ -43,11 +43,12 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
-      "rs": None, "rs_t": None, "geo": False}
+      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
-# rs · rs_t: 마지막으로 읽은 매 줄 찾기(0xB2)와 그 시각. geo: 이번 F에서 찾는 쪽을 선 방향으로 정한 적 있음
+# rs · rs_t: 마지막으로 읽은 매 줄 찾기(0xB2)와 그 시각. geo: 이번 F에서 찾는 쪽을 선 방향으로 정한 적 있음.
+# ia · it: 곧은 길에서 쌓은 비켜남(cm·s)과 마지막으로 쌓은 시각 (rows_integral)
 
 
 def now():
@@ -285,7 +286,7 @@ def c_follow(stride, angle, ms):
         raise ValueError("비전 모듈 없음")
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
         gyro["yaw"] = 0.0  # 출발 방향 = 0
-        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False)
+        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None)
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
@@ -505,6 +506,14 @@ ROWS_SIDE_CM = 0.3      # 먼 끝이 이보다 가운데에 가까우면 찾는 
 # 나와, 받았다 버렸다 하며 좌우로 번갈아 돌았음 (2026-12-02 실기 U자 뒤). 화면 맨 아래 줄이 약 16.7 cm, 가운데 구역이 약 21.5 cm
 ROWS_NEAR_D = 20.0
 ROWS_A_MAX = 5.0
+# 곧은 길에서 남는 비켜남을 쌓아서 바로잡음: 비켜남 항과 기울기 항이 서로 상쇄되고 작은 조향(초당 1~2°)은 걸음 옆 미끄러짐과
+# 맞아떨어져, 테이프 한쪽을 0.3~0.8 cm 밟고 5° 틀어진 채 굳었음 (2026-12-02 집 바닥 완주 기록). 선 방향이 ROWS_I_DEG 안일 때만
+# 비켜남 × 시간을 쌓아 ROWS_KI(°/s · cm·s)만큼 더 돌고, 곡선에서는 ROWS_I_DECAY씩 줄임. 더하는 양은 ROWS_I_MAX(°/s)까지.
+# 새 F · 선 놓침 · 제자리 돌기에서 지움
+ROWS_KI = 3.0
+ROWS_I_DEG = 15.0
+ROWS_I_DECAY = 0.9
+ROWS_I_MAX = 6.0
 
 
 def interp(table, x):
@@ -576,6 +585,17 @@ def rows_rate(rs, v):
     return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0)))
 
 
+def rows_integral(rs, dt):
+    """곧은 길에서 남는 비켜남을 쌓은 만큼 더 도는 속도 °/s (+ 왼쪽). 곡선이면 쌓인 값을 줄여 감"""
+    if abs(rs["phi"]) <= ROWS_I_DEG:
+        st["ia"] += rs["a"] * dt
+    else:
+        st["ia"] *= ROWS_I_DECAY
+    lim = ROWS_I_MAX / ROWS_KI
+    st["ia"] = max(-lim, min(lim, st["ia"]))
+    return -ROWS_KI * st["ia"]
+
+
 def tick_follow(stride, amax):
     """필요한 도는 속도의 한 걸음 평균을 조향 표(TURN_TABLE)로 바꿈. 조향 +와 yaw +는 왼쪽, 옆 +는 오른쪽.
     매 줄 찾기(0xB2)가 있으면 rows_rate, 예전 비전 펌웨어면 세 구역(need_rate).
@@ -601,6 +621,7 @@ def tick_follow(stride, amax):
             p = None  # 옆 줄일 수 있어 계속 찾음
         r = None if p is None else need_rate(p, v)
     if r is None:
+        st["ia"] = 0.0
         if 0 <= st["sonar"] < HIDDEN_CM:
             st["search"], st["steer"] = None, 0
             dog.move(0, 0)
@@ -625,6 +646,10 @@ def tick_follow(stride, amax):
     while time.ticks_diff(t, w[0][0]) > FOLLOW_WIN_MS:
         w.pop(0)
     rate = sum(x[1] for x in w) / len(w)  # 한 걸음 평균
+    if rs is not None:  # 매 줄: 곧은 길에서 남는 비켜남을 쌓아서 더 돎 (한 걸음 평균 뒤에 더해 늦지 않게)
+        dt = time.ticks_diff(t, st["it"]) / 1000 if st["it"] is not None else 0.0
+        rate += rows_integral(rs, min(dt, 0.2))
+    st["it"] = t
     if rate and rs is None:  # 예전 펌웨어: 마지막으로 꺾던 쪽 (매 줄이면 rows_rate가 정함)
         st["side"] = 1 if rate > 0 else -1
     top = interp(TURN_TABLE, amax)
@@ -633,6 +658,7 @@ def tick_follow(stride, amax):
     elif abs(rate) < PIVOT_OUT * top:
         st["pivot"] = False
     if st["pivot"]:
+        st["ia"] = 0.0
         st["steer"] = a = st["side"] * PIVOT[1]
         dog.move(PIVOT[0], a)
         return
