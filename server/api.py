@@ -15,14 +15,14 @@ heat 이벤트는 events.HeatCheck로 교차 확인해 출동·대피 명령을 
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
-| POST /mode | {"mode": "normal" · "evacuate"} (normal로 돌리면 교차 확인도 처음부터) |
+| POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 (관리자 화재 확정, 지도에 없는 마커면 400). normal로 돌리면 교차 확인도 처음부터 |
 | GET /status | 지금 상태 (확인용) |
 
 관리자 잠금: .env에 ADMIN_PASSWORD를 적으면 경보 닫기 · 출발 · 명령 · 모드 변경은
 헤더 X-Admin-Password가 맞을 때만 받는다 (틀리면 401). 비워 두면 잠그지 않는다 (개발용).
 
 대피 안내: evacuate가 되면 dispatch.plan으로 마커마다 출구 방향을 구해 대시보드에
-{"kind": "evac", "fire": 불난 마커 또는 null, "exits": [5, 9], "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고,
+{"kind": "evac", "fire": 불난 마커(관리자가 POST /mode로 준 것, 없으면 교차 확인 결과) 또는 null, "exits": [5, 9], "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고,
 마커와 보는 방향을 아는 로봇에는 guide(arrow)를 보낸다 (도크에서 쉬는 로봇은 뺌).
 normal로 돌아가면 대피 안내도 끝 (mode 메시지로 앎). 서버가 guide를 보낸 로봇에는 resume을 보내 하던 순찰로 돌려보낸다.
 그사이 관리자 stop이나 안전 정지로 hold가 guide가 아니게 된 로봇은 풀지 않는다 (사람이 확인하고 POST /robots/…/cmd resume).
@@ -303,9 +303,15 @@ class Server:
             self.publish(topic, msg)
         return [{"topic": t, "msg": m} for t, m in pairs]
 
-    def set_mode(self, mode):
+    def set_mode(self, mode, fire=None):
+        """fire: 관리자가 화재 확정한 마커 (evacuate일 때만). 잘못되면 아무것도 바꾸지 않고 ValueError"""
         if mode not in protocol.MODES:
             raise ValueError("모르는 모드: " + str(mode))
+        if fire is not None:
+            if mode != "evacuate":
+                raise ValueError("fire는 evacuate일 때만 받음")
+            if type(fire) is not int or fire not in map_config.MARKERS:    # bool · "7" · 지도에 없는 번호
+                raise ValueError("지도에 없는 마커: " + repr(fire))
         was = self.mode
         self.mode = mode
         if mode != was:
@@ -317,6 +323,8 @@ class Server:
         self.publish(protocol.MODE_TOPIC, {"mode": mode})
         self.hub.push({"kind": "mode", "mode": mode})
         if mode == "evacuate":
+            if fire is not None:
+                self.heat.confirmed = fire      # 관리자 확정 = 교차 확인 확정과 같게 (대피 중 새 교차 확인도 멈춤)
             self.start_evac()
         elif was == "evacuate":
             self.end_evac()
@@ -449,7 +457,7 @@ def create_app(server):
     @app.post("/mode", dependencies=lock)
     def set_mode(body: dict):
         try:
-            server.set_mode(body.get("mode"))
+            server.set_mode(body.get("mode"), fire=body.get("fire"))
         except ValueError as e:
             raise HTTPException(400, str(e))
         return {"mode": server.mode}
@@ -513,6 +521,22 @@ def selfcheck():
                 assert ev["kind"] == "evac" and ev["fire"] is None and ev["exits"] == map_config.EXITS
                 assert {a["marker"] for a in ev["arrows"]} == set(map_config.MARKERS)
                 assert c.post("/mode", json={"mode": "panic"}).status_code == 400
+                # 관리자 화재 확정: fire 마커를 evac에 싣고 대피 길에서 뺌. 잘못된 fire는 400, 아무것도 안 바뀜
+                for bad in ({"mode": "evacuate", "fire": 999}, {"mode": "evacuate", "fire": "7"},
+                            {"mode": "evacuate", "fire": True}, {"mode": "normal", "fire": 7}):
+                    assert c.post("/mode", json=bad).status_code == 400, bad
+                assert srv.mode == "evacuate" and srv.evac["fire"] is None
+                assert c.post("/mode", json={"mode": "evacuate", "fire": 7}).json() == {"mode": "evacuate"}
+                assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
+                ev = ws.receive_json()
+                fa = {a["marker"]: a for a in ev["arrows"]}
+                assert ev["fire"] == 7 and fa[7]["dir"] == "x" and all(7 not in a["path"] for a in fa.values())
+                assert c.post("/mode", json={"mode": "evacuate"}).status_code == 200    # fire 없이 다시: 7 유지
+                assert ws.receive_json()["mode"] == "evacuate" and ws.receive_json()["fire"] == 7
+                c.post("/mode", json={"mode": "normal"})
+                assert ws.receive_json() == {"kind": "mode", "mode": "normal"} and srv.heat.confirmed is None
+                c.post("/mode", json={"mode": "evacuate"})                            # normal 뒤에는 처음부터
+                assert ws.receive_json()["mode"] == "evacuate" and ws.receive_json()["fire"] is None
                 # 명령 직접 보내기
                 assert c.post("/robots/A/cmd", json={"cmd": "guide", "arrow": "left"}).status_code == 200
                 assert c.post("/robots/A/cmd", json={"cmd": "fly"}).status_code == 400
