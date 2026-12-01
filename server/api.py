@@ -662,7 +662,7 @@ def selfcheck():
             assert c.post("/mode", json={"mode": "evacuate", "fire": True}).status_code == 400
             assert c.post("/mode", json={"mode": "evacuate", "fire": 7}).json() == {"mode": "evacuate"}
             b_guide = [m for t, m in srv.sent if t == "potent/B/cmd" and m["cmd"] == "guide"]
-            assert b_guide and b_guide[-1]["arrow"] in ("left", "right", "up", "x"), b_guide
+            assert b_guide and b_guide[-1]["arrow"] in ("left", "right", "up", "down", "x"), b_guide
             assert srv.mode == "evacuate" and ("potent/mode", {"mode": "evacuate"}) in srv.sent
             # 대피 안내: 불난 7번은 x, 다른 마커는 7을 피해 출구로. 방향을 아는 로봇에 guide
             arrows = {a["marker"]: a for a in srv.evac["arrows"]}

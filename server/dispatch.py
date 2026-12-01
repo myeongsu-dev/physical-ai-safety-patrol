@@ -21,7 +21,7 @@ from server import map_config, route
 COMPASS = ("N", "E", "S", "W")
 # 로봇 기준 화살표: 로봇이 보는 방향과 같으면 up, 시계 방향 90도면 right ...
 RELATIVE = {0: "up", 1: "right", 2: "down", 3: "left"}
-ROBOT_ARROWS = ("left", "right", "up", "x")   # 지금 펌웨어(firmware/dog/main.py ARROWS)가 아는 것. down이 생기면 더함
+ROBOT_ARROWS = ("left", "right", "up", "down", "x")   # 펌웨어(firmware/dog/main.py ARROWS)가 아는 것. down = 뒤로 (dog-1.19.0부터)
 
 
 # 길 · 방향 · 거리는 route.py와 같은 것을 쓴다 (서버 · Pi가 같은 계산)
@@ -130,7 +130,7 @@ def robot_arrow(direction, heading):
     if heading not in COMPASS or direction not in COMPASS:
         return None
     rel = RELATIVE[(COMPASS.index(direction) - COMPASS.index(heading)) % 4]
-    return rel if rel in ROBOT_ARROWS else "x"   # 펌웨어에 down이 없으면 일단 x (그 자리 대기)
+    return rel if rel in ROBOT_ARROWS else "x"   # 펌웨어가 모르는 화살표면 x (그 자리 대기)
 
 
 def guide_commands(fleet, arrows):
@@ -199,9 +199,9 @@ if __name__ == "__main__":
             pass
     p = {a["marker"]: a for a in plan(fire=[6, 7])}                       # 불이 번짐: 둘 다 피함
     assert p[6]["dir"] == p[7]["dir"] == "x" and all(not {6, 7} & set(a["path"]) for a in p.values())
-    # 로봇 화살표: 북쪽을 보는 로봇에게 동쪽이면 right, 서쪽이면 left, 남쪽(뒤)은 펌웨어에 down이 없어 x
+    # 로봇 화살표: 북쪽을 보는 로봇에게 동쪽이면 right, 서쪽이면 left, 남쪽(뒤)은 down
     assert robot_arrow("E", "N") == "right" and robot_arrow("W", "N") == "left" and robot_arrow("N", "N") == "up"
-    assert robot_arrow("S", "N") == "x" and robot_arrow("E", None) is None and robot_arrow("here", None) == "x"
+    assert robot_arrow("S", "N") == "down" and robot_arrow("E", None) is None and robot_arrow("here", None) == "x"
     assert robot_arrow("N", "E") == "left"
     # 로봇별 guide: 마커가 바뀌는 걸 보고 방향을 알아낸 로봇에만
     now = [1000.0]
@@ -211,7 +211,7 @@ if __name__ == "__main__":
     f.update_state("B", {"marker": 3, "status": "patrol", "battery": 80})    # 방향 모름
     assert f.heading == {"A": "N"}
     cmds = guide_commands(f, plan(exits=[10]))
-    assert cmds == [("A", {"cmd": "guide", "arrow": "x"})], cmds          # 5에서 10으로는 남쪽(뒤)
+    assert cmds == [("A", {"cmd": "guide", "arrow": "down"})], cmds       # 5에서 10으로는 남쪽(뒤)
     p = {a["marker"]: a for a in plan(exits=[1])}
     assert p[5]["dir"] == "N" and guide_commands(f, plan(exits=[1])) == [("A", {"cmd": "guide", "arrow": "up"})]
     # 도크에서 쉬는 로봇에는 guide 안 보냄
