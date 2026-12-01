@@ -43,17 +43,27 @@ python firmware/vision/view.py --wifi
 
 ### Wi-Fi로 굽기 (USB 없이)
 
-모듈에 열쇠를 넣어 둔 뒤에는 USB 없이 Wi-Fi로 굽습니다. 열쇠가 없는 모듈은 Wi-Fi 굽기를 받지 않습니다.
+빌드 도구 없이 저장소의 `patrol_cam.bin`을 Wi-Fi로 굽고, Wi-Fi 목록도 Wi-Fi로 더합니다. `ota.py`가 통 파일에서 앱 부분만 잘라 모듈의 `POST /update`로 보냅니다.
 
-1. 모듈마다 한 번, USB 시리얼로 `OTAKEY <열쇠>`(32자까지)를 보내고 같은 값을 Pi `.env`의 `VISION_OTA_KEY`에 적습니다. `OTAKEY`만 보내면 지웁니다.
-2. 굽기: `view.py`를 먼저 끕니다(모듈 웹 서버는 한 번에 요청 하나라 영상을 받는 동안은 굽기가 시작되지 않음).
+1. 모듈마다 처음 한 번, 모듈 USB를 Pi(또는 PC)에 꽂고:
+   ```
+   python firmware/vision/ota.py --setup [포트]
+   ```
+   열쇠를 만들어 모듈과 그 기기 `.env`의 `VISION_OTA_KEY`에 넣습니다(이미 있으면 그 값). 모듈에 저장된 Wi-Fi가 없으면 이어서 Wi-Fi 이름 · 비밀번호를 묻습니다(`view.py --wifi`와 같음). 다른 기기에서도 쓰려면 그 `.env`에 같은 열쇠를 적습니다.
+2. 그 뒤로는 USB 없이:
+   ```
+   python firmware/vision/ota.py                          # 굽기 (VISION_URL 호스트, 없으면 patrol-cam.local)
+   python firmware/vision/ota.py --host <모듈 IP>
+   python firmware/vision/ota.py --wifi "이름" 비밀번호     # Wi-Fi 더하기 (최대 4개, 맨 앞에)
+   python firmware/vision/ota.py --wifi                   # 저장한 Wi-Fi 이름 보기
+   ```
+   `view.py`가 Wi-Fi 영상을 받는 중이면 먼저 끕니다(모듈 웹 서버는 한 번에 요청 하나). `patrol-cam.local`이 안 풀리면 모듈 IP를 `--host`로 줍니다(모듈 `INFO`의 `wifi=`, 또는 MAC으로 찾기).
 
-```
-curl -H "X-Key: $VISION_OTA_KEY" --data-binary @firmware/vision/patrol_cam/build/patrol_cam.ino.bin http://patrol-cam.local/update
-```
-
-- 굽는 파일은 `build.py`가 만든 앱 파일 `patrol_cam/build/patrol_cam.ino.bin`입니다(저장소의 `patrol_cam.bin`은 0x0부터 굽는 통 파일이라 안 됨).
-- 새 펌웨어는 비어 있는 칸에 받고 검증이 끝나야 바꿔 켭니다. 중간에 끊기면 원래 펌웨어로 켜집니다. 1 MB에 약 10초, 끝나면 `ok`를 주고 다시 켜집니다. 저장해 둔 Wi-Fi · 기준 밝기 · 송신 세기 · 열쇠는 그대로입니다.
+- 새 펌웨어는 비어 있는 칸에 받고 검증이 끝나야 바꿔 켭니다. 중간에 끊기면 원래 펌웨어로 켜집니다. 신호가 좋으면 1 MB에 약 10초(약하면 1분 넘게), 끝나면 `ok`를 주고 다시 켜집니다. 저장해 둔 Wi-Fi · 기준 밝기 · 송신 세기 · 열쇠는 그대로입니다.
+- Wi-Fi로 더한 Wi-Fi는 저장만 하고 지금 연결은 끊지 않습니다(못 붙는 이름을 넣어도 안 끊기게). 다음에 다시 붙을 때부터 앞에서부터 시도합니다. 목록을 다 지우는 것은 USB `WIFI`로만 됩니다.
+- 열쇠가 없는 모듈은 Wi-Fi 굽기 · Wi-Fi 더하기를 받지 않습니다. 열쇠를 지우려면 USB 시리얼로 `OTAKEY`만 보냅니다.
+- `--bin`으로 다른 파일도 굽습니다. 통 파일(0x0부터)과 앱 파일(`build/patrol_cam.ino.bin`) 둘 다 받습니다.
+- 로봇이 여럿이면 모듈 이름을 다르게(USB `NAME patrol-cam-d`) 하고 그 Pi `.env`의 `VISION_URL`을 `http://patrol-cam-d.local/stream`으로 둡니다. 이름이 같으면 `patrol-cam.local`이 어느 모듈로 갈지 모릅니다.
 
 ## 출발 전 카메라 각도 맞추기
 
