@@ -27,11 +27,11 @@
 
 | 토픽 | 방향 · 주기 | 내용 |
 |---|---|---|
-| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `health`(로봇 상태, 아래) |
-| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`, 값, `conf`(신뢰도), `photo`(사진 주소) |
+| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `health`(로봇 상태, 아래), `alive_ts_ms`(마지막으로 받은 alive의 `ts_ms` 그대로), `alive_hold_ms`(그 alive를 받고 이 state를 보낼 때까지 걸린 ms) |
+| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`, `ts_ms`(감지한 순간, Pi 시각 ms), 값, `conf`(신뢰도), `photo`(사진 주소) |
 | `potent/{로봇}/cmd` | 서버 → Pi | `cmd` + 필요한 값 |
 | `potent/mode` | 서버 → 전체 | `{"mode": "normal"}` · `{"mode": "evacuate"}` |
-| `potent/server/alive` | 서버 → 전체, 1초마다 (retain 없음) | `{"ts": 1763343312, "mode": "normal"}`. 서버가 살아 있다는 신호 (`ALIVE_TOPIC`) |
+| `potent/server/alive` | 서버 → 전체, 1초마다 (retain 없음) | `{"ts": 1763343312.4, "ts_ms": 1763343312412, "mode": "normal"}`. 서버가 살아 있다는 신호 (`ALIVE_TOPIC`). `ts_ms`는 서버 시각(ms 정수) |
 | 사진 | Pi → 서버, HTTP | `POST /photos`로 올리고 받은 주소를 이벤트의 `photo`에 넣음 |
 
 이벤트 `type`: `obstacle`(통로 막힘) · `floor_object`(바닥 물건) · `helmet`(안전모 미착용) · `heat`(과열 의심) · `flame`(불꽃)
@@ -67,5 +67,7 @@ state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_
 | 서버 → 화면 | WebSocket `/ws` | `{"kind": "state", "robot": "A", …}` · `{"kind": "event", "id": 12, "robot": "B", …}` · `{"kind": "mode", "mode": "evacuate"}` |
 | 화면 → 서버 | HTTP `POST /events/{id}/check` | 관리자가 조치를 확인하고 해제 |
 | 화면 | HTTP `GET /photos/…` | 사진 |
+
+화면으로 가는 state에는 `seen_ago`(마지막 state 뒤 지난 초)와 `rtt_ms`(서버 → Pi → 서버 왕복 ms = 지금 − `alive_ts_ms` − `alive_hold_ms`, Pi가 안 보내면 `null`)가, event에는 `received_ms`(서버가 받은 시각 ms)가 붙습니다. 이벤트 지연은 `received_ms − ts_ms`라 서버 PC와 Pi 시계가 NTP로 맞아 있어야 믿을 수 있습니다.
 
 이벤트는 2초 안에 화면에 뜨는 것이 목표입니다.

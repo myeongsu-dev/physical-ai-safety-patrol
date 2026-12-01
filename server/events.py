@@ -44,13 +44,14 @@ class EventLog:
         """potent/{robot}/event 하나 저장. 대시보드로 보낼 dict(kind·id·robot 포함)를 돌려준다."""
         if msg.get("type") not in protocol.EVENT_TYPES:
             raise ValueError("모르는 이벤트: " + str(msg.get("type")))
-        ts = int(msg.get("ts") or self.clock())
+        now = self.clock()
+        ts = int(msg.get("ts") or now)
         with self.lock:
             cur = self.db.execute(
                 "INSERT INTO events (robot, type, ts, received, body) VALUES (?, ?, ?, ?, ?)",
-                (robot, msg["type"], ts, self.clock(), json.dumps(msg, ensure_ascii=False)))
+                (robot, msg["type"], ts, now, json.dumps(msg, ensure_ascii=False)))
             self.db.commit()
-            return self._row(cur.lastrowid, robot, json.dumps(msg, ensure_ascii=False), None, None)
+            return self._row(cur.lastrowid, robot, json.dumps(msg, ensure_ascii=False), now, None, None)
 
     def check(self, event_id, false_alarm=False):
         """관리자가 경보를 닫음. false_alarm=True면 오탐(로봇이 잘못 봄), 아니면 실제로 일어나 조치함.
@@ -81,12 +82,13 @@ class EventLog:
             rows = self.db.execute(sql + " ORDER BY id DESC LIMIT ?", args + [limit]).fetchall()
         return [self._row(*r) for r in rows]
 
-    COLS = "id, robot, body, checked, false_alarm"
+    COLS = "id, robot, body, received, checked, false_alarm"
 
     @staticmethod
-    def _row(event_id, robot, body, checked, false_alarm):
-        """checked: 닫혔는지, checked_at: 닫은 시각(초), false_alarm: 오탐이면 true (안 닫혔으면 null)"""
+    def _row(event_id, robot, body, received, checked, false_alarm):
+        """received_ms: 서버가 받은 시각(ms). Pi의 ts_ms와 빼면 이벤트 지연. checked: 닫혔는지, checked_at: 닫은 시각(초), false_alarm: 오탐이면 true (안 닫혔으면 null)"""
         return {"kind": "event", "id": event_id, "robot": robot, **json.loads(body),
+                "received_ms": int(received * 1000),
                 "checked": checked is not None, "checked_at": checked,
                 "false_alarm": None if checked is None else bool(false_alarm)}
 
@@ -197,6 +199,7 @@ if __name__ == "__main__":
     log = EventLog(clock=lambda: now[0])
     e = log.add("B", protocol.event("obstacle", marker=14, sonar_cm=12, photo=None))
     assert e["kind"] == "event" and e["id"] == 1 and e["robot"] == "B" and e["type"] == "obstacle" and not e["checked"]
+    assert e["received_ms"] == 1_000_000 and log.open_events()[0]["received_ms"] == 1_000_000   # 받은 시각 (ms)
     log.add("C", protocol.event("helmet", marker=3, conf=0.8))
     assert [x["id"] for x in log.open_events()] == [1, 2]
     assert log.open_events()[0]["false_alarm"] is None

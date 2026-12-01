@@ -183,6 +183,7 @@ class Server:
                 if old and self.clock() - old["seen"] > CALL_HUMAN_SEC and self.fleet.in_field(robot):
                     self.need_human.add(robot)
                 self.fleet.update_state(robot, msg)
+                self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
                 self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
@@ -233,9 +234,18 @@ class Server:
 
     def send_alive(self):
         """살아 있다는 신호. retain 안 함 (서버가 죽으면 로봇이 바로 알아야 함). 시험용(mqtt=False)은 sent에 안 쌓고 따로"""
-        self.alive = {"ts": round(self.clock(), 1), "mode": self.mode}
+        self.alive = {"ts": round(self.clock(), 1), "ts_ms": int(self.clock() * 1000), "mode": self.mode}
         if self.client:
             self.client.publish(ALIVE_TOPIC, protocol.pack(self.alive), qos=0, retain=False)
+
+    def rtt_ms(self, msg):
+        """왕복 시간(ms) = 지금 - Pi가 돌려준 alive.ts_ms - Pi가 alive를 받고 state를 보내기까지 들고 있던 시간.
+        서버 시계끼리 빼므로 Pi 시계가 틀려도 맞음. 값이 없거나 이상하면 None"""
+        sent, hold = msg.get("alive_ts_ms"), msg.get("alive_hold_ms", 0)
+        if type(sent) is not int or type(hold) not in (int, float):
+            return None
+        rtt = int(self.clock() * 1000) - sent - int(hold)
+        return rtt if 0 <= rtt < 60_000 else None
 
     def update_alert(self, robot):
         """CALL_HUMAN_SEC 넘게 끊긴 로봇은 사람 호출. 다시 붙어 사람이 resume해 hold가 풀리면 내림"""
@@ -680,7 +690,19 @@ def selfcheck():
                 {"marker": marker, "status": status, "battery": 80, "hold": hold, "role": role or robot}))
         srv.fleet.roles.update({"A": "A", "B": "B"})
         srv.tick()
-        assert srv.alive == {"ts": round(now[0], 1), "mode": "normal"}
+        assert srv.alive == {"ts": round(now[0], 1), "ts_ms": int(now[0] * 1000), "mode": "normal"}
+        # 왕복 시간: Pi가 alive.ts_ms를 돌려주면 지금 - ts_ms - 들고 있던 시간. 없거나 이상하면 None
+        sent = srv.alive["ts_ms"]
+        now[0] += 0.5
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "alive_ts_ms": sent, "alive_hold_ms": 380}))
+        assert srv.state_msg("C")["rtt_ms"] == 120 and "seen_ago" in srv.state_msg("C"), srv.state_msg("C")
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
+        assert srv.state_msg("C")["rtt_ms"] is None
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "alive_ts_ms": sent + 10_000}))       # 미래 값 → 버림
+        assert srv.state_msg("C")["rtt_ms"] is None
+        del srv.fleet.robots["C"]
         st("A", 14); st("A", 13)                               # A: 13, 다음 12
         st("B", 8); st("B", 7)                                 # B: 7, 다음 6
         now[0] += ONLINE_SEC + 1                               # 둘 다 조용 → 끊김
