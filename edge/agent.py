@@ -47,7 +47,7 @@ PERSON_WAIT_S = 10.0   # F-07: 사람이 이만큼 계속 길을 막고 서 있�
 STREAM_LOST_S = 3.0    # 측정값이 이만큼 안 오면 T를 다시 보냄 (보드가 다시 켜졌을 때)
 
 
-LOOP_WINDOW_S = 5.0   # health.pi.loop_ms: 이 시간 동안 가장 오래 걸린 step
+LOOP_WINDOW_S = 1.0   # health.pi.loop_ms: 최근 1초 동안 가장 오래 걸린 step (공통 약속)
 
 def _same(a, b):
     """마커 비교: 보드는 "7"·7.0, 서버는 7로 줄 수 있음"""

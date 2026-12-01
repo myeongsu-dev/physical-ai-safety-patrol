@@ -101,7 +101,7 @@ def line_side(x, lo=60, hi=100):
 class DGap:
     """측정값 D가 들어온 간격. 받는 스레드에서 note()를 불러 Pi 반복(step) 지연과 섞이지 않게 잰다"""
 
-    def __init__(self, window=5.0, clock=time.monotonic):
+    def __init__(self, window=1.0, clock=time.monotonic):   # 최근 1초 (공통 약속)
         self.window, self.clock = window, clock
         self.last = None
         self.gaps = collections.deque()   # (받은 시각, 바로 전 D와의 간격 ms)
