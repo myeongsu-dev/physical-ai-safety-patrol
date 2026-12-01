@@ -108,7 +108,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,steer|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -308,6 +308,26 @@ assert len([x for x in sent if x.startswith("CMD|!|read|")]) == 2, sent
 cmd("T", 0)
 del dt.CHANNELS["boom"]
 Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+# loop_ms: 지난번 읽은 뒤 동작 반복 한 바퀴 간격의 최대, 읽으면 0부터 다시
+dt.st["lt"], dt.st["loop"] = clock[0], 0
+for gap in (20, 65, 20):
+    clock[0] += gap; dt.tick_loop()
+assert dt.read("loop_ms") == 65 and dt.read("loop_ms") == 0
+# stream 주기: 읽는 데 걸린 시간을 빼고 쉼, 주기보다 길면 STREAM_MIN_MS만
+naps = []
+def nap(ms):
+    naps.append(ms); raise Halt
+for read_ms, want in ((50, 150), (400, dt.STREAM_MIN_MS)):
+    dt.CHANNELS["slow"] = lambda ms=read_ms: clock.__setitem__(0, clock[0] + ms) or 1
+    cmd("T", 200, "slow"); time.sleep_ms = nap
+    try:
+        dt.stream()
+    except Halt:
+        pass
+    time.sleep_ms = lambda ms: None
+    assert naps[-1] == want, (naps, want)
+cmd("T", 0)
+del dt.CHANNELS["slow"]
 # upload.py가 main.py를 다시 실행하면(st가 새로 생김) 이전 스트림 스레드는 끝남
 old = dt.st
 def reload(ms):

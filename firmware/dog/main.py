@@ -10,9 +10,10 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.21.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.22.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
+STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
 # 걸음: 발 드는 시간 · 딛는 시간(ms) · 다리 드는 높이 (공식 예제 change_gait_parameter.py 값). 켤 때 넣고, G로 바꿀 수 있음.
 # 2026-12-01 폼보드 맵(마찰 큼, 머리 3D 출력물 단 상태), 선 따라가기 보폭 60 · 5초: 150/500/40은 roll · pitch 흔들림(표준편차)
 # 약 16°, 이 걸음은 약 7°로 절반 아래. 높이 15 · 딛기 250~400 ms는 반복 오차(±3°) 안이라 공식 예제 값을 씀
@@ -41,9 +42,10 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 # 지금 하고 있는 일: until(이동 끝 시각), mode(None/move/follow/guard), 스트림 주기·채널, rx(Pi에게서 마지막으로 받은 시각)
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
-      "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0}
+      "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
+# lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms)
 
 
 def now():
@@ -132,6 +134,15 @@ if cam:
     CHANNELS["far"] = lambda: line_xs()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
     CHANNELS["near"] = lambda: line_xs()[2]  # 아래 구역(발 바로 앞) 선 x
 CHANNELS["steer"] = lambda: st["steer"]  # 마지막으로 dog.move에 보낸 조향 각도 (+ 왼쪽)
+
+
+def ch_loop():
+    """동작 반복 한 바퀴 간격의 최대(ms), 지난번 읽은 뒤로. 20 ms 쉼 + 명령 처리 + 센서 · I2C 잠금 기다림이 다 들어감"""
+    v, st["loop"] = st["loop"], 0
+    return v
+
+
+CHANNELS["loop_ms"] = ch_loop
 EVENTS = {"color": ev_color}  # 비전 모듈이 없으면 읽기 오류 → stream이 건너뜀
 
 
@@ -516,13 +527,20 @@ def tick_motion():
             send("E", time.ticks_diff(now(), st["t0"]), "resume", d)
 
 
+def tick_loop():
+    t = now()
+    st["loop"] = max(st["loop"], time.ticks_diff(t, st["lt"]))
+    st["lt"] = t
+
+
 def main():
     import select
     poll = select.poll()
     poll.register(sys.stdin, select.POLLIN)
     buf = ""
-    st["rx"] = now()
+    st["rx"] = st["lt"] = now()
     while True:
+        tick_loop()
         while poll.poll(0):  # 와 있는 글자만 읽어 이동 반복이 막히지 않게
             ch = sys.stdin.read(1)
             if ch == "\n":
@@ -544,7 +562,8 @@ def stream():
     me = st  # upload.py가 재시작 없이 main.py를 다시 실행하면 st가 새로 생긴다 → 이전 스레드는 끝남
     while st is me:
         if st["period"]:
-            t = time.ticks_diff(now(), st["t0"])
+            t0 = now()
+            t = time.ticks_diff(t0, st["t0"])
             if st["chans"]:
                 send("D", t, *[read(c) for c in st["chans"]])
             for name in st["events"]:
@@ -556,7 +575,7 @@ def stream():
                 if st["last"].get(name) != v:
                     st["last"][name] = v
                     send("E", t, name, v)
-            time.sleep_ms(st["period"])
+            time.sleep_ms(max(STREAM_MIN_MS, st["period"] - time.ticks_diff(now(), t0)))  # 읽은 시간을 빼서 D 간격을 주기에 맞춤
         else:
             time.sleep_ms(50)
 
