@@ -51,20 +51,21 @@ def _answers_v(dev, baud=115200, wait=1.5):
 
 
 def assign(ch340, busy, answers):
-    """CH340 목록에서 보드 · 비전 모듈 고르기. answers(dev)는 True(보드) · False(아님) · None(못 엶)"""
-    dog, rest = None, []
+    """CH340 목록에서 보드 · 비전 모듈 고르기. answers(dev)는 True(보드) · False(아님) · None(못 엶)
+    - 답한 포트는 언제나 보드. 쓰는 중 · 못 연 포트는 모름 (답한 보드가 없고 모름이 하나면 그것이 보드: edge.agent가 연 것)
+    - 보드를 모르면 비전 모듈도 정하지 않음 (답이 늦은 보드를 비전 모듈로 잡아 굽기 · 열기로 재시작시키지 않게)"""
+    dog, unknown, rest = None, [], []
     for dev in ch340:
-        if dev in busy:
+        ok = None if dev in busy else answers(dev)
+        if ok:
             dog = dog or dev
-            continue
-        ok = answers(dev)
-        if ok and not dog:
-            dog = dev
         elif ok is None:
-            dog = dog or dev  # Windows: 못 연 포트는 다른 프로그램이 쓰는 중 (보통 보드)
+            unknown.append(dev)
         else:
             rest.append(dev)
-    return {"dog": dog, "vision": rest[0] if len(rest) == 1 else None}
+    if not dog and len(unknown) == 1:
+        dog = unknown[0]
+    return {"dog": dog, "vision": rest[0] if dog and len(rest) == 1 else None}
 
 
 def find(comports=None):
@@ -73,7 +74,6 @@ def find(comports=None):
         from serial.tools import list_ports
         comports = list_ports.comports()
     ch340 = sorted(p.device for p in comports if (p.vid, p.pid) == CH340)
-    cam = sorted(p.device for p in comports if p.vid == ESPRESSIF)
     key, now = tuple(ch340), time.monotonic()
     t, got = _cache.get(key, (None, None))
     # 보드를 못 찾았으면 RETRY_S 뒤 다시 (CH340은 USB 전원이라 보드 배터리를 나중에 켜도 목록이 안 바뀜)
@@ -81,14 +81,23 @@ def find(comports=None):
         got = assign(ch340, {d for d in ch340 if _busy(d)}, _answers_v)
         _cache.clear()
         _cache[key] = (now, got)
-    return {**got, "cam": cam[0] if cam else None}
+    return {**got, "cam": cam_port(comports)}
+
+
+def cam_port(comports=None):
+    """머리 카메라(Espressif USB). CH340은 열지 않음 (비전 모듈이 재시작되지 않게)"""
+    if comports is None:
+        from serial.tools import list_ports
+        comports = list_ports.comports()
+    cam = sorted(p.device for p in comports if p.vid == ESPRESSIF)
+    return cam[0] if cam else None
 
 
 def resolve(value, kind):
     """.env 값이 있으면 그대로, 비었거나 auto면 찾은 포트 (kind: dog · vision · cam)"""
     if value not in AUTO:
         return value
-    return find()[kind]
+    return cam_port() if kind == "cam" else find()[kind]
 
 
 def selftest():
@@ -98,10 +107,16 @@ def selftest():
     yes = {"/dev/ttyUSB1"}
     ans = lambda d: d in yes
     assert assign(["/dev/ttyUSB0", "/dev/ttyUSB1"], set(), ans) == {"dog": "/dev/ttyUSB1", "vision": "/dev/ttyUSB0"}
+    # edge.agent가 보드를 연 채: 쓰는 중인 하나가 보드
     assert assign(["/dev/ttyUSB0", "/dev/ttyUSB1"], {"/dev/ttyUSB1"}, ans) == {"dog": "/dev/ttyUSB1", "vision": "/dev/ttyUSB0"}
-    assert assign(["/dev/ttyUSB0"], set(), ans) == {"dog": None, "vision": "/dev/ttyUSB0"}  # 보드 없음
+    # view.py가 비전 모듈을 연 채: 답한 보드는 그대로 보드, 쓰는 중인 비전 포트는 모름
+    assert assign(["/dev/ttyUSB0", "/dev/ttyUSB1"], {"/dev/ttyUSB0"}, ans) == {"dog": "/dev/ttyUSB1", "vision": None}
+    # 보드가 답하지 않음(꺼짐 · 켜지는 중): 남은 CH340을 비전 모듈로 잡지 않음
+    assert assign(["/dev/ttyUSB0"], set(), ans) == {"dog": None, "vision": None}
+    assert assign(["/dev/ttyUSB0", "/dev/ttyUSB2"], set(), ans) == {"dog": None, "vision": None}
     assert assign(["COM3", "COM4"], set(), lambda d: None if d == "COM4" else False) == {"dog": "COM4", "vision": "COM3"}
-    assert assign(["a", "b", "c"], set(), lambda d: False)["vision"] is None  # 여럿이면 못 고름
+    assert assign(["COM3", "COM4"], set(), lambda d: None if d == "COM3" else d == "COM4") == {"dog": "COM4", "vision": None}
+    assert assign(["a", "b", "c"], {"b"}, lambda d: False)["vision"] is None  # 여럿이면 못 고름
     calls = []
     _cache.clear()
     global _answers_v, _busy
