@@ -71,7 +71,7 @@ state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_
 
 | 방향 | 방식 | 내용 |
 |---|---|---|
-| 서버 → 화면 | WebSocket `/ws` | `{"kind": "state", "robot": "A", …}` · `{"kind": "event", "id": 12, "robot": "B", …}` · `{"kind": "mode", "mode": "evacuate"}` |
+| 서버 → 화면 | WebSocket `/ws` | `{"kind": "state", "robot": "A", …}` · `{"kind": "event", "id": 12, "robot": "B", …}` · `{"kind": "mode", "mode": "evacuate"}` · `{"kind": "evac", "fire": 처음 불난 마커, "fires": [불난 마커 전부], "danger": [불 주변 마커], "exits": [5, 9], "arrows": […]}` (불이 번지면 다시 옴) |
 | 화면 → 서버 | HTTP `POST /events/{id}/check` | 관리자가 조치를 확인하고 해제 |
 | 화면 | HTTP `GET /photos/…` | 사진 |
 

@@ -1,6 +1,8 @@
 """지휘: 대피 안내 (충전 교대 · 출동 · 합류점 우선권은 아직)
 
-대피 화살표: 불난 마커를 빼고, 마커마다 가장 가까운 출구(EXITS)까지 최단 경로를 구한다.
+대피 화살표: 불난 마커(여러 개 가능)를 빼고, 마커마다 가장 안전한 출구(EXITS)까지 경로를 구한다.
+불 위치는 고정이 아니라 그때그때 받는다. 불 주변(FIRE_DANGER_HOPS 칸)은 위험 구역이라 지날 때마다
+FIRE_DANGER_PENALTY만큼 먼 길로 치고, 위험 구역 안의 출구는 FIRE_EXIT_PENALTY를 더해 반대편 출구로 보낸다.
 경로의 첫 걸음 방향(N·E·S·W)이 그 마커의 화살표다. 길이 끊긴 마커와 불난 마커는 x.
   - 대시보드: plan()을 그대로 받아 지도에 그린다 ({"marker", "dir", "exit", "path"})
   - 로봇: 지금 마커의 방향을 로봇이 보는 방향 기준으로 바꿔 guide(arrow=left·right·up·down·x)로 보낸다
@@ -26,38 +28,71 @@ ROBOT_ARROWS = ("left", "right", "up", "x")   # 지금 펌웨어(firmware/dog/ma
 edges, compass, _dist = route.edges, route.compass, route.dist
 
 
+def fire_set(fire):
+    """불난 마커: None · 마커 하나 · 여러 개(list 등) → set"""
+    if fire is None:
+        return set()
+    if isinstance(fire, int):
+        return {fire}
+    return set(fire)
+
+
+def danger_zone(fire):
+    """불난 마커에서 FIRE_DANGER_HOPS 칸 안의 마커 (불난 마커는 뺌)"""
+    fires, nb = fire_set(fire), edges()
+    zone, edge = set(), set(fires)
+    for _ in range(map_config.FIRE_DANGER_HOPS):
+        edge = {n for m in edge for n in nb[m]} - fires - zone
+        zone |= edge
+    return zone
+
+
 def plan(fire=None, exits=None):
-    """마커마다 대피 방향. fire: 불난 마커(모르면 None), exits: 출구 마커들 (기본 map_config.EXITS)
+    """마커마다 대피 방향. fire: 불난 마커 하나 또는 여러 개(모르면 None), exits: 출구 마커들 (기본 map_config.EXITS)
     돌려주는 것: [{"marker": 1, "dir": "S", "exit": 5, "path": [1, 5]}, ...] 마커 번호 순
     출구에 있으면 dir "here", 갈 수 없거나 불난 마커면 dir "x" · exit None · path []"""
-    exits = [e for e in (exits or map_config.EXITS) if e != fire]
+    fires = fire_set(fire)
+    danger = danger_zone(fires)
+    exits = [e for e in (exits or map_config.EXITS) if e not in fires]
     nb = edges()
-    # 출구들에서 거꾸로 한 번에 최단 거리 (다익스트라), nxt = 출구 쪽으로 가는 다음 마커
-    dist, nxt, goal = {}, {}, {}
-    q = [(0.0, e, e) for e in exits]
+
+    def enter(m):   # 마커 m에 들어갈 때 더하는 값 (위험 구역)
+        return map_config.FIRE_DANGER_PENALTY if m in danger else 0
+
+    # 출구마다 거꾸로 최단 거리 (다익스트라). 사람은 n → m으로 걸으니 m에 들어가는 값을 더함
+    # 출구 하나씩 따로 구해서, 위험 구역 출구의 값(FIRE_EXIT_PENALTY)이 다른 출구로 가는 길에 섞이지 않게 함
+    best = {}                                   # 마커 → (값, 출구, 다음 마커 표)
     for e in exits:
-        dist[e], nxt[e], goal[e] = 0.0, None, e
-    while q:
-        d, m, g = heapq.heappop(q)
-        if d > dist.get(m, math.inf):
-            continue
-        for n in nb[m]:
-            if n == fire:
+        dist, nxt = {e: enter(e)}, {e: None}
+        q = [(dist[e], e)]
+        while q:
+            d, m = heapq.heappop(q)
+            if d > dist[m]:
                 continue
-            nd = d + _dist(m, n)
-            if nd < dist.get(n, math.inf):
-                dist[n], nxt[n], goal[n] = nd, m, g
-                heapq.heappush(q, (nd, n, g))
+            for n in nb[m]:
+                if n in fires:
+                    continue
+                nd = d + _dist(m, n) + (enter(m) if m != e else 0)   # 출구에 들어가는 값은 시작값에 있음
+                if nd < dist.get(n, math.inf):
+                    dist[n], nxt[n] = nd, m
+                    heapq.heappush(q, (nd, n))
+        extra = map_config.FIRE_EXIT_PENALTY if e in danger else 0
+        for m, d in dist.items():
+            if m not in best or d + extra < best[m][0]:
+                best[m] = (d + extra, e, nxt)
     out = []
     for m in sorted(map_config.MARKERS):
-        if m == fire or m not in dist:
+        if m in exits:                          # 출구에 서 있으면 거기서 나감
+            out.append({"marker": m, "dir": "here", "exit": m, "path": [m]})
+            continue
+        if m in fires or m not in best:
             out.append({"marker": m, "dir": "x", "exit": None, "path": []})
             continue
+        _, e, nxt = best[m]
         path = [m]
         while nxt[path[-1]] is not None:
             path.append(nxt[path[-1]])
-        out.append({"marker": m, "dir": "here" if len(path) == 1 else compass(m, path[1]),
-                    "exit": goal[m], "path": path})
+        out.append({"marker": m, "dir": compass(m, path[1]), "exit": e, "path": path})
     return out
 
 
@@ -118,6 +153,16 @@ if __name__ == "__main__":
     assert p[1]["exit"] == 5 and p[4]["exit"] == 9 and p[16]["path"][0] == 16 and p[16]["exit"] in (5, 9)
     p = {a["marker"]: a for a in plan(fire=5)}
     assert all(a["exit"] == 9 for m, a in p.items() if m != 5)
+    # 불 위치는 그때그때: 불 주변(위험 구역)을 피해 반대편 출구로. 6에서 불 → 위험 2·5·7
+    assert danger_zone(6) == {2, 5, 7} and danger_zone([6, 7]) == {2, 5, 8, 12}
+    p = {a["marker"]: a for a in plan(fire=6)}
+    assert p[7]["path"] == [7, 8, 9] and p[2]["path"] == [2, 3, 4, 9]     # 불 옆에서 반대편(9)으로
+    assert p[10]["exit"] == 9 and p[1]["path"] == [1, 5]                  # 10은 불 옆 출구 5 대신 9, 1은 바로 옆 5
+    assert p[5]["dir"] == "here"                                          # 출구에 서 있으면 거기서 나감
+    p = {a["marker"]: a for a in plan(fire=7)}
+    assert p[6]["path"] == [6, 5] and p[8]["path"] == [8, 9] and p[12]["path"] == [12, 13, 14, 9]
+    p = {a["marker"]: a for a in plan(fire=[6, 7])}                       # 불이 번짐: 둘 다 피함
+    assert p[6]["dir"] == p[7]["dir"] == "x" and all(not {6, 7} & set(a["path"]) for a in p.values())
     # 로봇 화살표: 북쪽을 보는 로봇에게 동쪽이면 right, 서쪽이면 left, 남쪽(뒤)은 펌웨어에 down이 없어 x
     assert robot_arrow("E", "N") == "right" and robot_arrow("W", "N") == "left" and robot_arrow("N", "N") == "up"
     assert robot_arrow("S", "N") == "x" and robot_arrow("E", None) is None and robot_arrow("here", None) == "x"
