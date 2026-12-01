@@ -55,7 +55,7 @@ python -m edge.agent --drive             # 통신·주행만 (실제 보드 + MQ
 서버 → Pi → MechDog 선 따라가기 시험 순서와 Pi 설치는 [PATROL.md](PATROL.md).
 
 설정은 저장소 맨 위 `.env`: `ROBOT_ID` · `DOG_PORT` · `CAM_PORT` · `MQTT_HOST` · `MQTT_PORT` · `SERVER_URL`.
-`DOG_PORT` · `CAM_PORT`는 기기와 꽂는 순서마다 다르므로 `.env.example` 값을 그대로 쓰지 말고 `python -m edge.hwcheck ports`로 찾아 바꿉니다.
+`DOG_PORT` · `CAM_PORT` · `VISION_PORT`는 비워 두면 `edge/ports.py`가 USB를 보고 찾습니다(`python -m edge.hwcheck ports`로 확인). 찾기가 틀릴 때만 적습니다.
 그 밖의 값(`DOG_BAUD`, `HEAT_SUSPECT_C`, `VOICE_OBSTACLE` …)은 `config.py`에 기본값이 있고 `.env`에 같은 이름으로 적으면 바뀝니다.
 못 보낸 이벤트와 사진은 `~/potent-spool/`에 남습니다 (`EDGE_SPOOL`로 바꿈).
 
@@ -67,7 +67,7 @@ sudo usermod -aG dialout,i2c $USER       # 시리얼·I2C 권한 (다시 로그�
 python -m venv ~/venv && ~/venv/bin/pip install -r edge/requirements.txt
 i2cdetect -y 1                           # 5a가 보여야 GY-906 배선 OK
 
-python -m edge.hwcheck ports             # 보드·XIAO 포트 이름 → 자기 .env의 DOG_PORT · CAM_PORT
+python -m edge.hwcheck ports             # 포트 목록 + 알아서 찾은 보드 · 비전 모듈 · XIAO 포트
 python -m edge.hwcheck dog               # V 응답·지원 명령, 측정값(bat·sonar·line), S ok, 오류 답. 포트 열 때 보드가 다시 켜지지 않는지
 python -m edge.hwcheck line              # 걷지 않고 선 위치 (left·straight·right·lost)
 python -m edge.hwcheck drive             # 로봇이 움직임: 짧게 선 따라 걷고 멈춤

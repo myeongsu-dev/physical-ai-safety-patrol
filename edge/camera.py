@@ -67,7 +67,9 @@ class Frame:
 
 class Camera:
     def __init__(self, port=config.CAM_PORT, baud=config.CAM_BAUD):
-        self.port, self.baud = str(port), baud
+        from edge import ports
+
+        self.port, self.baud = str(ports.resolve(port, "cam") or ""), baud  # auto면 Espressif USB(XIAO)
         self._latest = None
         self._lock = threading.Lock()
         self._closing = threading.Event()

@@ -13,7 +13,7 @@ import threading
 import time
 
 from common import protocol
-from edge import config
+from edge import config, ports
 
 log = logging.getLogger("edge.dog")
 
@@ -126,7 +126,7 @@ class DGap:
 
 class DogLink:
     def __init__(self, port=config.DOG_PORT, baud=config.DOG_BAUD):
-        self.port, self.baud = port, baud
+        self.want, self.port, self.baud = port, port, baud  # want: .env 값 (auto면 열 때 찾음), port: 실제로 연 포트
         self.inbox = queue.Queue()
         self.ser = None
         self.opens = 0          # 포트를 연 횟수. 늘면 다시 붙은 것 (그사이 보드는 2초 감시로 멈췄을 수 있음)
@@ -148,6 +148,11 @@ class DogLink:
     def _try_open(self):
         import serial
 
+        if self.want in ports.AUTO:  # 다시 꽂으면 자리가 바뀔 수 있어 열 때마다 찾음 (같은 장치 목록이면 다시 열어 보지 않음)
+            self.port = ports.find()["dog"]
+            if not self.port:
+                log.warning("보드 포트를 못 찾음 (CMD|V|에 답하는 CH340 없음, python -m edge.hwcheck ports)")
+                return
         try:
             s = serial.Serial()
             s.port, s.baudrate, s.timeout = self.port, self.baud, 0.2

@@ -7,7 +7,7 @@
   CAD 빌드 결과 복사본)의 카메라를 같이 돌린다. three.js도 web/three/에 있어 인터넷 없이 돈다.
 
 영상은 USB 포트가 있으면 USB, 없으면 Wi-Fi(모듈의 /stream), 둘 다 없으면 붙을 때까지 기다린다. 꽂고 뽑는 대로 바뀐다.
-포트를 안 주면 .env의 VISION_PORT, URL은 VISION_URL(없으면 http://patrol-cam.local/stream).
+포트를 안 주면 .env의 VISION_PORT(없으면 알아서 찾음, edge/ports.py), URL은 VISION_URL(없으면 http://patrol-cam.local/stream).
 켜는 동안만 영상을 보내고, 끄면 멈춘다. 검은 선 찾기는 영상과 상관없이 계속 돈다.
 --thr로 검정 기준 밝기를 바꾸면 모듈에 저장된다(USB일 때만).
 """
@@ -313,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("port", nargs="?", default=config._get("VISION_PORT", None))
+    ap.add_argument("port", nargs="?", help="모듈 USB 포트 (없으면 .env VISION_PORT, 그것도 없으면 알아서 찾음)")
     ap.add_argument("--thr", type=int, help="검정 기준 밝기 1~254 (작을수록 더 검은 것만)")
     ap.add_argument("--http", type=int, default=8090)
     ap.add_argument("--url", default=config._get("VISION_URL", "http://patrol-cam.local/stream"), help="Wi-Fi 영상 주소")
@@ -322,9 +322,12 @@ def main():
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    from edge import ports
+
+    a.port = a.port or ports.resolve(config.VISION_PORT, "vision")
     if a.wifi:
         if not (a.port and os.path.exists(a.port)):
-            sys.exit("모듈 USB를 꽂고 포트를 주거나 .env에 VISION_PORT를 적으세요 (찾기: python -m edge.hwcheck ports)")
+            sys.exit("비전 모듈 포트를 못 찾음. 모듈 USB를 꽂거나 포트를 주세요 (찾기: python -m edge.hwcheck ports)")
         return set_wifi(a.port)
     threading.Thread(target=sources, args=(a.port, a.url, a.thr), daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", a.http), Handler)

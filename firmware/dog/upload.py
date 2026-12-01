@@ -1,6 +1,6 @@
 """MechDog 보드에 main.py를 재시작 없이 올리고 그 자리에서 다시 실행한다 (PC·Pi 같음).
 
-  python firmware/dog/upload.py [포트]             포트를 안 주면 .env의 DOG_PORT (모르면 python -m edge.hwcheck ports)
+  python firmware/dog/upload.py [포트]             포트를 안 주면 .env의 DOG_PORT, 그것도 없으면 알아서 찾음 (edge/ports.py)
 
 보드가 재시작되면 서보 힘이 빠져 로봇이 주저앉는다. mpremote는 포트를 열 때 DTR·RTS를 바꿔서(CH340 보드는 재시작)
 올린 뒤 reset도 하므로 쓰지 않는다. 여기서는 재시작되지 않게 열고, Ctrl-C로 main을 멈춘 뒤(로봇은 선 채 정지)
@@ -118,6 +118,9 @@ if __name__ == "__main__":
         main(args[0])
     else:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        from edge import config
+        from edge import config, ports
 
-        main(config.DOG_PORT)
+        port = ports.resolve(config.DOG_PORT, "dog")
+        if not port:
+            sys.exit("보드 포트를 못 찾음 (CMD|V|에 답하는 CH340 없음). 포트를 직접 주세요 (python -m edge.hwcheck ports)")
+        main(port)

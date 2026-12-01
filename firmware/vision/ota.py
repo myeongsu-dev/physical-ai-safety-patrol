@@ -124,9 +124,12 @@ def setup(port):
     from edge import config
 
     if not port:
-        sys.exit("포트를 주거나 .env에 VISION_PORT를 적으세요 (찾기: python -m edge.hwcheck ports)")
-    if os.path.realpath(port) == os.path.realpath(config.DOG_PORT):
-        sys.exit("%s는 .env의 DOG_PORT(MechDog 보드)입니다. 비전 모듈 포트를 확인하세요" % port)
+        sys.exit("비전 모듈 포트를 못 찾음. 모듈 USB를 꽂거나 포트를 주세요 (찾기: python -m edge.hwcheck ports)")
+    from edge import ports
+
+    dog = ports.resolve(config.DOG_PORT, "dog")
+    if dog and os.path.realpath(port) == os.path.realpath(dog):
+        sys.exit("%s는 MechDog 보드 포트입니다. 비전 모듈 포트를 확인하세요" % port)
     key = config._get("VISION_OTA_KEY", "") or secrets.token_hex(16)  # 32자, 이미 있으면 그대로
     s = view.open_port(port)
     try:
@@ -183,7 +186,9 @@ def main(args):
     from edge import config  # .env를 읽음
 
     if a.setup:
-        return setup(a.port or config._get("VISION_PORT", None))
+        from edge import ports
+
+        return setup(a.port or ports.resolve(config.VISION_PORT, "vision"))
     key = config._get("VISION_OTA_KEY", "")
     if not key:
         sys.exit(".env에 VISION_OTA_KEY가 없습니다. 모듈 USB를 꽂고 python firmware/vision/ota.py --setup")

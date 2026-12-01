@@ -32,7 +32,11 @@ def c_ports(a):
             print(f"--- {d}")
             for n in sorted(os.listdir(d)):
                 print(f"{os.path.join(d, n)} -> {os.path.realpath(os.path.join(d, n))}")
-    print("MechDog 보드와 바닥 비전 모듈은 같은 CH340이라 하나씩 뽑아 보며 구분. DOG_PORT는 by-path 이름을 권장")
+    from edge import ports
+
+    print("--- 알아서 찾은 포트 (.env에 적은 값이 있으면 그것을 씀, edge/ports.py)")
+    for k, v in ports.find().items():
+        print(f"{k:6} {v or '못 찾음'}")
 
 
 def _open_dog(a):

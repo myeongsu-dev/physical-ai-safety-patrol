@@ -18,7 +18,7 @@
 | 어디 | 할 일 |
 |---|---|
 | 노트북 | Mosquitto(포트 1883)와 `python -m server.api`를 켬. 브라우저로 `http://localhost:8000/` 대시보드를 열어 둠 |
-| Pi 5 | `.env`에 `ROBOT_ID`, `MQTT_HOST`(노트북 주소), `DOG_PORT`. `python -m edge.agent --drive`(머리 카메라 · 온도 · AI 없이) |
+| Pi 5 | `.env`에 `ROBOT_ID`, `MQTT_HOST`(노트북 주소). 포트는 비우면 알아서 찾음. `python -m edge.agent --drive`(머리 카메라 · 온도 · AI 없이) |
 | MechDog | `firmware/dog/main.py`, 비전 모듈 `patrol_cam`. 검은 테이프 위에 세움. 미션맵이 없으면 테이프 1~2m. Wi-Fi 끊김 동안 30초쯤 걸으니 테이프가 짧으면 손으로 시작점에 옮김 |
 | Wi-Fi 끊기 | Pi에 SSH 창을 하나 열고 `sudo systemd-run sh -c 'nmcli radio wifi off; sleep 15; nmcli radio wifi on'`을 쳐 둠. 시험이 물을 때 Enter. SSH는 끊겨도 Wi-Fi는 15초 뒤 다시 켜짐 |
 

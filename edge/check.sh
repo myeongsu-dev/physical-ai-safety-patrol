@@ -7,3 +7,4 @@ cd "$(dirname "$0")/.."
 
 python -m compileall -q edge
 python -m edge.selfcheck   # 장치·브로커·모델 없이 판단 흐름 시험 (표준 라이브러리만 씀)
+python -m edge.ports --selftest   # 포트 알아서 찾기 (보드 · 비전 모듈 · XIAO 고르기)
