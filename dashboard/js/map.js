@@ -184,7 +184,11 @@ function points(list) {
   return list.map(([x, y]) => `${x},${y}`).join(" ");
 }
 
-// 화재 층. fire: 서버가 확정한 불난 마커 (모르면 null). 마커 둘레를 빨갛게, "화재" 글자는
+// 화재 층. fires: 불 전부 (evac의 fires, server #89). 마커 하나(예전 evac의 fire)나 null도 받는다
+//   - 불난 마커: 마커 둘레를 빨갛게
+//   - 불난 길 [a, b]: 두 마커 사이 통로를 빨간 굵은 선으로, "화재" 글자는 길 가운데 아래
+//   - danger: 불 주변 위험 구역 마커 (서버가 구함). 주황 점선 원. 대피 길은 되도록 피하지만 지날 수도 있음
+// 불난 마커의 "화재" 글자는
 //   - 기본은 원 아래 (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
 //   - 아래가 바깥벽이면(15) 원 오른쪽
 //   - 충전 스테이션 안(16)이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
@@ -198,12 +202,61 @@ function fireLabelAt(x, y) {
   if (y > FLOOR_BOTTOM) return `x="${DOCK_LEFT - 18}" y="${y}" text-anchor="end" dominant-baseline="central"`;
   return `x="${x + FIRE_GAP}" y="${y}" text-anchor="start" dominant-baseline="central"`;
 }
-export function fireLayer(fire) {
-  const p = MARKER_POS[fire];
-  if (!p) return "";
-  const [x, y] = p;
-  return `<circle class="fire-marker" cx="${x}" cy="${y}" r="64" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` +
-    `<text class="map-label map-label-alert" ${fireLabelAt(x, y)} font-size="32" font-weight="700" fill="#ffc2c2" ${HALO}>화재</text>`;
+const DANGER = C.orange;
+const fireLabel = (at) => `<text class="map-label map-label-alert" ${at} font-size="32" font-weight="700" fill="#ffc2c2" ${HALO}>화재</text>`;
+
+// evac의 fires 한 칸: 마커 번호, 또는 두 마커 사이 길 [a, b]. 둘 다 아니면 null
+export function fireSpot(f) {
+  if (Number.isInteger(f)) return MARKER_POS[f] ? f : null;
+  if (Array.isArray(f) && f.length === 2 && f.every(Number.isInteger) && corridorPoints(f[0], f[1])) return [...f].sort((a, b) => a - b);
+  return null;
+}
+
+// 선의 길이 기준 가운데 점 (꺾인 통로도)
+function midPoint(list) {
+  const lens = list.slice(1).map((p, i) => Math.hypot(p[0] - list[i][0], p[1] - list[i][1]));
+  let left = lens.reduce((a, b) => a + b, 0) / 2;
+  for (let i = 0; i < lens.length; i++) {
+    if (left <= lens[i]) {
+      const t = lens[i] ? left / lens[i] : 0;
+      return [Math.round(list[i][0] + (list[i + 1][0] - list[i][0]) * t), Math.round(list[i][1] + (list[i + 1][1] - list[i][1]) * t)];
+    }
+    left -= lens[i];
+  }
+  return list[0];
+}
+
+export function fireLayer(fires, danger = []) {
+  // 맨 바깥 목록은 언제나 불 목록 ([6, 7]은 불 두 개, 6-7 사이 길은 [[6, 7]]). server dispatch.fire_parts와 같음
+  const list = (Array.isArray(fires) ? fires : fires == null ? [] : [fires]).map(fireSpot).filter(Boolean);
+  const fireMarkers = new Set(list.filter(Number.isInteger));
+  let s = "";
+  for (const m of new Set(Array.isArray(danger) ? danger : [])) {
+    const p = MARKER_POS[m];
+    if (!p || fireMarkers.has(m)) continue;
+    s += `<circle class="danger-marker" cx="${p[0]}" cy="${p[1]}" r="58" fill="${DANGER}" fill-opacity="0.12" stroke="${DANGER}" stroke-width="6" stroke-dasharray="14 10"/>`;
+  }
+  const seen = new Set();
+  for (const f of list) {
+    const key = String(f);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (Number.isInteger(f)) {
+      const [x, y] = MARKER_POS[f];
+      s += `<circle class="fire-marker" cx="${x}" cy="${y}" r="64" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` + fireLabel(fireLabelAt(x, y));
+    } else {
+      const seg = corridorPoints(f[0], f[1]);
+      const [x, y] = midPoint(seg);
+      // 통로를 빨갛게 칠하고, 두 마커 사이 가운데에 마커 불과 같은 원 (작게: 양 끝 마커 번호를 가리지 않게)
+      s += `<polyline class="fire-path" points="${points(seg)}" fill="none" stroke="${FIRE}" stroke-width="30" stroke-opacity="0.75" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<circle class="fire-mid" cx="${x}" cy="${y}" r="44" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="8"/>` +
+        // 글자: 가로 통로면 원 아래, 세로 통로면 원 오른쪽 (아래에 쓰면 짧은 세로 길(12-15)에서 끝 마커와 겹침)
+        fireLabel(Math.abs(seg.at(-1)[1] - seg[0][1]) > Math.abs(seg.at(-1)[0] - seg[0][0])
+          ? `x="${x + 60}" y="${y}" text-anchor="start" dominant-baseline="central"`
+          : `x="${x}" y="${y + 60}" text-anchor="middle" dominant-baseline="hanging"`);
+    }
+  }
+  return s;
 }
 
 // 출구 마커 옆에 비상구 문이 있으면 그 문 (마커 높이가 문 범위 안이고 가까운 쪽)
@@ -220,12 +273,13 @@ function doorFor(marker) {
 //     path는 마커 → 출구 순서라 선도 그 순서로 긋고, 점이 출구 쪽으로 흐른다 (theme.css guide-flow)
 //   - 출구: 초록 테두리와 "출구". 옆에 비상구 문이 있으면 문까지 잇는다
 //   - 화살표: 마커마다 출구 쪽 첫 걸음 방향. here(출구)는 화살표 없음
-//   - x: 갈 수 없는 마커 (불난 마커는 화재 층이 따로 그린다)
+//   - x: 갈 수 없는 마커 (불난 마커는 화재 층이 따로 그린다. evac.fires 전부, 예전 서버면 evac.fire)
 const GUIDE_LINE = `fill="none" stroke="${C.green}" stroke-width="14" stroke-dasharray="2 28" stroke-linecap="round" stroke-linejoin="round" filter="url(#map-guide-glow)"`;
 export function guideLayer(evac) {
   if (!evac) return "";
   const arrows = Array.isArray(evac.arrows) ? evac.arrows : [];
   const exits = Array.isArray(evac.exits) ? evac.exits : [];
+  const fireMarkers = new Set([...(Array.isArray(evac.fires) ? evac.fires : []), evac.fire].filter(Number.isInteger));
   let s = "";
   const drawn = new Set();
   for (const g of arrows) {
@@ -255,7 +309,7 @@ export function guideLayer(evac) {
     if (g.dir in DIR_ANGLE) {
       s += `<g class="guide-arrow" transform="translate(${p[0]},${p[1]}) rotate(${DIR_ANGLE[g.dir]})">` +
         `<polygon points="30,-9 76,-9 76,-24 112,0 76,24 76,9 30,9" fill="${C.green}" stroke="#062b16" stroke-width="4" stroke-linejoin="round"/></g>`;
-    } else if (g.dir === "x" && g.marker !== evac.fire) {
+    } else if (g.dir === "x" && !fireMarkers.has(g.marker)) {
       const [x, y] = [p[0] + 44, p[1] - 44];
       s += `<g class="guide-blocked" stroke="${C.off}" stroke-width="7" stroke-linecap="round">` +
         `<line x1="${x - 14}" y1="${y - 14}" x2="${x + 14}" y2="${y + 14}"/><line x1="${x + 14}" y1="${y - 14}" x2="${x - 14}" y2="${y + 14}"/></g>`;
@@ -313,6 +367,7 @@ export function legendHtml({ robots = false } = {}) {
     swatch(`<rect x="3" y="2" width="24" height="14" fill="none" stroke="${C.wall}" stroke-width="2" stroke-dasharray="4 3"/>`) + "충전 스테이션",
   ];
   items.push(swatch(`<circle cx="15" cy="9" r="7" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="2"/>`) + "화재 위치");
+  items.push(swatch(`<circle cx="15" cy="9" r="7" fill="${DANGER}" fill-opacity="0.12" stroke="${DANGER}" stroke-width="2" stroke-dasharray="3 2"/>`) + "불 주변 위험 구역");
   items.push(swatch(`<polygon points="3,6 18,6 18,2 28,9 18,16 18,12 3,12" fill="${C.green}"/>`) + "대피 방향");
   items.push(swatch(`<rect x="8" y="2" width="14" height="14" rx="3" fill="none" stroke="${C.green}" stroke-width="2"/>`) + "대피 출구");
   if (robots) {

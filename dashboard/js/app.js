@@ -119,7 +119,7 @@ function renderFireLayers() {
   if (key === fireKey) return;
   fireKey = key;
   const map = document.getElementById("map");
-  map.querySelector(".fire").innerHTML = fireLayer(evac?.fire);
+  map.querySelector(".fire").innerHTML = fireLayer(evac?.fires, evac?.danger);
   map.querySelector(".guides").innerHTML = guideLayer(evac);
 }
 
