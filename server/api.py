@@ -191,7 +191,7 @@ class Server:
             try:
                 e = self.events.add(robot, msg)
             except ValueError as err:
-                log.warning("%s: %s", robot, err)
+                log.warning("%s 이벤트 버림: %s", robot, err)
                 return
             log.info("이벤트 #%s %s %s", e["id"], robot, e["type"])
             self.hub.push(e)
@@ -737,6 +737,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="관제 서버")
     p.add_argument("--selfcheck", action="store_true")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--verbose", action="store_true", help="server 로그를 DEBUG까지")
     a = p.parse_args()
     if a.selfcheck:
         selfcheck()
@@ -747,9 +748,11 @@ if __name__ == "__main__":
             load_dotenv(ROOT / ".env")
         except ImportError:
             pass
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        from server import logsetup
+        logsetup.setup("server", a.verbose)
         srv = Server(db_path=DB_PATH, host=os.getenv("MQTT_HOST", "localhost"),
                      port=int(os.getenv("MQTT_PORT", "1883")), admin_password=os.getenv("ADMIN_PASSWORD"))
         if not srv.admin_password:
             log.warning("ADMIN_PASSWORD가 없어 관리자 요청을 잠그지 않음 (개발용)")
-        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port)
+        log.info("관제 서버 시작: http://0.0.0.0:%s (기록 %s)", a.port, logsetup.LOG_DIR)
+        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port, log_config=None)  # uvicorn 로그도 같은 형식 · 파일로
