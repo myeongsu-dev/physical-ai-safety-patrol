@@ -14,12 +14,14 @@
 //   - fake.fire(로봇)      : 화재 확정까지 한 번에. 로봇이 불꽃 감지 경보를 보내고, 관리자가 화재 확정을
 //                            누른 것처럼 대피 모드로 바꾼다. 불난 마커는 그 로봇의 마커
 //   과열(heat)은 온도 센서가 없어 빼기로 함 (12/01). 가짜 서버도 보내지 않는다
-//   - fake.fire(로봇, 마커): 위와 같고, 불난 마커를 정해서
+//   - fake.fire(로봇, 마커): 위와 같고, 불난 마커를 정해서. 마커 자리에 [6, 7]을 주면 6-7 사이 길이 불
+//                            이미 대피 중이면 불이 번진 것: 그 자리를 더해 evac을 다시 보냄 (server #89)
 //   - fake.halt(로봇, 이유): 길 중간에 멈춤 (state status idle). 이유(hold)를 주면 state에 hold로 실음
 //                            (진짜 엣지는 아직 안 보냄, 이슈 #22). fake.resume(로봇)으로 다시 순찰
 //
 // 대피 모드가 되면 진짜 서버(server/api.py start_evac)처럼 mode 메시지 뒤에 evac 메시지를 보낸다.
-// 대피 경로는 server/dispatch.py plan()을 옮긴 evacPlan()으로 센다.
+// 대피 경로는 server/dispatch.py plan()을 옮긴 evacPlan()으로, 위험 구역은 danger_zone()을 옮긴 dangerZone()으로 센다.
+// evac: { fire: 처음 불난 마커, fires: 불 전부, danger: 위험 구역 마커, exits, arrows }
 //
 // 메시지 필드는 server/fake_robots.py, common/protocol.py와 같다.
 
@@ -67,6 +69,14 @@ function fireParts(fire) {
   }
   return { markers, cut };
 }
+
+// 불 하나: 마커면 그대로, 두 마커 사이 길이면 작은 번호부터 [a, b]. 잘못되면 null (서버 dispatch.fire_item은 ValueError)
+export function fireItem(f) {
+  if (Number.isInteger(f) && f in MARKERS) return f;
+  if (Array.isArray(f) && f.length === 2 && f.every(Number.isInteger) && f[0] in MARKERS && evacEdges()[f[0]].has(f[1])) return [...f].sort((a, b) => a - b);
+  return null;
+}
+const FIRE_EVENT_S = 300; // server/map_config.py와 같게. 마커 없이 화재 확정하면 최근 이 초 안의 열린 불꽃 경보 자리를 불로
 
 // 위험 구역: 불난 마커에서 FIRE_DANGER_HOPS 칸 안, 불난 길은 양 끝 마커부터 (불난 마커는 뺌). 서버 dispatch.danger_zone과 같음
 export function dangerZone(fire) {
@@ -314,6 +324,7 @@ export class FakeServer {
     this.rng = makeRng(seed);
     this.defer = defer;
     this.mode = "normal";
+    this.fires = [];        // 불 전부 (마커 또는 [a, b] 길), 생긴 순서. 서버 #89처럼 대피 중 번지면 더하고 normal이면 비움
     this.events = [];       // 해제 여부와 상관없이 모두
     this.nextId = 1;
     this.sockets = new Set();
@@ -342,7 +353,10 @@ export class FakeServer {
   tick() {
     for (const r of Object.values(this.robots)) {
       const type = r.tick();
-      if (type) this._addEvent(r, type);
+      if (type) {
+        this._addEvent(r, type);
+        if (type === "flame") this._spread(r.marker);
+      }
       this._push(this._stateMsg(r));
     }
   }
@@ -404,12 +418,15 @@ export class FakeServer {
     }
     if (path === "/mode" && method === "POST") {
       if (!MODES.includes(body.mode)) return jsonResponse(400, { detail: "모르는 모드: " + body.mode });
-      // fire: 관리자가 불꽃 감지 팝업에서 화재로 확정한 마커 (서버에 받아 달라고 부탁한 값)
-      // 진짜 서버처럼: 지도에 없는 마커나 normal에 fire를 주면 400
-      if (body.fire != null && (body.mode !== "evacuate" || !Number.isInteger(body.fire) || !(body.fire in MARKERS))) {
-        return jsonResponse(400, { detail: "모르는 fire: " + body.fire });
+      // fire: 관리자가 화재로 확정한 마커 하나 또는 목록 (목록 안의 [a, b]는 두 마커 사이 길, server #89)
+      // 진짜 서버처럼: 지도에 없는 마커 · 안 이어진 길 · 빈 목록, normal에 fire를 주면 400
+      let fire = null;
+      if (body.fire != null) {
+        fire = Array.isArray(body.fire) ? body.fire : [body.fire];
+        if (body.mode !== "evacuate" || !fire.length || fire.some((f) => fireItem(f) == null)) {
+          return jsonResponse(400, { detail: "모르는 fire: " + JSON.stringify(body.fire) });
+        }
       }
-      const fire = body.fire ?? null;
       this.setMode(body.mode, fire);
       return jsonResponse(200, { mode: this.mode });
     }
@@ -428,7 +445,9 @@ export class FakeServer {
   emit(type, name) {
     if (!EVENT_TYPES.includes(type)) throw new Error("모르는 경보: " + type);
     const r = this.robots[name] || this._pickRobot();
-    return this._addEvent(r, type);
+    const e = this._addEvent(r, type);
+    if (type === "flame") this._spread(r.marker);
+    return e;
   }
 
   // 사람 호출 (이슈 #39): 로봇이 서버와 끊겨 stopMarker에서 멈춤. linkBack으로 내림
@@ -482,25 +501,63 @@ export class FakeServer {
     this._push(this._stateMsg(r));
   }
 
-  // 돌려주는 값: 불꽃 감지(flame) 경보. marker: 불난 마커 (안 주면 그 로봇의 마커)
+  // 돌려주는 값: 불꽃 감지(flame) 경보. marker: 불난 마커 또는 [a, b] 길 (안 주면 그 로봇의 마커)
+  // 이미 대피 중이면 불이 번진 것: 그 자리를 더해 evac을 다시 보냄 (서버 #89)
   fire(name, marker) {
     const r = this.robots[name] || this._pickRobot();
     const e = this._addEvent(r, "flame");
-    this.setMode("evacuate", marker ?? r.marker);
+    if (this.mode === "evacuate") this._spread(marker ?? r.marker);
+    else this.setMode("evacuate", [marker ?? r.marker]);
     return e;
   }
 
-  // fire: 서버가 확정한 불난 마커. 관리자가 /mode로 바꾸면 모름(null). 진짜 서버와 같이
-  // 대피가 되면 mode 메시지 다음에 evac 메시지를 보내고, 평상시로 돌아가면 evac은 없어진다
+  // fire: 관리자가 확정한 불 목록 (없으면 null). 진짜 서버(server #89)와 같이
+  //   - 대피 중 다시 주면 더함. fire 없이 대피가 되면 최근 FIRE_EVENT_S초 안의 열린 불꽃 경보 마커를 불로
+  //   - 대피가 되면 mode 메시지 다음에 evac 메시지. 평상시로 돌아가면 불과 evac은 없어진다
   setMode(mode, fire = null) {
     this.mode = mode;
     for (const r of Object.values(this.robots)) r.setMode(mode);
     this._push({ kind: "mode", mode });
     this.evac = null;
-    if (mode === "evacuate") {
-      this.evac = { kind: "evac", fire, exits: [...EXITS], arrows: evacPlan(fire) };
-      this._push(this.evac);
+    if (mode !== "evacuate") {
+      this.fires = [];
+      return;
     }
+    for (const f of fire ?? []) this._addFire(f);
+    if (!this.fires.length) {
+      const since = Date.now() - FIRE_EVENT_S * 1000;
+      for (const e of this.events) {
+        if (e.type === "flame" && !e.checked && (e.received_ms ?? e.ts * 1000) >= since && e.marker in MARKERS) this._addFire(e.marker);
+      }
+    }
+    this._sendEvac();
+  }
+
+  // 불 더하기. 새로 더했으면 true
+  _addFire(f) {
+    const w = fireItem(f);
+    if (w == null || this.fires.some((x) => String(x) === String(w))) return false;
+    this.fires.push(w);
+    return true;
+  }
+
+  // 대피 중 새 자리의 불꽃 경보: 불이 번진 것으로 보고 다시 계산해 보냄
+  _spread(where) {
+    if (this.mode === "evacuate" && this._addFire(where)) this._sendEvac();
+  }
+
+  _sendEvac() {
+    const fires = this.fires.map((f) => (Array.isArray(f) ? [...f] : f));
+    const first = fires[0] ?? null;
+    this.evac = {
+      kind: "evac",
+      fire: Array.isArray(first) ? first[0] : first, // 처음 불난 마커 (길이면 앞 마커), 서버와 같음
+      fires,
+      danger: [...dangerZone(fires)].sort((a, b) => a - b),
+      exits: [...EXITS],
+      arrows: evacPlan(fires),
+    };
+    this._push(this.evac);
   }
 
   // ---------- 안쪽 ----------

@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { MARKERS, ROUTES, DOCK_MARKER, BATTERY_RETURN, RETURN_POINT, EXITS } from "./js/mapdata.js";
-import { FakeServer, EVENT_TYPES, evacPlan } from "./js/fake.js";
+import { FakeServer, EVENT_TYPES, evacPlan, dangerZone, fireItem } from "./js/fake.js";
 import { createStore, apply, setServer, robotOnline, connectionSummary, safetySummary, openAlerts, robotPlace, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, helmetLog, ONLINE_SEC } from "./js/store.js";
 import { robotLayer, fireLayer, guideLayer, corridorPoints, MARKER_POS } from "./js/map.js";
 import { checkAdmin, withPassword, ADMIN_HEADER } from "./js/auth.js";
@@ -118,9 +118,13 @@ assert.ok(!openIds.includes(first.id) && openIds.filter((id) => mine.has(id)).le
 // 모드
 res = await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate" }) });
 assert.equal((await res.json()).mode, "evacuate");
-// 진짜 서버처럼 mode 다음에 evac (관리자가 바꾼 것이라 불난 마커는 모름)
+// 진짜 서버처럼 mode 다음에 evac. fire 없이 바꾸면 최근 열린 불꽃 감지 경보 자리를 불로 (server #89)
 assert.deepEqual(a.msgs.at(-2), { kind: "mode", mode: "evacuate" });
-assert.deepEqual(a.msgs.at(-1), { kind: "evac", fire: null, exits: EXITS, arrows: evacPlan(null) });
+{
+  const flames = [...new Set(fake.events.filter((e) => e.type === "flame" && !e.checked).map((e) => e.marker))];
+  assert.ok(flames.length > 0, "앞에서 보낸 불꽃 감지가 열려 있음");
+  assert.deepEqual(a.msgs.at(-1), { kind: "evac", fire: flames[0], fires: flames, danger: [...dangerZone(flames)].sort((x, y) => x - y), exits: EXITS, arrows: evacPlan(flames) });
+}
 const cSock = fake.socket();
 const c = listen(cSock);
 flush();
@@ -326,12 +330,61 @@ assert.deepEqual(Object.keys(MARKER_POS).map(Number), Object.keys(MARKERS).map(N
   } catch (e) {
     if (e instanceof assert.AssertionError) throw e; // dispatch.plan이 없는 서버(PR #23 전)면 건너뜀
   }
+  // 불 여러 개 · 두 마커 사이 길 (server #89): plan과 danger_zone 둘 다 서버와 같은지
+  {
+    const ms = Object.keys(MARKERS).map(Number);
+    const roads = ms.flatMap((a) => ms.filter((b) => a < b && fireItem([a, b])).map((b) => [a, b])); // 지도의 모든 길
+    const cases = [...roads.map((r) => [r]), [6, 7], [6, [7, 8]], [[6, 7], 12], [5, 9], [3, [12, 13], 15]];
+    assert.ok(roads.length > 10 && roads.every((r) => corridorPoints(r[0], r[1])), "길 불 시험 대상이 지도 통로");
+    for (const f of cases) assert.ok(evacPlan(f).every((a) => a.path.every((m, i) => i === 0 || !f.some((x) => Array.isArray(x) && x.includes(m) && x.includes(a.path[i - 1])))), `불난 길 ${JSON.stringify(f)}를 지남`);
+    let py = null;
+    try {
+      const code = `import json; from server import dispatch; cs = json.loads('${JSON.stringify(cases)}'); print(json.dumps([[dispatch.plan(fire=f, exits=${JSON.stringify(EXITS)}), sorted(dispatch.danger_zone(f))] for f in cs]))`;
+      py = JSON.parse(execFileSync("python", ["-c", code], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    } catch {
+      // danger_zone이 없는 서버(#89 전)면 건너뜀
+    }
+    if (py) cases.forEach((f, i) => {
+      assert.deepEqual(evacPlan(f), py[i][0], `fire ${JSON.stringify(f)}: dispatch.plan과 다름`);
+      assert.deepEqual([...dangerZone(f)].sort((x, y) => x - y), py[i][1], `fire ${JSON.stringify(f)}: dispatch.danger_zone과 다름`);
+    });
+  }
 
   // 화재 층: 마커 둘레, 모르는 마커는 안 그림
   assert.ok(fireLayer(7).includes(`class="fire-marker" cx="${MARKER_POS[7][0]}" cy="${MARKER_POS[7][1]}"`));
   assert.match(fireLayer(7), /화재/);
   assert.equal(fireLayer(null), "");
   assert.equal(fireLayer(99), "");
+  // 불 여러 개 (server #89): 마커 불은 원, [a, b] 길 불은 통로를 빨간 선으로, 위험 구역은 주황 점선 원
+  {
+    const svg2 = fireLayer([6, [7, 8], 99, [6, 8]], [2, 5, 6, 9, 99]);
+    assert.equal((svg2.match(/class="fire-marker"/g) || []).length, 1, "마커 불 6만 (99 · 안 이어진 6-8은 버림)");
+    assert.equal((svg2.match(/class="fire-path"/g) || []).length, 1);
+    assert.ok(svg2.includes(`class="fire-path" points="${corridorPoints(7, 8).map((p) => p.join(",")).join(" ")}"`), "7-8 통로 그대로");
+    {
+      const [[x1, y1], [x2, y2]] = corridorPoints(7, 8);
+      assert.ok(svg2.includes(`class="fire-mid" cx="${(x1 + x2) / 2}" cy="${(y1 + y2) / 2}"`), "7-8 가운데에 불 원");
+    }
+    assert.equal((svg2.match(/>화재</g) || []).length, 2, "불마다 화재 글자");
+    assert.equal((svg2.match(/class="danger-marker"/g) || []).length, 3, "위험 구역 2 · 5 · 9 (불난 6 · 없는 99는 뺌)");
+    assert.ok(svg2.indexOf("danger-marker") < svg2.indexOf("fire-marker"), "위험 구역 원을 먼저 깔고 불을 위에");
+    assert.equal(fireLayer([6, 6]).match(/class="fire-marker"/g).length, 1, "같은 불은 한 번");
+    assert.equal(fireLayer([]), "");
+    assert.equal(fireLayer([6, 7]).match(/class="fire-marker"/g).length, 2, "맨 바깥 [6, 7]은 불 두 개 (길이 아님)");
+    assert.equal(fireLayer([[6, 7]]).match(/class="fire-path"/g).length, 1, "[[6, 7]]은 6-7 사이 길");
+    // 꺾인 통로도 길이 기준 가운데 (15-16은 꺾이지 않으면 그 사이 한가운데)
+    for (const [a, b] of [[6, 7], [12, 15], [15, 16]]) {
+      const pts = corridorPoints(a, b);
+      if (!pts) continue;
+      const m = fireLayer([[a, b]]).match(/class="fire-mid" cx="(\d+)" cy="(\d+)"/);
+      assert.ok(m, `${a}-${b} 가운데 원`);
+      const onSeg = pts.slice(1).some((p, i) => {
+        const q = pts[i];
+        return Math.min(p[0], q[0]) <= +m[1] && +m[1] <= Math.max(p[0], q[0]) && Math.min(p[1], q[1]) <= +m[2] && +m[2] <= Math.max(p[1], q[1]);
+      });
+      assert.ok(onSeg, `${a}-${b} 가운데 원이 통로 위`);
+    }
+  }
 
   // 대피 층: 화살표는 N·E·S·W만, 같은 통로는 한 번, 출구 표시, 불 아닌 x는 갈 수 없음 표시
   let svg = guideLayer({ fire: 7, exits: EXITS, arrows: plan7 });
@@ -341,6 +394,11 @@ assert.deepEqual(Object.keys(MARKER_POS).map(Number), Object.keys(MARKERS).map(N
   assert.equal((svg.match(/class="guide-exit"/g) || []).length, 2);
   assert.ok(svg.includes("340,553 258,553") && svg.includes("1650,553 1738,553"), "출구에서 비상구 문까지");
   assert.equal(svg.match(/guide-blocked/), null, "불난 마커는 화재 층이 그림");
+  {
+    const fires = [6, 7];
+    const svg3 = guideLayer({ fire: 6, fires, exits: EXITS, arrows: evacPlan(fires) });
+    assert.equal(svg3.match(/guide-blocked/), null, "번진 불(7)도 화재 층이 그림, x 표시 없음");
+  }
   svg = guideLayer({ fire: null, exits: EXITS, arrows: [{ marker: 6, dir: "W", exit: 5, path: [6, 5] }, { marker: 3, dir: "x", exit: null, path: [] }] });
   assert.ok(svg.includes("340,553 258,553"), "비상구 1 옆 출구는 문까지");
   assert.ok(svg.includes("1650,553 1738,553"), "비상구 2 옆 출구는 문까지");
@@ -356,13 +414,16 @@ assert.deepEqual(Object.keys(MARKER_POS).map(Number), Object.keys(MARKERS).map(N
   apply(st, { kind: "mode", mode: "evacuate" });
   assert.equal(evacView(st), null, "evac이 오기 전");
   apply(st, { kind: "evac", fire: 7, exits: EXITS, arrows: plan7 });
-  assert.deepEqual(evacView(st), { fire: 7, exits: EXITS, arrows: plan7 });
+  assert.deepEqual(evacView(st), { fire: 7, fires: [7], danger: [], exits: EXITS, arrows: plan7 }, "fires가 없는 예전 서버면 fire 하나로");
+  // server #89: fires(불 전부, 마커 또는 [a, b] 길) · danger(위험 구역). 이상한 칸은 버림
+  apply(st, { kind: "evac", fire: 6, fires: [6, [7, 8], "x", [1], 3.5], danger: [2, 5, "7", 12], exits: EXITS, arrows: plan7 });
+  assert.deepEqual(evacView(st), { fire: 6, fires: [6, [7, 8]], danger: [2, 5, 12], exits: EXITS, arrows: plan7 });
   apply(st, { kind: "mode", mode: "normal" });
   assert.equal(evacView(st), null);
   assert.equal(st.evac, null, "평상시로 돌아가면 지움");
   apply(st, { kind: "mode", mode: "evacuate" });
   apply(st, { kind: "evac", fire: null, exits: "?", arrows: null });
-  assert.deepEqual(evacView(st), { fire: null, exits: [], arrows: [] }, "이상한 값은 빈 값으로");
+  assert.deepEqual(evacView(st), { fire: null, fires: [], danger: [], exits: [], arrows: [] }, "이상한 값은 빈 값으로");
 }
 
 // ---------- 5) 화면 파일이 오류 없이 돌아가는지 ----------
@@ -466,20 +527,30 @@ async function bootApp(search, tag, { login } = {}) {
   // 화재 위치·대피 안내: 서버가 대피로 바꾸면 evac도 오고, 기본 화면에도 그린다
   assert.match(el("map .fire").innerHTML, /화재/);
   assert.equal((el("map .guides").innerHTML.match(/class="guide-exit"/g) || []).length, 2);
+  // 대피 중 다른 자리의 불꽃 감지 = 불이 번짐 (server #89): 처음 불과 7번 모두 그리고 대피 길을 다시 그림
+  const firstFire = globalThis.fake.evac.fires[0];
   const placed = globalThis.fake.fire("B", 7);
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(el("map .fire").innerHTML.includes(`cx="${MARKER_POS[7][0]}" cy="${MARKER_POS[7][1]}"`));
-  assert.equal((el("map .guides").innerHTML.match(/class="guide-arrow"/g) || []).length, Object.keys(MARKERS).length - 1 - EXITS.length);
+  assert.ok(el("map .fire").innerHTML.includes(`cx="${MARKER_POS[firstFire][0]}" cy="${MARKER_POS[firstFire][1]}"`), "처음 불도 그대로");
+  const fireCount = new Set([firstFire, 7]).size;
+  assert.equal((el("map .guides").innerHTML.match(/class="guide-arrow"/g) || []).length, globalThis.fake.evac.arrows.filter((a) => "NESW".includes(a.dir) && a.dir.length === 1).length);
+  assert.ok(globalThis.fake.evac.arrows.filter((a) => a.dir === "x").length >= fireCount, "불난 마커는 x");
+  if (firstFire !== 7) assert.match(el("map .fire").innerHTML, /class="danger-marker"/);
   await globalThis.fake.fetch(`/events/${placed.id}/check`, { method: "POST" });
   await globalThis.fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(el("map .fire").innerHTML, "");
   assert.equal(el("map .guides").innerHTML, "");
-  // 관리자가 직접 대피로 바꾸면 불난 마커는 모름: 대피 안내만
+  // fire 없이 대피로 바꾸면 서버는 최근 열린 불꽃 감지 자리를 불로 봄 (server #89)
   await globalThis.fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate" }) });
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(el("map .fire").innerHTML, "");
-  assert.equal((el("map .guides").innerHTML.match(/class="guide-arrow"/g) || []).length, Object.keys(MARKERS).length - EXITS.length);
+  {
+    const open = new Set(globalThis.fake.events.filter((x) => x.type === "flame" && !x.checked).map((x) => x.marker));
+    assert.ok(open.size > 0);
+    assert.deepEqual(new Set(globalThis.fake.evac.fires), open);
+    assert.equal((el("map .fire").innerHTML.match(/class="fire-marker"/g) || []).length, open.size);
+  }
   await globalThis.fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });
   globalThis.fake.fire("A"); // 아래 지도 확인은 대피 중 그대로
   // 지도: 마커 전부, 구역 5개, 경보·로봇 표시는 없음
@@ -1486,8 +1557,13 @@ class FakeAudioContext {
   assert.ok(!el("popup").innerHTML.includes("data-fire="), "대피 중에는 화재 확정 버튼 없음");
   assert.match(el("evacuate-actions").innerHTML, /data-evac-mute="1"/, "경보음을 안 켰어도 대피 소리는 나므로 멈춤 버튼");
   // 마커가 지도에 없는 값이면(보드가 두 마커를 같이 읽은 "12+15" 등) fire 없이 대피
+  // (서버 #89는 fire 없이 대피하면 열린 불꽃 감지 자리를 불로 보므로, 앞의 6번 경보는 닫아 둔다)
   await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });
+  await fake.fetch(`/events/${fl.id}/check`, { method: "POST" });
   assert.equal((await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate", fire: 99 }) })).status, 400, "가짜 서버도 없는 마커는 400");
+  for (const bad of [[], [6, 99], [[6, 8]], ["7"], true]) {
+    assert.equal((await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate", fire: bad }) })).status, 400, `fire ${JSON.stringify(bad)}는 400`);
+  }
   await tickWait();
   const odd = fake._addEvent(fake.robots.B, "flame", { marker: "12+15" });
   await app.click({ alert: String(odd.id) });
@@ -1495,6 +1571,7 @@ class FakeAudioContext {
   await tickWait();
   assert.equal(fake.mode, "evacuate", "마커가 이상해도 대피는 됨");
   assert.equal(fake.evac.fire, null);
+  assert.deepEqual(fake.evac.fires, [], "지도에 없는 마커의 불꽃 감지는 불로 안 봄");
 
   // 화재 확정 응답이 WebSocket mode보다 먼저 와도(여기서는 mode가 아예 안 옴) 누른 화면에서 대피 소리
   await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });

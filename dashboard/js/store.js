@@ -69,8 +69,14 @@ export function apply(store, msg, now = Date.now()) {
     store.mode = msg.mode;
     if (msg.mode !== "evacuate") store.evac = null; // 평상시로 돌아가면 대피 안내도 끝 (서버는 따로 알리지 않음)
   } else if (msg.kind === "evac") {
+    // fires: 불 전부 (마커 또는 두 마커 사이 길 [a, b]), danger: 불 주변 위험 구역 마커 (server #89).
+    // 불이 번지면 evac이 다시 온다. fires가 없는 예전 서버면 fire 하나로
+    const fire = Number.isInteger(msg.fire) ? msg.fire : null;
+    const okFire = (f) => Number.isInteger(f) || (Array.isArray(f) && f.length === 2 && f.every(Number.isInteger));
     store.evac = {
-      fire: Number.isInteger(msg.fire) ? msg.fire : null,
+      fire,
+      fires: Array.isArray(msg.fires) ? msg.fires.filter(okFire) : fire != null ? [fire] : [],
+      danger: Array.isArray(msg.danger) ? msg.danger.filter(Number.isInteger) : [],
       exits: Array.isArray(msg.exits) ? msg.exits : [],
       arrows: Array.isArray(msg.arrows) ? msg.arrows : [],
     };
