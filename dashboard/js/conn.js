@@ -24,7 +24,9 @@ export function connect({ fake = null, onMessage, onStatus }) {
       try {
         msg = JSON.parse(ev.data);
       } catch {
-        console.warn("깨진 메시지 버림", ev.data);
+        // 원문이 길거나 다른 데이터가 섞일 수 있어 앞부분만
+        const raw = String(ev.data);
+        console.warn("깨진 메시지 버림", raw.length > 200 ? `${raw.slice(0, 200)}… (${raw.length}자)` : raw);
         return;
       }
       onMessage(msg);

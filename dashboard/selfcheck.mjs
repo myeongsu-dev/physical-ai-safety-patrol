@@ -13,6 +13,11 @@ import { createStore, apply, setServer, robotOnline, connectionSummary, safetySu
 import { robotLayer, fireLayer, guideLayer, corridorPoints, MARKER_POS } from "./js/map.js";
 import { checkAdmin, withPassword, ADMIN_HEADER } from "./js/auth.js";
 
+// 화면에 오류를 띄우는 catch는 console.error(설명, …, err)로 스택도 남긴다 (공통 로그 규칙 R8).
+// 시험에서 일부러 만든 실패가 출력에 섞이지 않게 모아 두고, 끝에서 스택이 남았는지 본다
+const loggedErrors = [];
+console.error = (...args) => loggedErrors.push(args);
+
 // ---------- 1) 지도 데이터 ----------
 function readMapConfig() {
   const code =
@@ -1554,6 +1559,15 @@ class FakeAudioContext {
   await tickWait();
   assert.match(app2.el("link-alerts").innerHTML, /MD-3 연결 끊김, 마커 12로 가 주세요/);
   app2.stop();
+}
+
+{
+  const seen = (label) => loggedErrors.find((a) => a[0] === label);
+  for (const label of ["경보 해제 실패", "다시 출발 실패", "화재 확정 실패", "관리자 확인 실패 (서버에 못 물음)"]) {
+    const a = seen(label);
+    assert.ok(a, `console.error 없음: ${label}`);
+    assert.ok(a.at(-1) instanceof Error && a.at(-1).stack, `스택 없음: ${label}`);
+  }
 }
 
 console.log("dashboard selfcheck OK");

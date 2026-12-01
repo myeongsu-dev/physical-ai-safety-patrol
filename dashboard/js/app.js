@@ -355,6 +355,7 @@ async function resumeRobot(robot) {
     if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
     // 로봇이 실제로 풀렸는지는 다음 state(hold)로 보인다
   } catch (err) {
+    console.error("다시 출발 실패", robot, err);
     resume.error = { robot, text: `다시 출발을 보내지 못했습니다 (${err.message})` };
   } finally {
     resume.pending.delete(robot);
@@ -458,6 +459,7 @@ async function loadPast(before = null) {
     past.more = Array.isArray(list) && list.length === PAST_PAGE;
     past.status = "done";
   } catch (err) {
+    console.error("지난 경보 받기 실패", err);
     past.status = "error";
     past.error = `지난 경보를 받지 못했습니다 (${err.message})`;
   } finally {
@@ -678,6 +680,7 @@ async function releaseEvac(sure) {
   try {
     if (await sendNormal()) await releaseFlames();
   } catch (err) {
+    console.error("대피 해제 실패", err);
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
@@ -721,6 +724,7 @@ async function releaseFlames() {
       if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
       apply(store, await res.json());
     } catch (err) {
+      console.error("대피 해제 때 경보 해제 실패", e.id, err);
       release.error = { id: e.id, text: `대피 해제 때 이 경보를 같이 해제하지 못했습니다 (${err.message})` };
     }
   }
@@ -796,6 +800,7 @@ async function confirmFire(id, sure) {
     }
     fireConfirm.asking = null;
   } catch (err) {
+    console.error("화재 확정 실패", err);
     fireConfirm.error = `화재 확정을 보내지 못했습니다 (${err.message})`;
   } finally {
     fireConfirm.pending = false;
@@ -1144,6 +1149,7 @@ async function checkAlert(id, falseAlarm = false, sure = false) {
     // 눌러서 연 팝업도 해제하면 닫는다 (저절로 뜬 팝업은 해제된 경보를 건너뛰어 닫힘)
     if (alertState.view === id) alertState.view = null;
   } catch (err) {
+    console.error(falseAlarm ? "오탐 해제 실패" : "경보 해제 실패", id, err);
     release.error = { id, text: `경보 해제를 보내지 못했습니다 (${err.message})` };
     release.pending = null;
     render();
@@ -1152,6 +1158,7 @@ async function checkAlert(id, falseAlarm = false, sure = false) {
   try {
     if (evacFlame && store.mode === "evacuate" && !otherFlames(id).length) await sendNormal();
   } catch (err) {
+    console.error("오탐 뒤 대피 해제 실패", err);
     // 경보는 오탐으로 닫혔고 대피만 남음. 위 막대의 대피 해제로 다시 할 수 있게 거기에 알린다
     evac.error = `오탐은 해제했지만 대피 해제를 보내지 못했습니다 (${err.message}). 대피 해제를 눌러 주세요`;
   } finally {

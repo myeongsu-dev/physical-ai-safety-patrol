@@ -15,7 +15,8 @@ export async function checkAdmin(request, password) {
     if (res.ok || res.status === 404) return "ok";
     if (res.status === 401) return "wrong";
     return "error";
-  } catch {
+  } catch (err) {
+    console.error("관리자 확인 실패 (서버에 못 물음)", err);
     return "error";
   }
 }
