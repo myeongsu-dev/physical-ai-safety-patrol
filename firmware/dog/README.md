@@ -31,7 +31,7 @@ MechDog 제어 보드(ESP32 · MicroPython)에 올리는 프로그램입니다. 
 
 ## 검은 선 읽기
 
-미션맵 선은 검은 테이프입니다. `main.py`는 `cam.line_follow(cam.BLACK)`으로 비전 모듈의 검정 레지스터(`0xA8` 위 구역, `0xA9` 가운데 구역)를 읽습니다. 위치 표식은 ArUco를 먼저 시험하므로 다른 색은 읽지 않습니다.
+미션맵 선은 검은 테이프입니다. `main.py`는 `cam.line_follow(cam.BLACK)`으로 비전 모듈의 검정 레지스터(`0xA8` 위 구역, `0xA9` 가운데 구역)를 읽습니다. 위치 표식은 비전 모듈이 찾은 ArUco id(`0xB1`)를 `color` 이벤트로 보냅니다.
 
 - 비전 모듈에는 우리 펌웨어 `firmware/vision/patrol_cam`을 굽습니다. Hiwonder 공장 펌웨어는 검정을 못 찾습니다. 굽기·영상 보기·기준 밝기 맞추기는 [firmware/vision/README.md](../vision/README.md).
 - `line` 값은 선 중심 x(0~159, 가운데 80)입니다. 로봇에 가까운 가운데 구역을 먼저 쓰고, 없으면 위 구역, 둘 다 없으면 -1입니다.

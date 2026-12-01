@@ -5,8 +5,12 @@
 //      좌표는 160x120 기준(가운데 x=80). 다른 레지스터는 0.
 //   2. 영상 보내기 (켤 때만): USB 시리얼로 JPEG를 이어 보낸다. 찾은 선 상자와 구역 경계를 그려서 보냄.
 //      Wi-Fi로도 http://<이름>.local/stream (MJPEG)으로 보낸다. 받는 쪽이 붙어 있는 동안만 만든다.
-//   3. Wi-Fi: 저장한 Wi-Fi(최대 4개)를 차례로 시도하고, 20초 동안 못 붙으면 모듈 이름으로 Wi-Fi를 직접 띄운다(192.168.4.1).
-// USB 시리얼 명령 (줄 단위): STREAM 1 / STREAM 0, THR <1~254> (검정 기준 밝기, 저장됨), INFO,
+//      /stream?raw=1은 상자·구역 경계 없이 JPEG 품질을 높여 보낸다 (Pi에서 ArUco 읽기용).
+//   3. ArUco(DICT_4X4_50) 찾기 (항상, aruco_lite.h): 0xB1 7바이트 [찾음 1/0, id, 가운데x, 가운데y(160x120), 한 변(160 기준), 0, 0].
+//      장마다 결과를 메모리에 남겨 http://<이름>.local/marker 로 돌려줌 (주행 뒤 인식률 · 처음 잡은 자리 확인용).
+//   4. Wi-Fi: 저장한 Wi-Fi(최대 4개)를 차례로 시도하고, 20초 동안 못 붙으면 모듈 이름으로 Wi-Fi를 직접 띄운다(192.168.4.1).
+// USB 시리얼 명령 (줄 단위): STREAM 1 / STREAM 0, RAW 1 / RAW 0 (영상에 상자·구역 경계 안 그림, 저장됨),
+//   THR <1~254> (검정 기준 밝기, 저장됨), INFO,
 //   SCAN (보이는 2.4GHz Wi-Fi 목록), WIFI <이름>\t<비밀번호> (목록 맨 앞에 저장, 최대 4개, 이름 없이 WIFI면 모두 지움),
 //   NAME <모듈 이름> (호스트명 · mDNS · 직접 띄우는 Wi-Fi 이름, 저장됨, 다시 켜면 적용. 로봇마다 다르게: patrol-cam-a …),
 //   APPASS <8자 이상> (직접 띄우는 Wi-Fi 비밀번호, 비우면 열린 Wi-Fi), AP 0 · AP 1 (못 붙을 때 직접 띄우기 끄기 · 켜기),
@@ -23,6 +27,7 @@
 #include "lwip/sockets.h"
 #include "esp_camera.h"
 #include "img_converters.h"
+#include "aruco_lite.h"
 
 // ---- 핀 (Hiwonder 비전 모듈 = ESP32-S3-EYE 배치) ----
 #define XCLK_PIN 15
@@ -95,6 +100,22 @@ static uint8_t *webJpg = NULL;
 static size_t webLen = 0;
 static volatile uint32_t webSeq = 0;
 static volatile int webClients = 0;
+static volatile bool webRaw = false;  // 지금 붙은 /stream이 raw=1인지 (상자가 마커 테두리에 겹쳐 ArUco를 못 읽음)
+static volatile bool rawAll = false;  // RAW 1: USB 영상도 상자 없이 (Wi-Fi가 없을 때 USB로 마커 읽기)
+#define JPG_Q 40      // 상자 그린 영상
+// ArUco: detectTask가 회색 한 장을 넘기면 markerTask(코어 0)가 찾음. 못 끝냈으면 그 장은 건너뜀
+#define MK_REG 0xB1
+#define MK_Y0 40      // 이 줄(320x240) 위는 안 봄: 멀어서 세로가 납작해 25mm도 못 읽음 (2026-11-30 실측)
+#define MK_LOG 4096   // /marker 기록 장 수 (초당 약 15장이면 4분 남짓)
+struct MkLog { uint32_t ms; int8_t id; uint8_t cy, side, line; };  // cy · side는 320x240 기준 /2, line은 아래 구역 선 x(없으면 0)
+static uint8_t *mgray = NULL;
+static aruco::Work mwork;
+static SemaphoreHandle_t mkReady, mkFree;
+static MkLog *mlog = NULL;
+static volatile uint32_t mlogN = 0, mframes = 0;
+static volatile int mkId = -1;
+static volatile uint8_t mkLine = 0;
+#define JPG_Q_RAW 80  // raw 영상: 작은 마커 칸이 뭉개지지 않게
 static httpd_handle_t httpd = NULL;
 
 // ---------- I2C (MechDog 보드가 readfrom_mem(0x53, 레지스터, 7)로 읽음) ----------
@@ -223,12 +244,19 @@ static void detectTask(void *) {
     memcpy(regs[0xA9], a9, 7);
     portEXIT_CRITICAL(&regLock);
     frames++;
+    if (mgray && xSemaphoreTake(mkFree, 0) == pdTRUE) {
+      for (int i = 0; i < W * H; i++) mgray[i] = luma((fb->buf[2 * i] << 8) | fb->buf[2 * i + 1]);
+      mkLine = aa[0] ? aa[1] : 0;
+      xSemaphoreGive(mkReady);
+    }
     if ((streaming || webClients) && xSemaphoreTake(shotFree, 0) == pdTRUE) {
       memcpy(shot, fb->buf, W * H * 2);
-      for (int x = 0; x < W; x++) { shot[BAND * 2 * W + x] = GRAY; shot[BAND * 4 * W + x] = GRAY; }
-      if (a8[0]) rect(shot, a8[3], a8[4], a8[5], a8[6], GREEN);
-      if (a9[0]) rect(shot, a9[3], a9[4], a9[5], a9[6], GREEN);
-      if (aa[0]) rect(shot, aa[3], aa[4], aa[5], aa[6], GREEN);
+      if (!webRaw && !rawAll) {
+        for (int x = 0; x < W; x++) { shot[BAND * 2 * W + x] = GRAY; shot[BAND * 4 * W + x] = GRAY; }
+        if (a8[0]) rect(shot, a8[3], a8[4], a8[5], a8[6], GREEN);
+        if (a9[0]) rect(shot, a9[3], a9[4], a9[5], a9[6], GREEN);
+        if (aa[0]) rect(shot, aa[3], aa[4], aa[5], aa[6], GREEN);
+      }
       xSemaphoreGive(shotReady);
     }
     esp_camera_fb_return(fb);
@@ -241,7 +269,7 @@ static void streamTask(void *) {
     if (xSemaphoreTake(shotReady, portMAX_DELAY) != pdTRUE) continue;
     uint8_t *jpg = NULL;
     size_t len = 0;
-    if (fmt2jpg((uint8_t *)shot, W * H * 2, W, H, PIXFORMAT_RGB565, 40, &jpg, &len)) {
+    if (fmt2jpg((uint8_t *)shot, W * H * 2, W, H, PIXFORMAT_RGB565, webRaw ? JPG_Q_RAW : JPG_Q, &jpg, &len)) {
       if (streaming) Serial.write(jpg, len);
       if (webClients) {  // 마지막 장만 남김 (보내는 쪽이 늦으면 건너뜀)
         xSemaphoreTake(webLock, portMAX_DELAY);
@@ -276,6 +304,9 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   // view.py는 USB가 없을 때만 Wi-Fi로 붙음. USB를 뽑아도 모듈은 모르고 UART로 계속 보내 Wi-Fi가 막힘
   // (2026-11-26: USB와 같이 보내면 초당 5.2장 · 핑 279 ms, Wi-Fi만이면 8.5장 · 36 ms)
   streaming = false;
+  char q[16] = "", v[4] = "";
+  webRaw = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
+           httpd_query_key_value(q, "raw", v, sizeof v) == ESP_OK && v[0] == '1';
   webClients++;
   uint32_t seen = webSeq;
   uint8_t *buf = NULL;
@@ -305,6 +336,7 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   }
   free(buf);
   webClients--;
+  webRaw = false;
   return ESP_FAIL;  // 끊김 (연결을 닫음)
 }
 
@@ -374,6 +406,47 @@ static void saveNet(const String &ssid, const String &pass) {
   loadNets();
 }
 
+// ---------- ArUco ----------
+static void markerTask(void *) {
+  aruco::Marker m[4];
+  for (;;) {
+    if (xSemaphoreTake(mkReady, portMAX_DELAY) != pdTRUE) continue;
+    uint32_t t = millis();
+    int n = aruco::detect(mgray, mwork, MK_Y0, m, 4), b = -1;
+    for (int k = 0; k < n; k++) if (b < 0 || m[k].side > m[b].side) b = k;  // 여럿이면 가장 크게(가깝게) 보이는 것
+    uint8_t r[7] = {0};
+    if (b >= 0) { r[0] = 1; r[1] = m[b].id; r[2] = m[b].cx / 2; r[3] = m[b].cy / 2; r[4] = min(255, (int)(m[b].side / 2)); }
+    portENTER_CRITICAL(&regLock);
+    memcpy(regs[MK_REG], r, 7);
+    portEXIT_CRITICAL(&regLock);
+    mlog[mlogN % MK_LOG] = {t, (int8_t)(b >= 0 ? m[b].id : -1), r[3], r[4], mkLine};
+    mlogN++; mframes++;
+    mkId = b >= 0 ? m[b].id : -1;
+    xSemaphoreGive(mkFree);
+  }
+}
+
+// GET /marker?last=N: 최근 N장(기본 600) "ms id cy side line" 한 줄씩. 첫 줄은 지금 시각과 지금까지 장 수
+static esp_err_t markerHandler(httpd_req_t *req) {
+  char q[24] = "", v[8] = "";
+  int last = 600;
+  if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK && httpd_query_key_value(q, "last", v, sizeof v) == ESP_OK) last = atoi(v);
+  uint32_t n = mlogN;
+  if (last < 1) last = 1;
+  if ((uint32_t)last > n) last = n;
+  if (last > MK_LOG) last = MK_LOG;
+  httpd_resp_set_type(req, "text/plain");
+  char line[48];
+  snprintf(line, sizeof line, "now %lu n %lu\n", (unsigned long)millis(), (unsigned long)n);
+  httpd_resp_sendstr_chunk(req, line);
+  for (uint32_t i = n - last; i < n; i++) {
+    MkLog e = mlog[i % MK_LOG];
+    snprintf(line, sizeof line, "%lu %d %u %u %u\n", (unsigned long)e.ms, e.id, e.cy, e.side, e.line);
+    if (httpd_resp_sendstr_chunk(req, line) != ESP_OK) return ESP_FAIL;
+  }
+  return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 // 영상 · 굽기 웹 서버 (Wi-Fi가 붙든 직접 띄우든 같은 서버)
 static void startHttpd() {
   if (httpd) return;
@@ -383,9 +456,12 @@ static void startHttpd() {
   u.uri = "/stream"; u.method = HTTP_GET; u.handler = streamHandler;
   httpd_uri_t up = {};
   up.uri = "/update"; up.method = HTTP_POST; up.handler = updateHandler;
+  httpd_uri_t mk = {};
+  mk.uri = "/marker"; mk.method = HTTP_GET; mk.handler = markerHandler;
   if (httpd_start(&httpd, &c) == ESP_OK) {
     httpd_register_uri_handler(httpd, &u);
     httpd_register_uri_handler(httpd, &up);
+    httpd_register_uri_handler(httpd, &mk);
   }
 }
 
@@ -407,10 +483,13 @@ static void wifiTick() {
     tryAt = now - NET_TRY_MS;
   }
   if (WiFi.getMode() == WIFI_OFF) return;
+  static bool txpSet = false;
   if (WiFi.status() == WL_CONNECTED) {
     lostAt = now;
+    if (!txpSet) { WiFi.setTxPower((wifi_power_t)prefs.getChar("txp", WIFI_POWER_19_5dBm)); txpSet = true; }  // 붙을 때 기본값(80)으로 돌아감 (2026-11-30 INFO)
     if (apOn) { WiFi.softAPdisconnect(true); WiFi.mode(WIFI_STA); apOn = false; }
   } else {
+    txpSet = false;
     if (netN && now - tryAt >= (uint32_t)(apOn ? AP_RETRY_MS : NET_TRY_MS)) {
       tryAt = now;
       next %= netN;
@@ -461,6 +540,7 @@ void setup() {
   if (!host[0]) strcpy(host, HOST_DEFAULT);
   loadNets();
   apAllowed = prefs.getBool("ap", true);
+  rawAll = prefs.getBool("raw", false);
   bool cam = startCamera();
   shot = (uint16_t *)ps_malloc(W * H * 2);
   shotReady = xSemaphoreCreateBinary();
@@ -474,11 +554,20 @@ void setup() {
   if (!cam || !shot) return;  // 카메라가 없으면 레지스터는 0으로 둠 (MechDog은 선 못 찾음으로 읽음)
   xTaskCreatePinnedToCore(detectTask, "detect", 8192, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(streamTask, "stream", 8192, NULL, 3, NULL, 0);
+  mgray = (uint8_t *)ps_malloc(W * H);
+  uint8_t *wb = (uint8_t *)ps_malloc(aruco::workBytes(W, H));
+  mlog = (MkLog *)ps_malloc(sizeof(MkLog) * MK_LOG);
+  if (!mgray || !wb || !mlog) { mgray = NULL; Serial.printf("\nINFO marker=FAIL (PSRAM)\n"); return; }
+  mwork = {W, H, (uint32_t *)wb, wb + (W + 1) * (H + 1) * 4, (int32_t *)(wb + (W + 1) * (H + 1) * 4 + W * H)};
+  mkReady = xSemaphoreCreateBinary();
+  mkFree = xSemaphoreCreateBinary();
+  xSemaphoreGive(mkFree);
+  xTaskCreatePinnedToCore(markerTask, "marker", 8192, NULL, 2, NULL, 0);
 }
 
 void loop() {
   static String line;
-  static uint32_t t0 = millis(), f0 = 0;
+  static uint32_t t0 = millis(), f0 = 0, mf0 = 0;
   wifiTick();
   while (Serial.available()) {
     char ch = Serial.read();
@@ -486,6 +575,7 @@ void loop() {
     line.trim();
     if (line == "STREAM 1") streaming = true;
     else if (line == "STREAM 0") streaming = false;
+    else if (line == "RAW 1" || line == "RAW 0") { rawAll = line == "RAW 1"; prefs.putBool("raw", rawAll); }
     else if (line.startsWith("THR ")) {
       int v = line.substring(4).toInt();
       if (v >= 1 && v <= 254) { thr = v; prefs.putUChar("thr", v); }
@@ -525,11 +615,12 @@ void loop() {
       memcpy(a9, regs[0xA9], 7);
       portEXIT_CRITICAL(&regLock);
       float fps = (frames - f0) * 1000.0 / max(1UL, millis() - t0);
+      float mfps = (mframes - mf0) * 1000.0 / max(1UL, millis() - t0);
       String wifi = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString()
                     : apOn ? "ap:" + WiFi.softAPIP().toString() : WiFi.getMode() == WIFI_OFF ? "off" : "connecting";
-      Serial.printf("\nINFO stream=%d thr=%d fps=%.1f a9=%d,%d,%d wifi=%s web=%d rssi=%d txp=%d name=%s nets=%d\n", streaming, thr, fps,
+      Serial.printf("\nINFO stream=%d raw=%d thr=%d fps=%.1f mk=%d mfps=%.1f a9=%d,%d,%d wifi=%s web=%d rssi=%d txp=%d name=%s nets=%d\n", streaming, rawAll, thr, fps, mkId, mfps,
                     a9[0], a9[1], a9[2], wifi.c_str(), webClients, (int)WiFi.RSSI(), (int)WiFi.getTxPower(), host, netN);
-      t0 = millis(); f0 = frames;
+      t0 = millis(); f0 = frames; mf0 = mframes;
     }
     line = "";
   }
