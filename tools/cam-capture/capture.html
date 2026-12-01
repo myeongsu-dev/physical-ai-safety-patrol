@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>전면 카메라 무선 촬영</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --fg:#e6e8ec; --dim:#8a93a3;
+          --ok:#3fb950; --warn:#d29922; --bad:#f85149; --acc:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, "Noto Sans KR", sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  .pill { padding:2px 10px; border-radius:999px; background:var(--line); font-weight:600; font-size:13px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .dim { color:var(--dim); }
+  main { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr); gap:12px; padding:12px 16px; max-width:1360px; margin:0 auto; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
+  .card h2 { font-size:13px; margin:0 0 8px; color:var(--dim); display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .cam { position:relative; background:#000; border-radius:6px; overflow:hidden; aspect-ratio:4/3; }
+  .cam img, .cam canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  .cam .msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
+  .cam .flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; transition:opacity .18s; }
+  .cam .flash.on { opacity:0.45; transition:none; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
+  button, select, input[type=text], label.chk {
+    background:var(--line); color:var(--fg); border:1px solid #353c4a; border-radius:6px;
+    padding:7px 11px; font:inherit; cursor:pointer;
+  }
+  input[type=text] { cursor:text; min-width:110px; }
+  button:hover { filter:brightness(1.12); }
+  button.primary { background:#238636; border-color:#2ea043; font-weight:600; padding:10px 18px; }
+  button.burst { background:#9e6a03; border-color:#bb8009; font-weight:600; padding:10px 14px; }
+  button.burst.active { background:#da3633; border-color:#f85149; }
+  button.tag.active { background:var(--acc); color:#0b0d11; border-color:var(--acc); font-weight:700; }
+  button.dl { background:#1f6feb; border-color:#388bfd; font-weight:600; }
+  .thumbs { display:grid; grid-template-columns:repeat(auto-fill, minmax(110px, 1fr)); gap:8px; margin-top:8px; }
+  .thumb { background:#0b0d11; border:1px solid var(--line); border-radius:6px; overflow:hidden; font-size:11px; }
+  .thumb img { width:100%; aspect-ratio:4/3; object-fit:cover; display:block; cursor:pointer; }
+  .thumb .meta { display:flex; justify-content:space-between; align-items:center; padding:4px 6px; gap:4px; }
+  .thumb .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
+  .thumb button.del { padding:2px 6px; font-size:11px; background:#3a2022; border-color:#6e2c30; color:#f85149; }
+  .dets { font:12px/1.5 ui-monospace, Consolas, monospace; color:var(--dim); margin-top:8px; min-height:20px; }
+  .kbd { display:inline-block; padding:1px 5px; border:1px solid var(--line); border-radius:4px; font-size:11px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>전면 카메라 무선 촬영</h1>
+  <span class="pill" id="camState">연결 중...</span>
+  <span class="pill" id="modelState">모델 확인 중</span>
+  <span class="pill" id="shotCount" style="margin-left:auto">0장</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>
+      <span>실시간 화면 (XIAO 전면 카메라)</span>
+      <span id="camMeta" class="dim"></span>
+    </h2>
+    <div class="cam">
+      <div class="msg" id="camMsg">영상 기다리는 중...</div>
+      <img id="stream" alt="">
+      <canvas id="overlay"></canvas>
+      <div class="flash" id="flash"></div>
+    </div>
+    <div class="row">
+      <button class="primary" id="btnShot">한 장 촬영 <span class="kbd">Space</span></button>
+      <button class="burst" id="btnBurst">연사 시작 <span class="kbd">R</span></button>
+      <select id="burstMs" title="연사 간격">
+        <option value="500">0.5초</option>
+        <option value="1000" selected>1.0초</option>
+        <option value="2000">2.0초</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="showBoxes" checked> 인식 상자</label>
+      <label class="chk"><input type="checkbox" id="autoLabel" checked> 자동 라벨(.json)</label>
+    </div>
+    <div class="dets" id="detLine"></div>
+  </section>
+
+  <section class="card">
+    <h2><span>태그 · 세션</span><span id="toast" class="ok"></span></h2>
+    <div class="row" style="margin-top:0">
+      <button class="tag active" data-tag="fire">1 fire</button>
+      <button class="tag" data-tag="helmet">2 helmet</button>
+      <button class="tag" data-tag="head">3 head</button>
+      <button class="tag" data-tag="bg">4 bg(배경)</button>
+      <button class="tag" data-tag="mixed">5 mixed</button>
+    </div>
+    <div class="row">
+      <span class="dim">직접 태그</span>
+      <input type="text" id="customTag" placeholder="예: stove, glare">
+    </div>
+    <div class="row">
+      <span class="dim">세션 폴더</span>
+      <input type="text" id="sessionInput" style="flex:1">
+      <button class="dl" id="btnZip">ZIP 내려받기</button>
+    </div>
+
+    <h2 style="margin-top:14px"><span>최근 촬영</span><span class="dim">원본 저장 (상자 없음)</span></h2>
+    <div class="thumbs" id="thumbs"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const COLORS = { fire: "#f85149", head: "#d29922", helmet: "#3fb950", person: "#58a6ff" };
+let currentTag = "fire";
+let burstTimer = null;
+let lastStatus = null;
+let sessionInitialized = false;
+
+const img = $("stream"), cv = $("overlay");
+function startStream() { img.src = "/stream.mjpg?t=" + Date.now(); }
+img.onload = () => { $("camMsg").style.display = "none"; };
+img.onerror = () => { $("camMsg").style.display = ""; $("camMsg").textContent = "영상 끊김 - 재연결 중..."; setTimeout(startStream, 2000); };
+startStream();
+
+function activeTag() {
+  const custom = $("customTag").value.trim();
+  return custom || currentTag;
+}
+function activeSession() {
+  return $("sessionInput").value.trim();
+}
+function setToast(text, cls = "ok") {
+  $("toast").className = cls;
+  $("toast").textContent = text;
+}
+
+document.querySelectorAll("button.tag").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("button.tag").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentTag = btn.dataset.tag;
+    $("customTag").value = "";
+  };
+});
+
+function drawBoxes() {
+  const r = cv.getBoundingClientRect();
+  cv.width = r.width * devicePixelRatio;
+  cv.height = r.height * devicePixelRatio;
+  const g = cv.getContext("2d");
+  g.clearRect(0, 0, cv.width, cv.height);
+  if (!$("showBoxes").checked || !lastStatus) return;
+  const m = lastStatus.model, sz = lastStatus.camera.size;
+  if (!m || !m.dets || !m.dets.length || !sz) return;
+  if (m.dets_age_s != null && m.dets_age_s > 2.5) return;
+  const [w, h] = sz;
+  const s = Math.min(cv.width / w, cv.height / h);
+  const ox = (cv.width - w * s) / 2, oy = (cv.height - h * s) / 2;
+  g.lineWidth = 2 * devicePixelRatio;
+  g.font = `${12 * devicePixelRatio}px sans-serif`;
+  for (const d of m.dets) {
+    const [x1, y1, x2, y2] = d.box;
+    const c = COLORS[d.cls] || "#fff";
+    g.strokeStyle = c; g.fillStyle = c;
+    g.strokeRect(ox + x1 * s, oy + y1 * s, (x2 - x1) * s, (y2 - y1) * s);
+    g.fillText(`${d.cls} ${d.conf.toFixed(2)}`, ox + x1 * s + 3, Math.max(14, oy + y1 * s - 4 * devicePixelRatio));
+  }
+}
+$("showBoxes").onchange = drawBoxes;
+addEventListener("resize", drawBoxes);
+
+function flash() {
+  const el = $("flash");
+  el.classList.add("on");
+  setTimeout(() => el.classList.remove("on"), 40);
+}
+
+async function takeShot() {
+  flash();
+  try {
+    const r = await fetch("/api/capture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tag: activeTag(),
+        autolabel: $("autoLabel").checked,
+        session: activeSession() || null,
+      }),
+    });
+    const d = await r.json();
+    if (!r.ok) { setToast(d.error || "촬영 실패", "bad"); return; }
+    setToast(`저장: ${d.name} (박스 ${d.boxes})`, "ok");
+    $("shotCount").textContent = `${d.count}장`;
+    pollStatus();
+  } catch (e) {
+    setToast("연결 오류", "bad");
+  }
+}
+
+function toggleBurst() {
+  const btn = $("btnBurst");
+  if (burstTimer) {
+    clearInterval(burstTimer);
+    burstTimer = null;
+    btn.classList.remove("active");
+    btn.innerHTML = '연사 시작 <span class="kbd">R</span>';
+    setToast("연사 중지", "dim");
+  } else {
+    const ms = parseInt($("burstMs").value, 10) || 1000;
+    takeShot();
+    burstTimer = setInterval(takeShot, ms);
+    btn.classList.add("active");
+    btn.innerHTML = '연사 중지 <span class="kbd">R</span>';
+    setToast(`연사 중 (${ms / 1000}초 간격)`, "warn");
+  }
+}
+
+$("btnShot").onclick = takeShot;
+$("btnBurst").onclick = toggleBurst;
+$("btnZip").onclick = () => {
+  const s = encodeURIComponent(activeSession());
+  location.href = "/api/download" + (s ? `?session=${s}` : "");
+};
+
+async function delShot(session, name) {
+  await fetch(`/api/capture/${encodeURIComponent(session)}/${encodeURIComponent(name)}`, { method: "DELETE" });
+  setToast(`삭제: ${name}`, "warn");
+  pollStatus();
+}
+
+function renderThumbs(list) {
+  const box = $("thumbs");
+  box.innerHTML = "";
+  for (const item of list || []) {
+    const div = document.createElement("div");
+    div.className = "thumb";
+    const url = `/thumb/${encodeURIComponent(item.session)}/${encodeURIComponent(item.name)}`;
+    div.innerHTML = `
+      <a href="${url}" target="_blank"><img src="${url}" loading="lazy" alt=""></a>
+      <div class="meta">
+        <span class="name" title="${item.name}">${item.name.replace(/\.jpg$/, "")}${item.boxes != null ? ` (${item.boxes})` : ""}</span>
+        <button class="del" type="button">삭제</button>
+      </div>`;
+    div.querySelector("button.del").onclick = () => delShot(item.session, item.name);
+    box.appendChild(div);
+  }
+}
+
+async function pollStatus() {
+  try {
+    const s = encodeURIComponent(activeSession());
+    const r = await fetch("/api/status" + (s ? `?session=${s}` : ""), { cache: "no-store" });
+    const d = await r.json();
+    lastStatus = d;
+    if (!sessionInitialized) {
+      $("sessionInput").value = d.session;
+      sessionInitialized = true;
+    }
+    const c = d.camera, m = d.model;
+    $("camState").textContent = c.frame_age_s == null ? "카메라 없음" : (c.frame_age_s < 1.5 ? `실시간 ${c.fps ?? "-"} FPS` : `${c.frame_age_s}초 전`);
+    $("camState").className = "pill " + (c.frame_age_s != null && c.frame_age_s < 1.5 ? "ok" : "bad");
+    $("camMeta").textContent = c.size ? `${c.size[0]}x${c.size[1]} · ${c.port}` : c.port;
+    $("modelState").textContent = m.ready ? `${m.version} (${m.imgsz}px · ${m.ms ?? "-"}ms)` : "모델 꺼짐";
+    $("modelState").className = "pill " + (m.ready ? "ok" : "dim");
+    $("shotCount").textContent = `${d.count}장`;
+    $("detLine").textContent = m.dets && m.dets.length
+      ? "인식: " + m.dets.map(x => `${x.cls} ${x.conf.toFixed(2)}`).join(" | ")
+      : (m.ready ? "인식 없음" : "");
+    drawBoxes();
+    renderThumbs(d.recent);
+  } catch (e) {
+    $("camState").textContent = "Pi 연결 끊김";
+    $("camState").className = "pill bad";
+  }
+}
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); takeShot(); }
+  else if (e.key === "r" || e.key === "R") { e.preventDefault(); toggleBurst(); }
+  else if ("12345".includes(e.key)) {
+    const btns = document.querySelectorAll("button.tag");
+    const idx = parseInt(e.key, 10) - 1;
+    if (btns[idx]) btns[idx].click();
+  }
+});
+
+pollStatus();
+setInterval(pollStatus, 700);
+</script>
+</body>
+</html>

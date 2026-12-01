@@ -42,6 +42,7 @@ physical-ai-safety-patrol/
 ├── models/              Pi에 배포할 변환된 모델 (버전 폴더)
 ├── tools/mechdog-test/  MechDog 동작 시험 도구 (웹 블루투스)
 ├── tools/pi-power-test/ Pi 5 보조배터리 시험 (판정 · 사용 시간)
+├── tools/cam-capture/   전면 XIAO 카메라 무선 촬영 · 자동 라벨 도구
 └── tools/integration-test/ 통합 시나리오 시험 (서버 PC에서, dev → main 기준)
 ```
 
