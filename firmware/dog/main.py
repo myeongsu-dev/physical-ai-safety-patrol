@@ -10,9 +10,10 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.19.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.22.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
+STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
 # 걸음: 발 드는 시간 · 딛는 시간(ms) · 다리 드는 높이 (공식 예제 change_gait_parameter.py 값). 켤 때 넣고, G로 바꿀 수 있음.
 # 2026-12-01 폼보드 맵(마찰 큼, 머리 3D 출력물 단 상태), 선 따라가기 보폭 60 · 5초: 150/500/40은 roll · pitch 흔들림(표준편차)
 # 약 16°, 이 걸음은 약 7°로 절반 아래. 높이 15 · 딛기 250~400 ms는 반복 오차(±3°) 안이라 공식 예제 값을 씀
@@ -41,9 +42,10 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 # 지금 하고 있는 일: until(이동 끝 시각), mode(None/move/follow/guard), 스트림 주기·채널, rx(Pi에게서 마지막으로 받은 시각)
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
-      "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0}
+      "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
+# lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms)
 
 
 def now():
@@ -52,6 +54,20 @@ def now():
 
 def send(*parts):
     sys.stdout.write("CMD|" + "|".join(str(p) for p in parts) + "|$\n")  # 한 번에 써야 두 스레드의 줄이 섞이지 않음
+
+
+# 읽기 오류 알림: 그냥 넘기던 센서 · 비전 모듈 읽기 실패를 CMD|!|read|자리 이유|$로 Pi에 알림 (Pi가 WARNING으로 기록).
+# 스트림이 0.2초마다 같은 오류를 쏟지 않게 같은 자리는 ERR_GAP_MS에 한 번만
+ERR_GAP_MS = 5000
+err_at = {}
+
+
+def report(where, e):
+    t = now()
+    if where in err_at and time.ticks_diff(t, err_at[where]) < ERR_GAP_MS:
+        return
+    err_at[where] = t
+    send("!", "read", "%s %s" % (where, str(e) or type(e).__name__))
 
 
 def r1(x):
@@ -91,9 +107,18 @@ def ch_line():
     return near if near >= 0 else mid if mid >= 0 else far
 
 
+MK_IDS = (0, 1)  # 0xB1 첫 바이트: 0 못 찾음, 1 찾음 (patrol_cam markerTask)
+
+
 def ev_color():
-    found = cam.color_recognition()
-    return "+".join(str(c) for c in found) if found else "-"
+    """위치 표식 ArUco id(문자열), 못 찾으면 "-". 이벤트 이름 color는 Pi와의 약속(docs/protocol.md)이라 그대로 둠.
+    patrol_cam 0xB1 7바이트 [찾음 1/0, id, 가운데x, 가운데y, 한 변, 0, 0]. 한 칸 밀림(#40)은 line_xs와 같이 처리"""
+    cam.iic.writeto(0x53, bytes([0xB1]))
+    c = cam.iic.readfrom(0x53, 7)
+    k = 0 if c[0] in MK_IDS else 1
+    if c[k] not in MK_IDS or c[k + 1] >= 50:  # DICT_4X4_50
+        raise ValueError("I2C 자리 안 맞음: %s" % list(c[:3]))
+    return str(c[k + 1]) if c[k] else "-"
 
 
 CHANNELS = {
@@ -109,6 +134,15 @@ if cam:
     CHANNELS["far"] = lambda: line_xs()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
     CHANNELS["near"] = lambda: line_xs()[2]  # 아래 구역(발 바로 앞) 선 x
 CHANNELS["steer"] = lambda: st["steer"]  # 마지막으로 dog.move에 보낸 조향 각도 (+ 왼쪽)
+
+
+def ch_loop():
+    """동작 반복 한 바퀴 간격의 최대(ms), 지난번 읽은 뒤로. 20 ms 쉼 + 명령 처리 + 센서 · I2C 잠금 기다림이 다 들어감"""
+    v, st["loop"] = st["loop"], 0
+    return v
+
+
+CHANNELS["loop_ms"] = ch_loop
 EVENTS = {"color": ev_color}  # 비전 모듈이 없으면 읽기 오류 → stream이 건너뜀
 
 
@@ -130,9 +164,13 @@ def locked(fn):
 
 
 def read(name):
+    """채널 값. 이 보드에 없는 채널은 -1(자리만 지킴), 읽기 실패도 -1이지만 Pi에 알림"""
+    if name not in CHANNELS:
+        return -1
     try:
         return locked(CHANNELS[name])
-    except Exception:
+    except Exception as e:
+        report(name, e)
         return -1
 
 
@@ -158,7 +196,8 @@ def tick_yaw():
         return
     try:
         gz = locked(imu.read_gyro_data)[2] - gyro["bias"][2]
-    except Exception:
+    except Exception as e:
+        report("gyro", e)  # 빠진 시간만큼 yaw가 틀어짐 (갈림길 돌기 각도에 영향)
         return
     t = now()
     gyro["yaw"] += gz * time.ticks_diff(t, gyro["t"]) / 1000
@@ -250,8 +289,8 @@ def c_voice(track, volume=20):
     """음성 재생: MP3 모듈의 track번 파일, 볼륨 0~30"""
     if not mp3:
         raise ValueError("MP3 없음")
-    mp3.volume(max(0, min(30, int(volume))))
-    mp3.playTrack(int(track))
+    v, n = max(0, min(30, int(volume))), int(track)
+    locked(lambda: (mp3.volume(v), mp3.playTrack(n)))  # MP3는 비전 모듈과 같은 I2C 포트 2라 stream 스레드와 겹치지 않게
 
 
 def c_info():
@@ -275,7 +314,7 @@ def handle(parts):
         try:
             c_led(*(st["led"] or ("clear",)))
         except Exception:
-            pass
+            pass  # LED가 없거나 못 그려도 명령 처리는 이어 감 (LED는 보조 표시)
     try:
         COMMANDS[name](*args)
         if name == "L":
@@ -295,7 +334,7 @@ def tick_watch():
         try:
             c_led("char", "E")
         except Exception:
-            pass
+            pass  # 멈춤은 이미 함. LED 없음은 V의 채널 목록으로 알 수 있음
 
 
 def on_line(line):
@@ -395,7 +434,8 @@ def tick_follow(stride, amax):
     t = now()
     try:
         xs = locked(line_xs)
-    except Exception:
+    except Exception as e:
+        report("follow", e)
         xs = (-1, -1, -1)
     p = track(xs)
     if p is not None and st["search"] is not None and not found_again(xs, st["side"]):
@@ -487,13 +527,20 @@ def tick_motion():
             send("E", time.ticks_diff(now(), st["t0"]), "resume", d)
 
 
+def tick_loop():
+    t = now()
+    st["loop"] = max(st["loop"], time.ticks_diff(t, st["lt"]))
+    st["lt"] = t
+
+
 def main():
     import select
     poll = select.poll()
     poll.register(sys.stdin, select.POLLIN)
     buf = ""
-    st["rx"] = now()
+    st["rx"] = st["lt"] = now()
     while True:
+        tick_loop()
         while poll.poll(0):  # 와 있는 글자만 읽어 이동 반복이 막히지 않게
             ch = sys.stdin.read(1)
             if ch == "\n":
@@ -515,18 +562,20 @@ def stream():
     me = st  # upload.py가 재시작 없이 main.py를 다시 실행하면 st가 새로 생긴다 → 이전 스레드는 끝남
     while st is me:
         if st["period"]:
-            t = time.ticks_diff(now(), st["t0"])
+            t0 = now()
+            t = time.ticks_diff(t0, st["t0"])
             if st["chans"]:
                 send("D", t, *[read(c) for c in st["chans"]])
             for name in st["events"]:
                 try:
                     v = locked(EVENTS[name])
-                except Exception:
+                except Exception as e:
+                    report(name, e)
                     continue
                 if st["last"].get(name) != v:
                     st["last"][name] = v
                     send("E", t, name, v)
-            time.sleep_ms(st["period"])
+            time.sleep_ms(max(STREAM_MIN_MS, st["period"] - time.ticks_diff(now(), t0)))  # 읽은 시간을 빼서 D 간격을 주기에 맞춤
         else:
             time.sleep_ms(50)
 
@@ -538,7 +587,7 @@ if imu:
     try:
         gyro_zero()  # 선 자세로 가만히 있을 때. 걷기 시작 때는 방향만 0으로 (c_follow)
     except Exception:
-        imu = None
+        imu = None  # IMU를 못 읽으면 yaw를 쌓지 않음. roll · pitch는 읽을 때마다 read 오류로 Pi에 알려짐
 Hiwonder.startMain(stream)
 # main은 스레드로 돌리지 않는다. 이 파일이 끝나면 REPL이 켜져 같은 시리얼에서 Pi 명령을 가로챈다.
 # Ctrl-C(upload.py)로 끊으면 멈추고 REPL로 돌아간다. 스트림도 꺼서 파일 올리는 대화에 섞이지 않게 한다.

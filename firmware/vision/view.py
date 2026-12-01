@@ -16,6 +16,7 @@ import getpass
 import json
 import math
 import os
+import re
 import sys
 import urllib.request
 import threading
@@ -155,11 +156,36 @@ def open_port(port):
     return s
 
 
+# 모듈 기록 줄 (patrol_cam.ino logLine · 켤 때 INFO): 영상(JPEG) 사이에 "\n레벨 내용\n"으로 옴
+LOG_LINE = re.compile(rb"\n((?:INFO|WARNING|ERROR) [^\n]{1,200})\n")
+
+
+def module_logs(buf, out=lambda s: print(s, flush=True)):
+    """buf에서 다 온 모듈 기록 줄을 날짜 · 시각을 붙여 찍고, 그 줄을 뺀 나머지를 돌려줌 (split_jpegs가 영상 사이 글을 버리기 전에).
+    shortcut: 줄이 읽기 경계에서 잘리고 뒤에 영상이 없으면 split_jpegs가 버림, 놓치는 줄이 보이면 줄 조각을 따로 모아 둠"""
+    def take(m):
+        out("%s 모듈 %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), m.group(1).decode(errors="replace")))
+        return b"\n"
+    return LOG_LINE.sub(take, buf)
+
+
+def logs_selftest():
+    jpg = b"\xff\xd8a\xff\xd9"
+    got = []
+    rest = module_logs(jpg + b"\nERROR t=3 ota x\n\xff\xd8b\nINFO t=9 wifi", got.append)
+    assert len(got) == 1 and got[0].endswith(" 모듈 ERROR t=3 ota x"), got
+    assert rest.startswith(jpg + b"\n\xff\xd8") and rest.endswith(b"\nINFO t=9 wifi")  # 덜 온 줄은 남김
+    rest = module_logs(rest + " ok\n".encode(), got.append)
+    assert got[1].endswith(" 모듈 INFO t=9 wifi ok") and b"INFO" not in rest
+    assert split_jpegs(rest)[0] == [jpg]  # 영상은 그대로
+    print("logs ok")
+
+
 def reader(read):
     """read()가 주는 바이트에서 JPEG를 잘라 latest에 넣음. read()가 None이면 끝"""
     buf = b""
     while (chunk := read()) is not None:
-        buf += chunk
+        buf = module_logs(buf + chunk)
         frames, buf = split_jpegs(buf)
         for f in frames:
             latest["jpg"], latest["n"] = f, latest["n"] + 1
@@ -228,7 +254,7 @@ def set_wifi(port):
             found = True
         elif ln.startswith("INFO") and found:  # SCAN 목록 뒤의 INFO = 목록 끝
             break
-    ssid = input("Wi-Fi 이름 (비우면 Wi-Fi 끔): ").strip()
+    ssid = input("Wi-Fi 이름 (저장한 목록 맨 앞에 넣음, 최대 4개. 비우면 모두 지움): ").strip()
     pw = getpass.getpass("비밀번호: ") if ssid else ""
     s.write(("WIFI %s\t%s\n" % (ssid, pw)).encode())
     end = time.time() + 20
@@ -239,7 +265,7 @@ def set_wifi(port):
             if ln.startswith("INFO") and "wifi=" in ln:
                 ip = ln.split("wifi=")[1].split()[0]
                 if ip not in ("connecting",):
-                    print("Wi-Fi:", ip, "(영상 http://patrol-cam.local/stream)" if ip != "off" else "")
+                    print("Wi-Fi:", ip, "(영상 http://<모듈 이름>.local/stream, 이름은 INFO의 name)" if ip != "off" else "")
                     return s.close()
     print("20초 안에 못 붙음. 이름·비밀번호(대소문자)와 2.4GHz인지 확인")
     s.close()

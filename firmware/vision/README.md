@@ -18,10 +18,12 @@ python firmware/vision/view.py [포트] [--url URL] [--thr N]
 - 브라우저에서 `http://<view.py를 켠 기기 주소>:8090`을 엽니다. 초록 상자가 찾은 선, 회색 줄이 구역 경계입니다. 위쪽 표시에 받는 길(USB · Wi-Fi)과 초당 장 수가 나옵니다.
 - 켜는 동안만 영상을 보내고 Ctrl-C로 끄면 멈춥니다. 선 찾기는 영상과 상관없이 계속 돕니다.
 - 받는 순서: USB 포트가 있으면 USB, 없으면 Wi-Fi(`--url`, 기본 `.env`의 `VISION_URL` 또는 `http://patrol-cam.local/stream`), 둘 다 없으면 "모듈 연결 없음"으로 기다립니다. 켜 둔 채 꽂고 뽑아도 1초 안에 바뀝니다.
+- 상자 · 구역 경계 없는 영상: `--url "http://patrol-cam.local/stream?raw=1"`. JPEG 품질도 40 대신 80으로 보냅니다. 초록 상자가 검은 마커 테두리에 겹쳐 ArUco가 안 읽히므로 마커를 읽을 때는 이 주소를 씁니다. Wi-Fi가 없으면 모듈 USB 시리얼에 `RAW 1`을 보내 USB 영상도 상자 없이 받습니다(저장됨, 되돌리기는 `RAW 0`, 품질은 40 그대로).
 - 초당 약 9장입니다(모듈이 JPEG를 만드는 속도). Wi-Fi로 받는 동안 모듈은 USB 쪽 영상을 끕니다. 둘을 같이 보내면 Wi-Fi가 막힘(초당 5장, 핑 279 ms → Wi-Fi만 8.5장, 36 ms, 2026-11-26).
 - `--thr N`: 검정 기준 밝기(1~254, 처음 160). 바닥까지 검정으로 잡히면 낮추고, 테이프를 놓치면 올립니다. 모듈에 저장됩니다. USB로만 됩니다.
   - 처음 값 160은 집 바닥에서 임시로 잰 값입니다. 미션맵 바닥·테이프·조명에서 다시 재서 `patrol_cam.ino`의 `THR_DEFAULT`를 고쳐야 합니다.
 - 포트를 안 주면 `.env`의 `VISION_PORT`, 비어 있으면 알아서 찾습니다(보드가 아닌 CH340, `python -m edge.hwcheck ports`로 확인). 찾을 때 모듈이 한 번 다시 켜질 수 있습니다.
+- 모듈 기록: USB로 받는 동안 모듈이 영상 사이에 보내는 기록 줄을 날짜 · 시각을 붙여 찍습니다 (`2026-12-01 16:20:03 모듈 WARNING t=812 wifi 끊김 → …`). 레벨은 `INFO`(정상 흐름) · `WARNING`(이상하지만 계속) · `ERROR`(기능이 안 됨), `t`는 모듈이 켜진 뒤 초입니다. 카메라 · PSRAM 실패, Wi-Fi 붙음 · 끊김 · 직접 띄움, Wi-Fi로 굽기 거부 · 실패를 남깁니다. Pi에서 `view.py`를 파일로 돌려 두면(`> ~/vision-view.log`) 그대로 기록이 됩니다. Wi-Fi로만 받을 때는 안 보입니다.
 
 ### Wi-Fi 설정 (모듈마다 한 번)
 
@@ -31,25 +33,37 @@ python firmware/vision/view.py [포트] [--url URL] [--thr N]
 python firmware/vision/view.py --wifi
 ```
 
-- 모듈에 보이는 Wi-Fi 목록이 나오면 이름과 비밀번호를 넣습니다. `Wi-Fi: 172.30.1.xx`가 나오면 붙은 것입니다. 이름을 비우면 Wi-Fi를 끕니다.
-- 모듈(ESP32-S3)은 2.4GHz만 됩니다. 같은 공유기의 2.4GHz에 붙이면 5GHz에 붙은 Pi · PC와 같은 내부망이라 그대로 보입니다.
-- 모듈은 `patrol-cam`이라는 이름으로 알립니다(mDNS). 이름이 안 잡히면 `.env`에 `VISION_URL=http://<모듈 주소>/stream`을 적습니다.
-- 모듈은 `/stream`에 한 곳만 붙일 수 있습니다. 여러 사람이 볼 때는 Pi의 8090으로 봅니다. 팀원 모듈 여러 대를 같은 Wi-Fi에 붙이면 이름이 겹치니 `VISION_URL`에 주소를 적습니다.
+- 모듈에 보이는 Wi-Fi 목록이 나오면 이름과 비밀번호를 넣습니다. `Wi-Fi: 172.30.1.xx`가 나오면 붙은 것입니다.
+- Wi-Fi는 4개까지 저장됩니다(집 · 휴대폰 핫스팟 · 시연장 …). 넣을 때마다 목록 맨 앞에 들어가고, 이름이 같으면 비밀번호만 바뀝니다. 이름을 비우면 모두 지웁니다. 모듈은 저장한 Wi-Fi를 하나씩 8초씩 차례로 시도합니다.
+- 모듈(ESP32-S3)은 2.4GHz만 됩니다. 같은 공유기의 2.4GHz에 붙이면 5GHz에 붙은 Pi · PC와 같은 내부망이라 그대로 보입니다. 학교 · 공공 Wi-Fi는 기기끼리 통신을 막거나(클라이언트 격리) 로그인 페이지가 있어 안 되는 경우가 많으니, 밖에서는 휴대폰 핫스팟(2.4GHz)에 Pi와 모듈을 같이 붙입니다.
+- 모듈 이름: USB 시리얼(115200)에 `NAME patrol-cam-a`처럼 보내면 저장되고 다시 켜면 적용됩니다(영문 소문자 · 숫자 · `-`, 24자까지, 기본 `patrol-cam`). 로봇마다 다르게 정하고 Pi `.env`에 `VISION_URL=http://patrol-cam-a.local/stream`을 적습니다. 같은 Wi-Fi에 같은 이름이 여럿이면 어느 모듈이 잡힐지 모릅니다. 이름(mDNS)이 안 잡히는 망이면 `VISION_URL`에 주소를 적습니다. `INFO`에 `name`과 저장한 Wi-Fi 수 `nets`가 나옵니다.
+- 20초 동안 저장한 Wi-Fi 어디에도 못 붙으면 모듈이 모듈 이름으로 Wi-Fi를 직접 띄웁니다(`INFO`에 `wifi=ap:192.168.4.1`). 노트북 · 휴대폰으로 그 Wi-Fi에 붙어 `http://192.168.4.1/stream`으로 영상을 보거나 Wi-Fi로 굽습니다. 띄운 동안에도 30초마다 저장한 Wi-Fi를 다시 시도하고(그때 붙어 있던 기기가 잠깐 끊김), 붙으면 끕니다. 비밀번호는 `APPASS <8자 이상>`(비우면 열린 Wi-Fi), 아예 안 띄우려면 `AP 0`. Pi는 서버와 쓰는 Wi-Fi가 있어 모듈이 띄운 Wi-Fi에 같이 붙지 못하니, 주행 중 Pi로 영상을 받는 용도는 아닙니다.
+- 모듈은 `/stream`에 한 곳만 붙일 수 있습니다. 여러 사람이 볼 때는 Pi의 8090으로 봅니다.
 - USB를 뽑고(I2C 선 전원만) Wi-Fi 영상이 초당 1~2장으로 떨어지면 송신 세기를 낮춥니다. 모듈 USB 시리얼(115200)에 `TXP 34`를 보내면 8.5 dBm으로 저장됩니다(0.25 dBm 단위, 8~84, 기본 78 = 19.5 dBm). 2026-11-27: 19.5 dBm에서 초당 1.3장 · 핑 28~138 ms → 8.5 dBm에서 초당 9장 · 핑 11~30 ms. 최대 세기 송신 순간 전류를 I2C 전원이 못 대는 것으로 봅니다. `INFO`에 `rssi`(신호 세기)와 `txp`가 나옵니다.
 
 ### Wi-Fi로 굽기 (USB 없이)
 
-모듈에 열쇠를 넣어 둔 뒤에는 USB 없이 Wi-Fi로 굽습니다. 열쇠가 없는 모듈은 Wi-Fi 굽기를 받지 않습니다.
+빌드 도구 없이 저장소의 `patrol_cam.bin`을 Wi-Fi로 굽고, Wi-Fi 목록도 Wi-Fi로 더합니다. `ota.py`가 통 파일에서 앱 부분만 잘라 모듈의 `POST /update`로 보냅니다.
 
-1. 모듈마다 한 번, USB 시리얼로 `OTAKEY <열쇠>`(32자까지)를 보내고 같은 값을 Pi `.env`의 `VISION_OTA_KEY`에 적습니다. `OTAKEY`만 보내면 지웁니다.
-2. 굽기: `view.py`를 먼저 끕니다(모듈 웹 서버는 한 번에 요청 하나라 영상을 받는 동안은 굽기가 시작되지 않음).
+1. 모듈마다 처음 한 번, 모듈 USB를 Pi(또는 PC)에 꽂고:
+   ```
+   python firmware/vision/ota.py --setup [포트]
+   ```
+   열쇠를 만들어 모듈과 그 기기 `.env`의 `VISION_OTA_KEY`에 넣습니다(이미 있으면 그 값). 모듈에 저장된 Wi-Fi가 없으면 이어서 Wi-Fi 이름 · 비밀번호를 묻습니다(`view.py --wifi`와 같음). 다른 기기에서도 쓰려면 그 `.env`에 같은 열쇠를 적습니다.
+2. 그 뒤로는 USB 없이:
+   ```
+   python firmware/vision/ota.py                          # 굽기 (VISION_URL 호스트, 없으면 patrol-cam.local)
+   python firmware/vision/ota.py --host <모듈 IP>
+   python firmware/vision/ota.py --wifi "이름" 비밀번호     # Wi-Fi 더하기 (최대 4개, 맨 앞에)
+   python firmware/vision/ota.py --wifi                   # 저장한 Wi-Fi 이름 보기
+   ```
+   `view.py`가 Wi-Fi 영상을 받는 중이면 먼저 끕니다(모듈 웹 서버는 한 번에 요청 하나). `patrol-cam.local`이 안 풀리면 모듈 IP를 `--host`로 줍니다(모듈 `INFO`의 `wifi=`, 또는 MAC으로 찾기).
 
-```
-curl -H "X-Key: $VISION_OTA_KEY" --data-binary @firmware/vision/patrol_cam/build/patrol_cam.ino.bin http://patrol-cam.local/update
-```
-
-- 굽는 파일은 `build.py`가 만든 앱 파일 `patrol_cam/build/patrol_cam.ino.bin`입니다(저장소의 `patrol_cam.bin`은 0x0부터 굽는 통 파일이라 안 됨).
-- 새 펌웨어는 비어 있는 칸에 받고 검증이 끝나야 바꿔 켭니다. 중간에 끊기면 원래 펌웨어로 켜집니다. 1 MB에 약 10초, 끝나면 `ok`를 주고 다시 켜집니다. 저장해 둔 Wi-Fi · 기준 밝기 · 송신 세기 · 열쇠는 그대로입니다.
+- 새 펌웨어는 비어 있는 칸에 받고 검증이 끝나야 바꿔 켭니다. 중간에 끊기면 원래 펌웨어로 켜집니다. 신호가 좋으면 1 MB에 약 10초(약하면 1분 넘게), 끝나면 `ok`를 주고 다시 켜집니다. 저장해 둔 Wi-Fi · 기준 밝기 · 송신 세기 · 열쇠는 그대로입니다.
+- Wi-Fi로 더한 Wi-Fi는 저장만 하고 지금 연결은 끊지 않습니다(못 붙는 이름을 넣어도 안 끊기게). 다음에 다시 붙을 때부터 앞에서부터 시도합니다. 목록을 다 지우는 것은 USB `WIFI`로만 됩니다.
+- 열쇠가 없는 모듈은 Wi-Fi 굽기 · Wi-Fi 더하기를 받지 않습니다. 열쇠를 지우려면 USB 시리얼로 `OTAKEY`만 보냅니다.
+- `--bin`으로 다른 파일도 굽습니다. 통 파일(0x0부터)과 앱 파일(`build/patrol_cam.ino.bin`) 둘 다 받습니다.
+- 로봇이 여럿이면 모듈 이름을 다르게(USB `NAME patrol-cam-d`) 하고 그 Pi `.env`의 `VISION_URL`을 `http://patrol-cam-d.local/stream`으로 둡니다. 이름이 같으면 `patrol-cam.local`이 어느 모듈로 갈지 모릅니다.
 
 ## 출발 전 카메라 각도 맞추기
 
