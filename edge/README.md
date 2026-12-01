@@ -17,7 +17,8 @@
 | `health.py` | state의 `health`: 보드 · 카메라 · 모델 · 온도 센서 `ok`, Pi CPU 온도 · 사용률 · 메모리 · 저전압, 디버그 화면 주소 (#54). 매초 state에 같이 실어 대시보드로 감 |
 | `webview.py` · `webview.html` | 디버그 웹 화면 (agent 안에서 같이 뜸, 읽기 전용): 머리 카메라 영상 + 인식 상자, 판단·보드·MQTT 상태, Pi CPU 온도·사용률·메모리·저전압, 최근 기록. 브라우저로 `http://<Pi IP>:8080` (`WEB_PORT`, `--web 0`이면 끔) |
 | `xiao_cam/xiao_cam.ino` | XIAO ESP32-S3 Sense에 올리는 카메라 프로그램 (JPEG를 USB 시리얼로) |
-| `potent-edge.service` | Pi가 켜지면 자동 실행 (systemd) |
+| `potent-edge.service` | Pi가 켜지면 자동 실행 (systemd, pi5 계정). 기록은 journald (`journalctl -u potent-edge -f`) |
+| `logs.py` | 기록 설정: 루트 WARNING · edge INFO(-v면 DEBUG), 날짜 · 밀리초 · 파일:줄, `--log-file`이면 돌려 쓰는 파일 |
 
 ## 판단
 

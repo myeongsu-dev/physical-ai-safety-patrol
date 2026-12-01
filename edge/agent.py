@@ -345,7 +345,7 @@ class Agent:
             if self.status in WATCHED and not self.hold:
                 self._safe_halt("board")
         elif name == "S" and error is not None:
-            log.error("보드가 정지(S)를 못 함: %s", error)
+            log.critical("보드가 정지(S)를 못 함, 로봇을 세울 수 없음: %s", error)
 
     def _line_guard(self):
         """보드가 선을 못 찾고 E lost를 못 보낸 경우의 예비: LINE_LOST_S 넘게 선이 안 보이면 Pi가 멈춤 (line 채널을 받을 때만)"""
@@ -716,10 +716,14 @@ def main(argv=None):
     ap.add_argument("--role", choices=protocol.ROLES, help="--patrol 때 순찰 역할")
     ap.add_argument("--web", type=int, default=config.WEB_PORT, metavar="PORT",
                     help="디버그 웹 화면 포트 (0이면 끔, 기본 %(default)s)")
-    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true", help="edge 기록을 DEBUG까지")
+    ap.add_argument("--log-file", default=config.LOG_FILE or None, metavar="PATH",
+                    help="기록 파일 (LOG_MAX_MB씩 LOG_BACKUPS개 돌려 씀). systemd로 켜면 안 줘도 journald가 받음")
     a = ap.parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    from edge import logs
+    fh = logs.setup(a.verbose, a.log_file, config.LOG_MAX_MB, config.LOG_BACKUPS)
+    if fh:
+        log.info("기록 파일 %s", fh.baseFilename)
     if a.drive:
         a.fake_cam = a.fake_thermo = True
 

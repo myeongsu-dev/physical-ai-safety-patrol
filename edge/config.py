@@ -93,6 +93,11 @@ BOARD_OK_S = _get("BOARD_OK_S", 1.0, float)            # 보드 측정값(D)이 
 CAM_OK_S = _get("CAM_OK_S", 2.0, float)                # 머리 카메라 장이 이 안에 왔으면 cam.ok
 FLOOR_WEB_PORT = _get("FLOOR_WEB_PORT", 8090, _int)    # 바닥 비전 모듈 화면(firmware/vision/view.py). 켜져 있을 때만 floor_web 링크
 
+# ---------- 기록 (edge/logs.py) ----------
+LOG_FILE = _get("LOG_FILE", "")                          # 비우면 화면(stderr)만. SSH로 직접 켤 때 예: ~/edge-agent.log
+LOG_MAX_MB = _get("LOG_MAX_MB", 5.0, float)              # 파일 하나 최대 크기
+LOG_BACKUPS = _get("LOG_BACKUPS", 3, _int)               # 지난 파일 몇 개 남길지 (edge-agent.log.1 ...)
+
 # ---------- 디버그 웹 화면 (edge/webview.py) ----------
 WEB_PORT = _get("WEB_PORT", 8080, _int)                  # 0이면 안 띄움. 브라우저에서 http://<Pi IP>:8080
 WEB_FPS = _get("WEB_FPS", 10, _int)                      # 웹으로 보내는 영상 최대 장/초 (Pi CPU 아끼기)

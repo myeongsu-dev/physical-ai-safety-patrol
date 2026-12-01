@@ -120,10 +120,13 @@ Pi 명령은 저장소 폴더에서 `~/venv/bin/python …` 또는 `source ~/ven
 ```bash
 python -m edge.agent --drive            # 실제 보드 + MQTT. 머리 카메라·온도·AI 없이, 가상 과열·장애물 장면 없음
 python -m edge.agent --drive --patrol --role A   # 서버 없이 바로 순찰 (보드·선 확인 뒤)
+python -m edge.agent --drive --log-file ~/edge-agent.log   # 기록을 파일에도 (5MB씩 3개 돌려 씀, .env LOG_FILE로도 됨)
 # 끝내기: Ctrl-C → 보드 S, 서버에 idle. 급할 때는 로봇을 들어 올리거나 USB를 뽑음 (보드가 2초 안에 멈춤)
 ```
 
-자동 실행(systemd, `edge/potent-edge.service`)은 AI까지 도는 `python -m edge.agent`입니다. 오늘 시험에는 쓰지 않고 SSH에서 직접 켭니다. `systemctl stop`도 이제 보드를 멈추고 끝납니다.
+기록을 `> ~/edge-agent.log`로 돌리지 말고 `--log-file`을 씁니다. 날짜 · 밀리초 · 파일:줄이 붙고 크기가 차면 `edge-agent.log.1`… 로 돌려 씁니다.
+
+자동 실행(systemd, `edge/potent-edge.service`)은 AI까지 도는 `python -m edge.agent`입니다. 기록은 journald가 받습니다 (`journalctl -u potent-edge -f`, 자동 로테이션). 이때는 `LOG_FILE`을 비워 둡니다. 오늘 시험에는 쓰지 않고 SSH에서 직접 켭니다. `systemctl stop`도 이제 보드를 멈추고 끝납니다.
 
 ### 서버 명령 보내기 (관제 PC)
 
