@@ -47,7 +47,7 @@ state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_
 - `health.pi.loop_ms`: 최근 1초 동안 가장 오래 걸린 Pi 반복 한 번 (추론 · 사진 저장이 보드 · 서버 메시지 처리를 막는 정도)
 - `alive_ts_ms` · `alive_hold_ms`: 마지막 서버 신호의 `ts_ms`(없으면 `ts` × 1000)와, Pi가 그것을 받고 이 state를 보내기까지 걸린 시간. 서버는 `state 받은 시각 - alive_ts_ms - alive_hold_ms`로 Pi 시계와 상관없이 서버 → Pi → 서버 왕복 지연을 구할 수 있습니다
 
-명령 `cmd`: `patrol`(`role`: `A`·`B`) · `stop` · `resume` · `go`(`zone`) · `wait` · `dock` · `guide`(`arrow`: `left`·`right`·`up`·`down`·`x`)
+명령 `cmd`: `patrol`(`role`: `A`·`B`) · `stop` · `resume` · `go`(`zone`) · `wait` · `dock` · `guide`(`arrow`: `left`·`right`·`up`·`down`·`x`, 꺾는 화살표 `up_left`·`up_right`·`down_left`·`down_right`·`left_up`·`left_down`·`right_up`·`right_down` = 먼저 갈 쪽_다음 갈림길에서 꺾는 쪽, 모두 로봇 기준. 보드 dog-1.23.0부터. 보드에는 `both`(양쪽)·`uturn`(유턴) 그림도 있음)
 
 ```json
 // potent/B/event

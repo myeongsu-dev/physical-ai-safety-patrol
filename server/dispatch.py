@@ -22,6 +22,9 @@ COMPASS = ("N", "E", "S", "W")
 # 로봇 기준 화살표: 로봇이 보는 방향과 같으면 up, 시계 방향 90도면 right ...
 RELATIVE = {0: "up", 1: "right", 2: "down", 3: "left"}
 ROBOT_ARROWS = ("left", "right", "up", "down", "x")   # 펌웨어(firmware/dog/main.py ARROWS)가 아는 것. down = 뒤로 (dog-1.19.0부터)
+# 꺾는 화살표 "먼저 간 쪽_다음 갈림길에서 꺾는 쪽" (로봇 기준, 예: up_right = 앞으로 가서 오른쪽). 펌웨어 dog-1.23.0부터
+TURN_ARROWS = tuple(a + "_" + b for a in ("up", "down") for b in ("left", "right")) +     tuple(a + "_" + b for a in ("left", "right") for b in ("up", "down"))
+USE_TURN_ARROWS = True   # 꺾는 화살표를 아직 모르는 펌웨어(dog-1.23.0 전)면 False: 먼저 갈 쪽만 보냄
 
 
 # 길 · 방향 · 거리는 route.py와 같은 것을 쓴다 (서버 · Pi가 같은 계산)
@@ -123,14 +126,21 @@ def plan(fire=None, exits=None):
     return out
 
 
-def robot_arrow(direction, heading):
-    """지도 방향(N·E·S·W)을 로봇 화면 화살표로. 로봇이 보는 방향(heading)을 모르면 None (보내지 않음)"""
+def robot_arrow(direction, heading, then=None):
+    """지도 방향(N·E·S·W)을 로봇 화면 화살표로. 로봇이 보는 방향(heading)을 모르면 None (보내지 않음)
+    then: 다음 마커에서 꺾어 갈 지도 방향. 먼저 간 쪽과 직각이면 꺾는 화살표(예: up_right)"""
     if direction in ("x", "here"):
         return "x"
     if heading not in COMPASS or direction not in COMPASS:
         return None
     rel = RELATIVE[(COMPASS.index(direction) - COMPASS.index(heading)) % 4]
-    return rel if rel in ROBOT_ARROWS else "x"   # 펌웨어가 모르는 화살표면 x (그 자리 대기)
+    if rel not in ROBOT_ARROWS:
+        return "x"   # 펌웨어가 모르는 화살표면 x (그 자리 대기)
+    if USE_TURN_ARROWS and then in COMPASS and (COMPASS.index(then) - COMPASS.index(direction)) % 2:
+        turn = rel + "_" + RELATIVE[(COMPASS.index(then) - COMPASS.index(heading)) % 4]
+        if turn in TURN_ARROWS:
+            return turn
+    return rel
 
 
 def guide_commands(fleet, arrows):
@@ -145,7 +155,9 @@ def guide_commands(fleet, arrows):
             continue
         if s.get("status") in ("idle", "dock") and fleet.at_dock(robot):
             continue
-        arrow = robot_arrow(a["dir"], fleet.heading.get(robot))
+        p = a["path"]
+        then = compass(p[1], p[2]) if len(p) >= 3 else None     # 다음 마커에서 꺾는 방향
+        arrow = robot_arrow(a["dir"], fleet.heading.get(robot), then)
         if arrow:
             out.append((robot, protocol.command("guide", arrow=arrow)))
     return out
@@ -203,6 +215,11 @@ if __name__ == "__main__":
     assert robot_arrow("E", "N") == "right" and robot_arrow("W", "N") == "left" and robot_arrow("N", "N") == "up"
     assert robot_arrow("S", "N") == "down" and robot_arrow("E", None) is None and robot_arrow("here", None) == "x"
     assert robot_arrow("N", "E") == "left"
+    # 꺾는 화살표: 북쪽을 보는 로봇에게 북쪽으로 가서 동쪽이면 up_right, 남쪽으로 가서 서쪽이면 down_left
+    assert robot_arrow("N", "N", "E") == "up_right" and robot_arrow("S", "N", "W") == "down_left"
+    assert robot_arrow("E", "N", "N") == "right_up" and robot_arrow("N", "N", "N") == "up"   # 곧장이면 그냥 up
+    assert robot_arrow("E", "S", "N") == "left_down"                                         # 남쪽을 보면 동쪽이 왼쪽
+    assert robot_arrow("x", "N", "E") == "x" and robot_arrow("N", None, "E") is None
     # 로봇별 guide: 마커가 바뀌는 걸 보고 방향을 알아낸 로봇에만
     now = [1000.0]
     f = Fleet(clock=lambda: now[0])
