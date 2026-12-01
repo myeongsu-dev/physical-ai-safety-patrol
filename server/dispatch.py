@@ -28,31 +28,58 @@ ROBOT_ARROWS = ("left", "right", "up", "x")   # 지금 펌웨어(firmware/dog/ma
 edges, compass, _dist = route.edges, route.compass, route.dist
 
 
-def fire_set(fire):
-    """불난 마커: None · 마커 하나 · 여러 개(list 등) → set"""
+def fire_item(f):
+    """불 하나: 마커(int)면 그대로, 두 마커 사이 길이면 작은 번호부터 (a, b). 잘못되면 ValueError"""
+    nb = edges()
+    if type(f) is int and f in map_config.MARKERS:
+        return f
+    if isinstance(f, (list, tuple)) and len(f) == 2 and all(type(x) is int for x in f) and f[1] in nb.get(f[0], ()):
+        return tuple(sorted(f))
+    raise ValueError("지도에 없는 마커나 길: " + repr(f))
+
+
+def fire_parts(fire):
+    """불: None · 마커 하나 · 목록(마커 또는 [a, b] 길) → (불난 마커 set, 막힌 길 set{frozenset})"""
     if fire is None:
-        return set()
-    if isinstance(fire, int):
-        return {fire}
-    return set(fire)
+        return set(), set()
+    items = [fire] if isinstance(fire, int) or (isinstance(fire, tuple) and len(fire) == 2) else list(fire)
+    markers, cut = set(), set()
+    for f in items:
+        f = fire_item(f)
+        if isinstance(f, int):
+            markers.add(f)
+        else:
+            cut.add(frozenset(f))
+    return markers, cut
 
 
 def danger_zone(fire):
-    """불난 마커에서 FIRE_DANGER_HOPS 칸 안의 마커 (불난 마커는 뺌)"""
-    fires, nb = fire_set(fire), edges()
-    zone, edge = set(), set(fires)
-    for _ in range(map_config.FIRE_DANGER_HOPS):
-        edge = {n for m in edge for n in nb[m]} - fires - zone
-        zone |= edge
-    return zone
+    """위험 구역: 불난 마커에서 FIRE_DANGER_HOPS 칸 안, 불난 길은 양 끝 마커부터 (반 칸 거리라 1칸으로 셈).
+    불난 마커는 뺌"""
+    markers, cut = fire_parts(fire)
+    nb = edges()
+    hops = {m: 0 for m in markers}
+    for c in cut:
+        for m in c:
+            hops.setdefault(m, 1)
+    frontier = sorted(hops, key=hops.get)
+    while frontier:
+        m = frontier.pop(0)
+        if hops[m] >= map_config.FIRE_DANGER_HOPS:
+            continue
+        for n in nb[m]:
+            if n not in hops:
+                hops[n] = hops[m] + 1
+                frontier.append(n)
+    return {m for m, h in hops.items() if h >= 1}
 
 
 def plan(fire=None, exits=None):
-    """마커마다 대피 방향. fire: 불난 마커 하나 또는 여러 개(모르면 None), exits: 출구 마커들 (기본 map_config.EXITS)
+    """마커마다 대피 방향. fire: 불난 마커 하나, 또는 마커 · [a, b](두 마커 사이 길) 목록 (모르면 None), exits: 출구 마커들 (기본 map_config.EXITS)
     돌려주는 것: [{"marker": 1, "dir": "S", "exit": 5, "path": [1, 5]}, ...] 마커 번호 순
     출구에 있으면 dir "here", 갈 수 없거나 불난 마커면 dir "x" · exit None · path []"""
-    fires = fire_set(fire)
-    danger = danger_zone(fires)
+    fires, cut = fire_parts(fire)
+    danger = danger_zone(fire)
     exits = [e for e in (exits or map_config.EXITS) if e not in fires]
     nb = edges()
 
@@ -70,7 +97,7 @@ def plan(fire=None, exits=None):
             if d > dist[m]:
                 continue
             for n in nb[m]:
-                if n in fires:
+                if n in fires or frozenset((m, n)) in cut:    # 불난 마커 · 불난 길은 못 지나감
                     continue
                 nd = d + _dist(m, n) + (enter(m) if m != e else 0)   # 출구에 들어가는 값은 시작값에 있음
                 if nd < dist.get(n, math.inf):
