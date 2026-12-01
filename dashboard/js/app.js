@@ -588,14 +588,16 @@ function renderEvacActions(evacuate) {
   }
   // 순서: 대피 지도 보기(가장 먼저) · 경보음 멈춤 · 대피 해제(작게, 맨 끝). 대피 해제는 한 번 더 확인한다
   // 경보 팝업이 떠 있으면 "대피 지도 보기"가 팝업을 잠시 내려 지도를 보여 주고, "경보 팝업 다시 보기"로 되돌린다
-  let html = alertState.mapPeek && waiting
-    ? `<button type="button" class="evac-btn main" data-evac-map="back">경보 팝업 다시 보기 (${waiting}건)</button>`
-    : `<button type="button" class="evac-btn main" data-evac-map="show">대피 지도 보기</button>`;
+  // 확인 단계에서는 묻는 말과 대피 해제 · 취소만 (좁은 화면에서 띠가 높아지지 않게). 울리는 중이면 경보음 멈춤은 남김
+  let html = evac.confirming && !evac.pending ? ""
+    : alertState.mapPeek && waiting
+      ? `<button type="button" class="evac-btn main" data-evac-map="back">경보 팝업 다시 보기 (${waiting}건)</button>`
+      : `<button type="button" class="evac-btn main" data-evac-map="show">대피 지도 보기</button>`;
   if (ringing) html += `<button type="button" class="evac-btn" data-evac-mute="1">경보음 멈춤</button>`;
   if (evac.pending) {
     html += `<button type="button" class="evac-btn minor" disabled>보내는 중</button>`;
   } else if (evac.confirming) {
-    html += `<span class="evac-confirm">현장 안전을 확인했나요? 대피를 해제하면 평상시로 돌아갑니다.</span>
+    html += `<span class="evac-confirm">현장 안전을 확인했나요?</span>
       <button type="button" class="evac-btn sure" data-evac="1" data-sure="1">대피 해제</button>
       <button type="button" class="evac-btn minor" data-evac-cancel="1">취소</button>`;
   } else {

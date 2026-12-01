@@ -806,8 +806,10 @@ class FakeAudioContext {
   assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}"|data-check="${oldHeat.id}"`));
   while (!el("popup").hidden) await app.click({ popupClose: "1" });
   await app.click({ evac: "1" });
-  assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요/);
+  assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요\?<\/span>/);
+  assert.ok(!el("evacuate-actions").innerHTML.includes("data-evac-map"), "확인 단계에서는 대피 지도 보기를 숨김");
   await app.click({ evacCancel: "1" });
+  assert.match(el("evacuate-actions").innerHTML, /data-evac-map="show"/, "취소하면 다시 보임");
   assert.ok(!el("evacuate-actions").innerHTML.includes("현장 안전을"));
   await app.click({ evac: "1" });
   await app.click({ evac: "1", sure: "1" });
