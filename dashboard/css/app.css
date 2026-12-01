@@ -480,10 +480,10 @@ ul { list-style: none; margin: 0; padding: 0; }
 .bar-btn { display: inline-block; text-decoration: none; font-weight: 600; }
 .bar-btn:hover { background: var(--bg); }
 
-/* ---------- 경보 팝업: 통로 차단 · 밟힘 주의 · 과열 · 불꽃 감지 ---------- */
+/* ---------- 경보 팝업: 통로 차단 · 밟힘 주의 · 불꽃 감지 ---------- */
 /* 기본 화면은 위치 지도와 위치 글만 */
 .popup-body.where-only { grid-template-columns: 1fr; }
-/* 팝업의 값 (시각, 로봇, 경로, 위치, 신뢰도, 온도, 사람): 사진 · 지도 아래 한 줄, 좁으면 여러 줄 */
+/* 팝업의 값 (시각, 로봇, 경로, 위치, 신뢰도, 사람): 사진 · 지도 아래 한 줄, 좁으면 여러 줄 */
 .popup .fields { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); margin: 0 0 calc(var(--gap) * 1.5); }
 .popup-wrap {
   position: fixed;

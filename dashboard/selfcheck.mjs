@@ -75,7 +75,7 @@ assert.ok(a.open);
 assert.deepEqual(a.msgs.map((m) => m.kind), ["state", "state", "state", "state", "mode"]);
 assert.deepEqual(a.msgs.slice(0, 4).map((m) => m.robot), ["A", "B", "C", "D"]);
 for (const m of a.msgs.slice(0, 4)) {
-  for (const k of ["marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "online"]) {
+  for (const k of ["marker", "status", "role", "battery", "sonar_cm", "version", "online"]) {
     assert.ok(k in m, `state에 ${k} 없음`);
   }
 }
@@ -98,7 +98,7 @@ for (const e of evs) {
   assert.equal(e.checked, false);
 }
 assert.equal(typeof evs.find((e) => e.type === "obstacle").person, "boolean");
-assert.ok(evs.find((e) => e.type === "heat").temp_c > 45);
+assert.ok(!EVENT_TYPES.includes("heat"), "과열은 빼기로 함 (온도 센서 없음)");
 
 const first = evs[0];
 let res = await fake.fetch(`/events/${first.id}/check`, { method: "POST" });
@@ -111,7 +111,9 @@ assert.equal((await fake.fetch("/events/9999/check", { method: "POST" })).status
 const b = listen(fake.socket());
 flush();
 const openIds = b.msgs.filter((m) => m.kind === "event").map((m) => m.id);
-assert.ok(!openIds.includes(first.id) && openIds.length === EVENT_TYPES.length - 1);
+// (앞의 30초 동안 순찰 로봇이 저절로 낸 경보도 섞여 있으므로 방금 보낸 것만 센다)
+const mine = new Set(evs.map((e) => e.id));
+assert.ok(!openIds.includes(first.id) && openIds.filter((id) => mine.has(id)).length === EVENT_TYPES.length - 1);
 
 // 모드
 res = await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate" }) });
@@ -180,11 +182,16 @@ assert.ok(!fake._snapshot().some((m) => m.kind === "evac"), "평상시로 돌아
   assert.equal(connectionSummary(st, T + 7000).total, 5);
 
   // 경보와 모드
-  apply(st, { kind: "event", id: 3, type: "heat", checked: false });
+  apply(st, { kind: "event", id: 3, type: "flame", checked: false });
   apply(st, { kind: "mode", mode: "evacuate" });
   assert.ok(st.events.has(3) && st.mode === "evacuate");
-  apply(st, { kind: "event", id: 3, type: "heat", checked: true });
+  apply(st, { kind: "event", id: 3, type: "flame", checked: true });
   assert.ok(!st.events.has(3));
+  // 과열은 빼기로 함: 예전 서버 · Pi가 보내도 화면에 넣지 않음 (경보 목록, 기록 모두)
+  apply(st, { kind: "event", id: 4, type: "heat", checked: false });
+  assert.ok(!st.events.has(4));
+  loadHistory(st, [{ id: 4, type: "heat", checked: true }]);
+  assert.ok(!st.history.has(4));
 
   // 가짜 서버 메시지를 그대로 넣으면 4대 모두 연결
   const st2 = createStore();
@@ -204,19 +211,19 @@ assert.ok(!fake._snapshot().some((m) => m.kind === "evac"), "평상시로 돌아
   for (const r of ["A", "B", "C", "D"]) apply(st, { kind: "state", robot: r, online: true }, T);
   let s = safetySummary(st, T);
   assert.equal(s.level, "safe");
-  assert.deepEqual(s.counts, { heat: 0, obstacle: 0, floor: 0 });
+  assert.deepEqual(s.counts, { flame: 0, obstacle: 0, floor: 0 });
 
   // 안전모 미착용은 단계와 건수에 안 들어감
   apply(st, { kind: "event", id: 1, type: "helmet", checked: false }, T);
   assert.equal(safetySummary(st, T).level, "safe");
 
-  // 통로 차단 · 밟힘 주의 · 과열 → 주의, 건수
+  // 통로 차단 · 밟힘 주의 · 불꽃 감지 → 주의, 건수
   apply(st, { kind: "event", id: 2, type: "obstacle", checked: false }, T);
   apply(st, { kind: "event", id: 3, type: "floor_object", checked: false }, T);
-  apply(st, { kind: "event", id: 4, type: "heat", checked: false }, T);
+  apply(st, { kind: "event", id: 4, type: "flame", checked: false }, T);
   s = safetySummary(st, T);
   assert.equal(s.level, "caution");
-  assert.deepEqual(s.counts, { heat: 1, obstacle: 1, floor: 1 });
+  assert.deepEqual(s.counts, { flame: 1, obstacle: 1, floor: 1 });
 
   // 해제하면 빠짐
   for (const id of [2, 3, 4]) apply(st, { kind: "event", id, checked: true }, T);
@@ -232,7 +239,7 @@ assert.ok(!fake._snapshot().some((m) => m.kind === "evac"), "평상시로 돌아
   for (const r of ["A", "B", "C", "D"]) apply(st, { kind: "state", robot: r, online: true }, T + 9000);
   apply(st, { kind: "event", id: 5, type: "flame", checked: false }, T + 9000);
   assert.equal(safetySummary(st, T + 9000).level, "caution");
-  assert.equal(safetySummary(st, T + 9000).counts.heat, 1);
+  assert.equal(safetySummary(st, T + 9000).counts.flame, 1);
   apply(st, { kind: "mode", mode: "evacuate" });
   assert.equal(safetySummary(st, T + 9000).level, "fire");
   apply(st, { kind: "event", id: 5, checked: true });
@@ -242,7 +249,7 @@ assert.ok(!fake._snapshot().some((m) => m.kind === "evac"), "평상시로 돌아
 
   // 최근 경보: 해제 안 된 것만, 새것부터, 안전모 미착용 뺌
   apply(st, { kind: "event", id: 6, type: "obstacle", checked: false });
-  apply(st, { kind: "event", id: 7, type: "heat", checked: false });
+  apply(st, { kind: "event", id: 7, type: "floor_object", checked: false });
   assert.deepEqual(openAlerts(st).map((e) => e.id), [7, 6]);
   for (let id = 10; id < 20; id++) apply(st, { kind: "event", id, type: "obstacle", checked: false });
   assert.equal(openAlerts(st).length, 5);
@@ -445,8 +452,9 @@ async function bootApp(search, tag, { login } = {}) {
   assert.equal(el("mode").textContent, "대피");
   assert.equal(el("evacuate").hidden, false);
   assert.equal(el("level").textContent, "화재");
-  // 요약 줄: 기본 화면은 경보 4칸만 (로봇 칸 없음). 로봇이 보낸 과열 + 불꽃 감지
-  assert.match(el("kpis").innerHTML, /<span class="kpi-label">과열<\/span><b>1<\/b>/);
+  // 요약 줄: 기본 화면은 경보 3칸만 (로봇 칸 없음, 과열은 뺌). 로봇이 보낸 불꽃 감지
+  assert.ok(!el("kpis").innerHTML.includes("과열"));
+  assert.equal((el("kpis").innerHTML.match(/class="kpi-label"/g) || []).length, 3);
   assert.match(el("kpis").innerHTML, /<span class="kpi-label">불꽃 감지<\/span><b>1<\/b>/);
   assert.match(el("kpis").innerHTML, /<span class="kpi-label">통로 차단<\/span><b>0<\/b>/);
   assert.ok(!el("kpis").innerHTML.includes("순찰 중"));
@@ -494,11 +502,11 @@ async function bootApp(search, tag, { login } = {}) {
   assert.match(el("popup").innerHTML, />닫기<\/button>/);
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
-  // 요약 칸: 과열이 여러 건이라 목록에서 골라 팝업 (기본 화면도 같음)
-  await app.click({ kpi: "heat" });
+  // 요약 칸: 불꽃 감지가 여러 건이라 목록에서 골라 팝업 (기본 화면도 같음)
+  await app.click({ kpi: "flame" });
   assert.equal(el("kpi-pick").hidden, false);
   await app.click({ pick: el("kpi-pick").innerHTML.match(/data-pick="(\d+)"/)[1] });
-  assert.match(el("popup").innerHTML, /과열 경보/);
+  assert.match(el("popup").innerHTML, /불꽃 감지 경보/);
   assert.ok(!el("popup").innerHTML.includes("data-check"));
   await app.click({ popupClose: "1" });
   app.stop();
@@ -552,14 +560,14 @@ async function bootApp(search, tag, { login } = {}) {
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
 
-  // 최근 경보를 눌러도 팝업. 과열은 온도, 신뢰도는 안 보여 줌
-  const heat = fake.emit("heat", "B");
+  // 최근 경보를 눌러도 팝업. 온도 센서를 빼서 온도 줄은 없음
+  const heat = fake.emit("floor_object", "B");
   await tickWait();
   await app.click({ alert: String(heat.id) });
   d = el("popup").innerHTML;
-  assert.match(d, /과열 경보/);
-  assert.match(d, /<dt>온도<\/dt>/);
-  assert.ok(!d.includes("신뢰도"));
+  assert.match(d, /밟힘 주의 경보/);
+  assert.ok(!d.includes("<dt>온도</dt>"));
+  assert.match(d, /<dt>신뢰도<\/dt>/);
   // 경보 해제 → 서버에 보내고, 눌러서 연 팝업도 닫히고, 목록에서 빠짐
   await app.click({ check: String(heat.id) });
   await tickWait();
@@ -629,8 +637,7 @@ class FakeAudioContext {
   assert.ok(await a.enable());
   assert.equal(a.play("evacuate"), 3);
   assert.equal(a.play("obstacle"), 2);
-  assert.equal(a.play("heat"), 1);
-  assert.equal(a.play("flame"), 2); // 불꽃 감지는 과열보다 높게 2번
+  assert.equal(a.play("flame"), 2); // 불꽃 감지는 밟힘 주의보다 높게 2번
   assert.equal(a.play("floor_object"), 1);
   a.disable();
   assert.equal(a.play("evacuate"), 0);
@@ -667,14 +674,14 @@ class FakeAudioContext {
   assert.match(el("popup").innerHTML, new RegExp(`data-check="${ob.id}"`));
   assert.equal(beeps, 2);
 
-  // 과열 → 경보음 1번, 팝업은 통로 차단 다음으로 대기
-  fake.emit("heat", "B");
+  // 밟힘 주의 → 경보음 1번, 팝업은 통로 차단 다음으로 대기
+  fake.emit("floor_object", "B");
   await tickWait();
   assert.equal(beeps, 3);
   assert.match(el("popup").innerHTML, /통로 차단 경보/);
   assert.match(el("popup").innerHTML, /대기 중인 팝업 1건/);
   await app.click({ popupClose: "1" });
-  assert.match(el("popup").innerHTML, /과열 경보/);
+  assert.match(el("popup").innerHTML, /밟힘 주의 경보/);
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
 
@@ -710,11 +717,11 @@ class FakeAudioContext {
   await app.click({ popupClose: "1" });
   await app.click({ tab: "live" });
 
-  // 화재 확정(서버가 대피 모드로 바꿈) → 과열 1 + 불꽃 감지 2 + 대피 3, 대피 띠에 "경보음 멈춤"
+  // 화재 확정(대피 모드로 바꿈) → 불꽃 감지 2 + 대피 3, 대피 띠에 "경보음 멈춤"
   beeps = 0;
   fake.fire("D");
   await tickWait();
-  assert.equal(beeps, 1 + 2 + 3);
+  assert.equal(beeps, 2 + 3);
   assert.equal(el("evacuate").hidden, false);
   assert.match(el("evacuate-actions").innerHTML, /data-evac-mute="1"/);
   await app.click({ evacMute: "1" });
@@ -772,16 +779,11 @@ class FakeAudioContext {
   assert.match(el("robot-list").innerHTML, /대피 안내/);
   assert.match(el("robot-list").innerHTML, /충전 스테이션/); // C·D는 충전 스테이션에서 대기
   assert.match(el("evacuate-actions").innerHTML, /data-evac="1"/);
-  // 같은 화재가 아닌 과열 두 개: 다른 마커, 같은 마커지만 10분 전
-  const otherHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker === 1 ? 2 : 1 });
-  const oldHeat = fake._addEvent(fake.robots.B, "heat", { marker: fire.marker, ts: fire.ts - 600 });
+  // 화재와 상관없는 경보 하나 (대피 중에도 경보 해제 그대로, 대피 해제 때 같이 닫히지 않음)
+  const other = fake._addEvent(fake.robots.B, "obstacle", { marker: fire.marker === 1 ? 2 : 1 });
   await tickWait();
-  // 과열 팝업은 대피 중에도 경보 해제 그대로 (과열이 꼭 화재는 아님). 불꽃 감지만 오탐만
-  await app.click({ alert: String(fire.id - 1) });
-  assert.match(el("popup").innerHTML, new RegExp(`data-check="${fire.id - 1}">경보 해제`), "같은 화재의 과열도 경보 해제 있음");
-  await app.click({ popupClose: "1" });
-  await app.click({ alert: String(otherHeat.id) });
-  assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}">경보 해제`), "다른 마커 과열은 경보 해제 그대로");
+  await app.click({ alert: String(other.id) });
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${other.id}">경보 해제`), "다른 경보는 대피 중에도 경보 해제 그대로");
   await app.click({ popupClose: "1" });
   await app.click({ alert: String(fire.id) });
   const fp = el("popup").innerHTML;
@@ -801,9 +803,9 @@ class FakeAudioContext {
   await app.click({ alert: String(fire.id) });
   await app.click({ popupClose: "1", evacView: "1" });
   assert.equal(el("shell").className, "shell has-tabs tab-live");
-  // 같은 화재의 경보는 다시 안 뜨고, 다른 마커 과열 같은 다른 경보만 차례로 뜬다
-  for (const id of [fire.id, fire.id - 1]) assert.ok(!el("popup").innerHTML.includes(`data-check="${id}"`), "같은 화재 팝업은 다시 안 뜸");
-  assert.match(el("popup").innerHTML, new RegExp(`data-check="${otherHeat.id}"|data-check="${oldHeat.id}"`));
+  // 불꽃 감지 팝업은 다시 안 뜨고, 다른 경보만 차례로 뜬다
+  assert.ok(!el("popup").innerHTML.includes(`data-check="${fire.id}"`), "불꽃 감지 팝업은 다시 안 뜸");
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${other.id}"`));
   while (!el("popup").hidden) await app.click({ popupClose: "1" });
   await app.click({ evac: "1" });
   assert.match(el("evacuate-actions").innerHTML, /현장 안전을 확인했나요\?<\/span>/);
@@ -817,14 +819,13 @@ class FakeAudioContext {
   assert.equal(fake.mode, "normal");
   assert.equal(el("evacuate").hidden, true);
   assert.equal(el("mode").textContent, "평상시");
-  // 대피 해제와 함께 불꽃 감지와 같은 화재의 과열(같은 마커, 2분 안)도 정탐으로 해제 (요약 칸 · 최근 경보에서 빠짐).
-  // 다른 마커의 과열이나 시각이 먼 과열은 그대로
-  for (const x of fake.events.filter((x) => x.type === "flame" || (x.type === "heat" && x.id === fire.id - 1))) {
-    assert.equal(x.checked, true, `대피 해제 때 ${x.type} ${x.id}도 해제`);
+  // 대피 해제와 함께 불꽃 감지도 정탐으로 해제 (요약 칸 · 최근 경보에서 빠짐). 다른 경보는 그대로
+  for (const x of fake.events.filter((x) => x.type === "flame")) {
+    assert.equal(x.checked, true, `대피 해제 때 불꽃 감지 ${x.id}도 해제`);
     assert.ok(!x.false_alarm, "정탐으로");
   }
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`));
-  for (const id of [otherHeat.id, oldHeat.id]) assert.equal(fake.events.find((x) => x.id === id).checked, false, "같은 화재가 아닌 과열은 그대로");
+  assert.equal(fake.events.find((x) => x.id === other.id).checked, false, "다른 경보는 그대로");
 
   // 경보 이력: 사진이 있으면 "사진 보기" 버튼, 없으면 "사진 없음"
   assert.match(el("history").innerHTML, /사진 없음/);
@@ -842,7 +843,7 @@ class FakeAudioContext {
 
   // 경보 이력: 해제한 경보도 남고, 눌러 보면 팝업에 버튼 없이 "경보 해제"
   assert.match(el("history").innerHTML, new RegExp(`data-alert="${fire.id}"`));
-  assert.match(el("history").innerHTML, /해제 전/); // 과열은 아직 열려 있음
+  assert.match(el("history").innerHTML, /해제 전/); // 다른 경보는 아직 열려 있음
   assert.match(el("history").innerHTML, /A 경로/);
   assert.match(el("history").innerHTML, /<td class="state done"><span>경보 해제<\/span> <span>\d\d:\d\d:\d\d<\/span><\/td>/);
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${fire.id}"`)); // 최근 경보에서는 빠짐
@@ -897,6 +898,19 @@ class FakeAudioContext {
   app.stop();
 }
 
+// ---------- 과열 확인 상태가 와도 영어 그대로 안 보임 (엣지가 정리하기 전) ----------
+{
+  const app = await bootApp("?fake&admin", "heatcheck");
+  const { el, fake } = app;
+  fake.robots.A.status = "heat_check";
+  fake.tick();
+  await tickWait();
+  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  assert.match(card, /멈춰서 확인 중/);
+  assert.ok(!card.includes("heat_check") && !card.includes("과열"));
+  app.stop();
+}
+
 // ---------- 감지부터 화면까지 (시험 G1): 새 경보 팝업에 참고용으로 ----------
 {
   const app = await bootApp("?fake&admin", "delay");
@@ -937,14 +951,13 @@ class FakeAudioContext {
   await tickWait();
   assert.equal(fake.events.find((x) => x.id === f2.id).false_alarm, true);
   assert.equal(fake.mode, "evacuate", "다른 불꽃 감지가 남으면 대피 유지");
-  // 마지막 불꽃 감지를 오탐으로: 대피 해제, 과열은 그대로 (정탐으로 닫지 않음)
+  // 마지막 불꽃 감지를 오탐으로: 대피 해제
   await app.click({ alert: String(f1.id) });
   await app.click({ check: String(f1.id), falseAlarm: "1", sure: "1" });
   await tickWait();
   assert.equal(fake.events.find((x) => x.id === f1.id).false_alarm, true);
   assert.equal(fake.mode, "normal", "마지막 불꽃 감지가 오탐이면 대피 해제");
   assert.equal(el("evacuate").hidden, true);
-  assert.equal(fake.events.find((x) => x.id === f1.id - 1).checked, false, "과열은 그대로");
   app.stop();
 }
 
@@ -972,7 +985,7 @@ class FakeAudioContext {
   assert.equal((await locked.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate" }) })).status, 401);
   assert.equal(locked.mode, "normal");
   assert.equal((await locked.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "evacuate" }), ...ok })).status, 200);
-  const e = locked.emit("heat", "A");
+  const e = locked.emit("floor_object", "A");
   assert.equal((await locked.fetch(`/events/${e.id}/check`, { method: "POST" })).status, 401);
   assert.equal((await locked.fetch(`/events/${e.id}/check`, { method: "POST", ...ok })).status, 200);
   assert.equal((await locked.fetch("/status")).status, 200);
@@ -1039,7 +1052,7 @@ class FakeAudioContext {
   // 가짜 서버: 진짜 서버처럼 정탐·오탐 기록, 이미 닫힌 경보는 그대로
   const f = new FakeServer({ seed: 3, defer: (fn) => fn() });
   const a1 = f.emit("obstacle", "A");
-  const a2 = f.emit("heat", "B");
+  const a2 = f.emit("floor_object", "B");
   assert.equal(a1.false_alarm, null);
   assert.equal(a1.checked_at, null);
   const post = (id, body) => f.fetch(`/events/${id}/check`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -1082,10 +1095,10 @@ class FakeAudioContext {
 {
   // 합치기: 지난 경보는 이력에만, 해제 안 된 목록(events)은 그대로. 이미 해제로 받은 것은 되돌리지 않음
   const st = createStore();
-  apply(st, { kind: "event", id: 5, robot: "A", type: "heat", checked: false });
-  apply(st, { kind: "event", id: 5, robot: "A", type: "heat", checked: true, checked_at: 200, false_alarm: true });
+  apply(st, { kind: "event", id: 5, robot: "A", type: "floor_object", checked: false });
+  apply(st, { kind: "event", id: 5, robot: "A", type: "floor_object", checked: true, checked_at: 200, false_alarm: true });
   loadHistory(st, [
-    { kind: "event", id: 5, robot: "A", type: "heat", checked: false, checked_at: null, false_alarm: null },
+    { kind: "event", id: 5, robot: "A", type: "floor_object", checked: false, checked_at: null, false_alarm: null },
     { kind: "event", id: 4, robot: "B", type: "obstacle", checked: true, checked_at: 100, false_alarm: false },
     { kind: "event", id: 3, robot: "C", type: "obstacle", checked: true, checked_at: 90, false_alarm: true },
     { kind: "event", id: 2, robot: "D", type: "helmet", checked: true, false_alarm: true },
@@ -1103,8 +1116,9 @@ class FakeAudioContext {
   const { rows, total } = alarmStats(st);
   const ob = rows.find((r) => r.type === "obstacle");
   assert.deepEqual([ob.closed, ob.falseAlarm, ob.real, ob.rate], [2, 1, 1, 0.5]);
-  const heat = rows.find((r) => r.type === "heat");
-  assert.deepEqual([heat.closed, heat.real, heat.rate], [1, 0, 0]);
+  const fo = rows.find((r) => r.type === "floor_object");
+  assert.deepEqual([fo.closed, fo.real, fo.rate], [1, 0, 0]);
+  assert.ok(!rows.some((r) => r.type === "heat"), "과열은 정탐률에서도 뺌");
   assert.equal(rows.find((r) => r.type === "flame").rate, null, "해제한 게 없으면 null");
   assert.deepEqual([total.closed, total.falseAlarm, total.real], [3, 2, 1]);
   assert.ok(!rows.some((r) => r.type === "helmet"));
@@ -1117,7 +1131,7 @@ class FakeAudioContext {
   assert.deepEqual(first.map((e) => e.id), [30, 29, 28, 27, 26, 25, 24, 23, 22, 21]);
   assert.ok(first.every((e) => e.checked && typeof e.false_alarm === "boolean" && e.checked_at > e.ts));
   assert.equal((await get("?limit=10&before=5")).length, 4);
-  assert.ok((await get("?type=heat")).every((e) => e.type === "heat"));
+  assert.ok((await get("?type=flame")).every((e) => e.type === "flame"));
   assert.equal((await get("")).length, 30);
   assert.equal(f._openEvents().length, 0, "지난 경보는 붙자마자 받는 묶음에 없음");
 
@@ -1141,7 +1155,7 @@ class FakeAudioContext {
   assert.notEqual(el("history").innerHTML.match(/data-alert="(\d+)"/)[1], firstRow);
   assert.match(el("history-more").innerHTML, /class="pg on" data-hpage="1" aria-current="page">2</);
   // 종류 거르기: 그 종류만, 첫 쪽으로
-  await app.click({ htype: "heat" });
+  await app.click({ htype: "flame" });
   assert.ok(!/>통로 차단</.test(el("history").innerHTML) && !/>밟힘 주의</.test(el("history").innerHTML));
   assert.match(el("history-more").innerHTML, /data-hpage="0" aria-current="page"/);
   await app.click({ htype: "all" });
@@ -1359,8 +1373,8 @@ class FakeAudioContext {
 // 경보 이력: 해제된 경보도 남는다. 해제 시각은 두지 않는다
 {
   const st = createStore();
-  apply(st, { kind: "event", id: 1, robot: "A", type: "heat", checked: false }, 1000);
-  apply(st, { kind: "event", id: 1, robot: "A", type: "heat", checked: true }, 5000);
+  apply(st, { kind: "event", id: 1, robot: "A", type: "obstacle", checked: false }, 1000);
+  apply(st, { kind: "event", id: 1, robot: "A", type: "obstacle", checked: true }, 5000);
   const { alertHistory } = await import("./js/store.js");
   const h = alertHistory(st);
   assert.equal(h.length, 1);
@@ -1375,16 +1389,16 @@ class FakeAudioContext {
     board: { ok: true, version: "dog-1.18.2", age_s: 0.16, line: 80, sonar_cm: 60, error: null },
     cam: { ok: true, fps: 14, age_s: 0.04 },
     model: { ready: false, version: null },
-    thermo: { ok: false },
+    thermo: { ok: false }, // 예전 Pi가 보내도 온도 센서는 빼서 보지 않음
     pi: { cpu_temp_c: 46.9, cpu_pct: 23.4, mem_pct: 41, undervolt: false, throttled: false },
     web: "http://192.168.0.141:8080",
     floor_web: null,
   };
   assert.equal(robotHealth({ status: "patrol" }), null, "health가 없으면(예전 Pi) 표시 안 함");
   const h = robotHealth({ health: good });
-  assert.deepEqual(h.problems, [], "아직 없는 AI 모델 · 온도 센서는 문제로 안 봄");
-  assert.deepEqual(h.notYet, ["AI 모델", "온도 센서"]);
-  assert.deepEqual(HEALTH_NOT_YET, ["model", "thermo"]);
+  assert.deepEqual(h.problems, [], "아직 없는 AI 모델은 문제로 안 봄, 온도 센서는 뺌");
+  assert.deepEqual(h.notYet, ["AI 모델"]);
+  assert.deepEqual(HEALTH_NOT_YET, ["model"]);
   assert.deepEqual(h.pi, ["46.9°C", "CPU 23%", "메모리 41%"]);
   assert.equal(h.web, "http://192.168.0.141:8080");
   assert.equal(h.floorWeb, null, "바닥 비전 화면이 꺼져 있으면 링크 없음");
@@ -1430,7 +1444,7 @@ class FakeAudioContext {
   await app.click({ sound: "1" });
   const card = (label) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>${label}<`));
   assert.match(card("MD-1"), /Pi <span>46\.9°C<\/span> · <span>CPU 23%<\/span> · <span>메모리 41%<\/span>/);
-  assert.match(card("MD-1"), /아직 없음:<\/span> <span>AI 모델<\/span> · <span>온도 센서<\/span>/);
+  assert.match(card("MD-1"), /아직 없음:<\/span> <span>AI 모델<\/span><\/div>/);
   assert.match(card("MD-1"), /<a href="http:\/\/127\.0\.0\.1:8080" target="_blank" rel="noopener noreferrer">디버그 화면<\/a>/);
   assert.ok(!card("MD-1").includes("바닥 비전 화면"));
   assert.ok(!card("MD-1").includes("health-bad"));
