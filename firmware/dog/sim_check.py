@@ -282,6 +282,17 @@ assert cmd("L", "arrow", "up") == "CMD|L|ok|$" and Tube.px == art("up") and (7, 
 dt.ARROW_FLIP_X = True                                   # 실물에서 좌우가 반대면 뒤집어 그림
 cmd("L", "arrow", "right"); assert Tube.px == art("left"); dt.ARROW_FLIP_X = False
 cmd("L", "arrow", "right"); assert Tube.px == art("right")
+# 꺾는 화살표 8개: 먼저 간 쪽_꺾는 쪽. up_right는 아래에서 올라와(세로 줄) 오른쪽 끝이 화살촉, down_right는 위아래 뒤집은 것
+turns = [a + "_" + b for a in ("up", "down") for b in ("left", "right")] + [a + "_" + b for a in ("left", "right") for b in ("up", "down")]
+assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 15
+for t in turns:
+    assert cmd("L", "arrow", t) == "CMD|L|ok|$" and Tube.px == art(t), t
+flip_y = lambda px: {(x, 7 - y) for x, y in px}
+flip_x = lambda px: {(15 - x, y) for x, y in px}
+assert art("down_right") == flip_y(art("up_right")) and art("up_left") == flip_x(art("up_right"))
+assert art("left_down") == flip_x(flip_y(art("right_up")))
+assert cmd("L", "arrow", "uturn") == "CMD|L|ok|$" and Tube.px == art("uturn") and cmd("L", "arrow", "both") == "CMD|L|ok|$"
+assert (15, 2) in art("up_right") and (3, 7) in art("up_right") and (8, 0) in art("right_up") and (0, 7) in art("right_up")
 assert cmd("L", "arrow", "back").startswith("CMD|!|L|")
 assert cmd("L", "clear") == "CMD|L|ok|$"
 # 음성: A|번호|볼륨, 볼륨은 0~30으로 자름
