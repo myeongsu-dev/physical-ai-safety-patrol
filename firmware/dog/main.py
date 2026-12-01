@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.24.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.25.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -43,12 +43,12 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
-      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None}
+      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
 # rs · rs_t: 마지막으로 읽은 매 줄 찾기(0xB2)와 그 시각. geo: 이번 F에서 찾는 쪽을 선 방향으로 정한 적 있음.
-# ia · it: 곧은 길에서 쌓은 비켜남(cm·s)과 마지막으로 쌓은 시각 (rows_integral)
+# ia · it: 곧은 길에서 쌓은 비켜남(cm·s)과 마지막으로 쌓은 시각 (rows_integral). turn: 갈림길 돌기(R) 뒤 따라갈 (보폭, 최대 각도)
 
 
 def now():
@@ -290,6 +290,20 @@ def c_follow(stride, angle, ms):
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
+def c_turn(stride, angle, fstride, famax, ms):
+    """갈림길 돌기: 보폭 · 조향(+ 왼쪽)으로 돌다가 선이 잡히면 그 자리에서 선 따라가기(보폭 fstride, 최대 각도 famax)로. 언제 넘기는지는 tick_turn.
+    ms는 돌기와 따라가기를 합친 시간 (Pi가 F를 다시 보내 늘림)"""
+    if not cam:
+        raise ValueError("비전 모듈 없음")
+    if not int(angle):
+        raise ValueError("조향 필요")
+    gyro["yaw"] = 0.0
+    st["turn"] = (int(fstride), int(famax))
+    st["steer"] = int(angle)
+    dog.move(int(stride), int(angle))
+    run_for(ms, "turn", (int(stride), int(angle)))
+
+
 def c_guard(stride, stop_cm, resume_cm, ms):
     """초음파 정지 걷기 (F-03·F-09): stop_cm 안 3번 연속 → 정지·알림, resume_cm 밖이면 다시 걸음"""
     st["guard"] = {"stride": int(stride), "stop": float(stop_cm), "resume": float(resume_cm), "near": 0, "stopped": False}
@@ -410,7 +424,7 @@ def c_info():
 
 
 COMMANDS = {
-    "M": c_move, "F": c_follow, "U": c_guard, "G": c_gait,
+    "M": c_move, "F": c_follow, "R": c_turn, "U": c_guard, "G": c_gait,
     "S": lambda: stop(), "P": lambda: dog.set_default_pose(),
     "L": c_led, "A": c_voice, "C": c_color, "T": c_stream, "V": c_info,
     "6": lambda: send("6", Hiwonder.Battery_power()),  # 기본 앱과 같은 배터리 조회
@@ -514,6 +528,14 @@ ROWS_KI = 3.0
 ROWS_I_DEG = 15.0
 ROWS_I_DECAY = 0.9
 ROWS_I_MAX = 6.0
+# 갈림길 돌기(R): TURN_MIN_DEG 넘게 돌았고 매 줄로 따라갈 선이 잡히면, 선 방향이 TURN_PHI_OK 안이거나 선이 옆으로 TURN_OFF_OUT 넘게
+# 밀렸을 때 바로 선 따라가기로 넘김. 보폭 30 · 조향 40 돌기는 앞으로도 걸어 선을 지나치므로 방향이 다 맞기를 기다리면 선이 화면 밖으로
+# 빠짐 (2026-12-02 집 바닥 T자 오른쪽: 20° 안만 기다리니 121°까지 돌고 놓침 → 둘 중 하나면 68°에서 넘겨 따라가며 모두 약 88°).
+# TURN_MAX_DEG 넘게 돌아도 못 잡으면 멈추고 E|lost
+TURN_MIN_DEG = 40.0
+TURN_MAX_DEG = 120.0
+TURN_PHI_OK = 20.0
+TURN_OFF_OUT = 2.5
 
 
 def interp(table, x):
@@ -568,8 +590,7 @@ def found_again(xs, side):
 def rows_rate(rs, v):
     """매 줄 값으로 도는 속도 °/s (+ 왼쪽), 따라갈 선이 아니면 None. 따라가는 동안 찾는 쪽(side)을 선이 가는 쪽으로 맞춤"""
     searching = st["search"] is not None
-    ok = rs["fit"] and not rs["flat"] and rs["rows"] >= ROWS_MIN and rs["bot"] <= ROWS_NEAR_D and abs(rs["a"]) <= ROWS_A_MAX
-    if not ok:
+    if not rows_ok(rs):
         # 맞춤이 끊겨도 선 방향으로 정한 쪽은 그대로 (U자 꼭대기에서 맨 아래 띠가 가운데보다 2칸 오른쪽이라 오른쪽으로 덮어써
         # 반대로 120° 돌았음, 2026-12-02 실기). 새로 출발해 아직 방향을 모를 때만 맨 아래 띠가 있는 쪽으로
         if not searching and not st["geo"] and rs["seen"] and not rs["flat"] and rs["bx"] >= 0:
@@ -666,18 +687,47 @@ def tick_follow(stride, amax):
     dog.move(stride, a)
 
 
+def rows_ok(rs):
+    """따라갈 선인가: 맞춤이 되고, 가로지르는 선이 아니고, 몸 가까이까지 내려온 선"""
+    return rs["fit"] and not rs["flat"] and rs["rows"] >= ROWS_MIN and rs["bot"] <= ROWS_NEAR_D and abs(rs["a"]) <= ROWS_A_MAX
+
+
+def tick_turn(stride, angle):
+    """갈림길 돌기(R): 선이 잡히면 선 따라가기로 (TURN_*). yaw +는 왼쪽"""
+    t = now()
+    turned = gyro["yaw"] if angle > 0 else -gyro["yaw"]
+    if turned > TURN_MAX_DEG:
+        stop()
+        send("E", time.ticks_diff(t, st["t0"]), "lost", r1(gyro["yaw"]))
+        return
+    if turned < TURN_MIN_DEG:
+        return
+    try:
+        rs = locked(row_scan)
+    except Exception as e:
+        report("turn", e)
+        return
+    st["rs"], st["rs_t"] = rs, t
+    if rs is None or not rows_ok(rs) or (abs(rs["phi"]) > TURN_PHI_OK and abs(rs["a"]) < TURN_OFF_OUT):
+        return
+    send("E", time.ticks_diff(t, st["t0"]), "turn", r1(gyro["yaw"]))
+    ms = time.ticks_diff(st["until"], t)
+    c_follow(st["turn"][0], st["turn"][1], max(ms, 1))
+    st["side"] = 1 if angle > 0 else -1  # 바로 놓치면 돌던 쪽으로 찾음
+
+
 def clamp(v, lim):
     return max(-lim, min(lim, v))
 
 
-# 마지막 안전장치: M · F로 앞으로 걷는 중 앞이 BLOCK_CM 안이면 0.1초 간격 3번 연속으로 멈추고 E|stop (Pi가 장애물 정지로 받음).
+# 마지막 안전장치: M · F · R로 앞으로 걷는 중 앞이 BLOCK_CM 안이면 0.1초 간격 3번 연속으로 멈추고 E|stop (Pi가 장애물 정지로 받음).
 # Pi 정지(edge SONAR_STOP_CM 14)가 먼저고, Pi 없이 시험 도구로 움직이거나 Pi가 늦을 때 벽에 박지 않게 (2026-11-27 벽에 부딪혀도 계속 걸음).
 # 초음파는 앞만 보므로 옆 · 뒤 충돌은 못 막음
 BLOCK_CM = 10.0
 
 
 def tick_block():
-    if st["mode"] not in ("move", "follow") or st["args"][0] <= 0:
+    if st["mode"] not in ("move", "follow", "turn") or st["args"][0] <= 0:
         return
     t = now()
     if time.ticks_diff(t, st["bt"]) < 100:
@@ -701,6 +751,8 @@ def tick_motion():
     tick_block()
     if st["mode"] == "follow":
         tick_follow(*st["args"])
+    elif st["mode"] == "turn":
+        tick_turn(*st["args"])
     elif st["mode"] == "guard":
         g, d = st["guard"], read("sonar")
         if d < 0:

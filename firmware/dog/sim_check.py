@@ -116,7 +116,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -319,6 +319,27 @@ for _ in range(15):
     m = rfollow(seen=False, fit=False, n=0, bx=255)
 assert m == (0, 0) and dt.st["search"] is None, m
 sonar_cm[0] = old_sonar
+# 갈림길 돌기 R: 40° 전에는 선이 보여도 계속 돌고, 넘은 뒤 선 방향이 20° 안이거나 선이 옆으로 2.5 cm 넘게 밀리면 바로 따라가기
+# (2026-12-02 T자 오른쪽: 방향만 기다리면 선을 지나쳐 놓침)
+def turn_to(yaw, **k):
+    dt.gyro["yaw"] = yaw
+    return rfollow(**k)
+assert cmd("R", 30, -40, 50, 40, 15000) == "CMD|R|ok|$" and moves[-1] == (30, -40) and dt.gyro["yaw"] == 0.0
+assert cmd("R", 30, 0, 50, 40, 1000).startswith("CMD|!|R|")                          # 조향 없으면 거부
+cmd("R", 30, -40, 50, 40, 15000)
+assert turn_to(-20, phi=5) == (30, -40) and dt.st["mode"] == "turn"                   # 40° 전
+assert turn_to(-50, phi=40, a=1.0) == (30, -40) and dt.st["mode"] == "turn"           # 아직 비스듬하고 선이 가운데
+assert turn_to(-60, phi=10, bot=26.0) == (30, -40) and dt.st["mode"] == "turn"         # 먼 곳에만 보이는 선
+sent.clear(); turn_to(-60, phi=26, a=-2.8)                                            # 선이 옆으로 밀림 → 따라가기
+assert dt.st["mode"] == "follow" and any("|turn|" in x for x in sent) and dt.st["side"] == -1, sent
+assert rfollow(phi=10)[0] == 50 and dt.st["until"] > clock[0]                          # 남은 시간만큼 F 보폭으로
+cmd("R", 30, 40, 50, 40, 15000)
+assert turn_to(-50, phi=0) == (30, 40) and dt.st["mode"] == "turn"                    # 반대로 돈 것은 안 침
+turn_to(45, phi=15); assert dt.st["mode"] == "follow" and dt.st["side"] == 1         # 왼쪽: 방향이 20° 안
+cmd("R", 30, -40, 50, 40, 15000); Cam.rows = bytes(16)                                # 예전 비전 펌웨어: 넘기지 않고
+dt.gyro["yaw"] = -100; clock[0] += 20; dt.tick_motion(); assert dt.st["mode"] == "turn"
+sent.clear(); dt.gyro["yaw"] = -125; clock[0] += 20; dt.tick_motion()                  # 120° 넘으면 멈추고 lost
+assert dt.st["mode"] is None and moves[-1] == (0, 0) and "lost" in sent[-1], sent
 # 기록 채널: 줄 수 · 방향 · 비켜남 · 가지 (못 맞추면 999, 예전 펌웨어면 rows -1)
 Cam.rows = rows(phi=-12.34, a=0.56, branch=-1); dt.st["rs_t"] = None
 assert dt.CHANNELS["rows"]() == 60 and dt.CHANNELS["phi"]() == -12.3 and dt.CHANNELS["off"]() == 0.6 and dt.CHANNELS["br"]() == -1
