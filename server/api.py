@@ -7,7 +7,7 @@ heat 이벤트는 events.HeatCheck로 교차 확인해 출동·대피 명령을 
 | 경로 | 하는 일 |
 |---|---|
 | WebSocket /ws | 붙자마자 지금 상태(state 전부·mode·해제 안 된 event) → 이후 새 메시지 |
-| POST /photos | Pi 사진 받기 (form: file, robot) → {"url": "/photos/이름"} |
+| POST /photos | Pi 사진 받기 (form: file, robot, ts_ms 선택) → {"url": "/photos/이름", "event": 붙인 이벤트 번호 또는 null} |
 | GET /photos/{이름} | 사진 |
 | POST /events/{id}/check | 관리자가 경보를 닫음. body {"false_alarm": true}면 오탐으로 저장 (body 없으면 정탐) |
 | GET /events?limit=50&before=id&type=heat | 지난 경보 목록 (닫힌 것 포함), 최근 것부터 |
@@ -71,7 +71,8 @@ PHOTO_DIR = Path(__file__).resolve().parent / "photos"
 DB_PATH = Path(__file__).resolve().parent / "events.sqlite3"
 DASHBOARD_DIR = ROOT / "dashboard"
 RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, 이 간격으로
-RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
+RESUME_RETRY_S = 10
+PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
 
 
@@ -116,6 +117,8 @@ class Server:
         self.linked = {}    # 로봇 → 지난번에 본 연결 상태 (끊김·다시 붙음을 화면에 알리려고)
         self.alerts = {}    # 로봇 → 사람 호출 경보 (CALL_HUMAN_SEC 넘게 끊김)
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
+        self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
+        self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
         self.last_rejoin = -1e9
         self.alive = None   # 마지막으로 보낸 살아 있다는 신호
@@ -191,7 +194,11 @@ class Server:
             self.hub.push(self.state_msg(robot))
         elif kind == "event":
             try:
-                e = self.events.add(robot, msg)
+                with self.photo_lock:
+                    early = self.early_photos.pop((robot, msg.get("ts_ms")), None)
+                    if early and not msg.get("photo") and self.clock() - early[1] <= PHOTO_WAIT_S:
+                        msg["photo"] = early[0]
+                    e = self.events.add(robot, msg)
             except ValueError as err:
                 log.warning("%s 이벤트 버림: %s", robot, err)
                 return
@@ -231,6 +238,20 @@ class Server:
             self.tick()
         except Exception:
             log.exception("tick 오류 (다음 초에 다시)")
+
+    def attach_photo(self, robot, ts_ms, url):
+        """올라온 사진을 robot + ts_ms 이벤트에 붙이고 바뀐 이벤트를 화면에 다시 보냄 (같은 id). 붙인 이벤트 번호.
+        이벤트가 아직 안 왔으면 PHOTO_WAIT_S 동안 기억해 뒀다가 이벤트가 오면 붙이고 None"""
+        with self.photo_lock:
+            now = self.clock()
+            self.early_photos = {k: v for k, v in self.early_photos.items() if now - v[1] <= PHOTO_WAIT_S}
+            e = self.events.set_photo(robot, ts_ms, url)
+            if e is None:
+                self.early_photos[(robot, ts_ms)] = (url, now)
+                return None
+        log.info("이벤트 #%s에 사진 %s", e["id"], url)
+        self.hub.push(e)
+        return e["id"]
 
     def send_alive(self):
         """살아 있다는 신호. retain 안 함 (서버가 죽으면 로봇이 바로 알아야 함). 시험용(mqtt=False)은 sent에 안 쌓고 따로"""
@@ -407,7 +428,14 @@ def create_app(server):
             server.hub.clients.discard(sock)
 
     @app.post("/photos")
-    async def upload_photo(file: UploadFile = File(...), robot: str = Form("")):
+    async def upload_photo(file: UploadFile = File(...), robot: str = Form(""), ts_ms: str = Form("")):
+        """ts_ms를 같이 보내면 그 로봇의 그 이벤트에 사진을 붙인다 (이벤트는 사진 없이 먼저 보냄)"""
+        try:
+            key = int(ts_ms) if ts_ms else None
+        except ValueError:
+            raise HTTPException(400, "ts_ms는 정수(ms)")
+        if key is not None and not robot:
+            raise HTTPException(400, "ts_ms를 보낼 때는 robot도")
         name = Path(file.filename or "").name
         if not PHOTO_NAME.match(name):
             name = f"{robot or 'X'}_{time.strftime('%m%d_%H%M%S')}.jpg"
@@ -416,7 +444,8 @@ def create_app(server):
         while dst.exists():
             dst, i = server.photo_dir / f"{Path(name).stem}_{i}{Path(name).suffix}", i + 1
         dst.write_bytes(await file.read())
-        return {"url": "/photos/" + dst.name}
+        url = "/photos/" + dst.name
+        return {"url": url, "event": server.attach_photo(robot, key, url) if key is not None else None}
 
     @app.get("/photos/{name}")
     def get_photo(name: str):
@@ -528,6 +557,29 @@ def selfcheck():
                 assert [x["id"] for x in h] == [e2["id"], e["id"]] and h[0]["false_alarm"] is True
                 assert [x["id"] for x in c.get(f"/events?before={e2['id']}").json()] == [e["id"]]
                 assert [x["type"] for x in c.get("/events?type=helmet").json()] == ["helmet"]
+                # 이벤트를 사진 없이 먼저 보내고, 사진은 ts_ms로 나중에 붙임 → 같은 id로 다시 옴
+                ev = protocol.event("helmet", marker=3, conf=0.7)
+                srv.on_mqtt("potent/A/event", protocol.pack(ev))
+                e1 = ws.receive_json()
+                assert e1["robot"] == "A" and "photo" not in e1
+                r = c.post("/photos", files={"file": ("A_1.jpg", b"a1", "image/jpeg")},
+                           data={"robot": "A", "ts_ms": str(ev["ts_ms"])}).json()
+                assert r == {"url": "/photos/A_1.jpg", "event": e1["id"]}
+                e1b = ws.receive_json()
+                assert e1b["id"] == e1["id"] and e1b["photo"] == "/photos/A_1.jpg" and not e1b["checked"]
+                assert [x for x in srv.snapshot() if x.get("id") == e1["id"]][0]["photo"] == "/photos/A_1.jpg"
+                # 사진이 이벤트보다 먼저 오면 기억해 뒀다가 이벤트가 오면 붙여서 한 번에
+                ev2 = protocol.event("helmet", marker=4, conf=0.7)
+                r = c.post("/photos", files={"file": ("A_2.jpg", b"a2", "image/jpeg")},
+                           data={"robot": "A", "ts_ms": str(ev2["ts_ms"])}).json()
+                assert r == {"url": "/photos/A_2.jpg", "event": None}
+                srv.on_mqtt("potent/A/event", protocol.pack(ev2))
+                e2 = ws.receive_json()
+                assert e2["photo"] == "/photos/A_2.jpg" and not srv.early_photos
+                assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
+                              data={"robot": "A", "ts_ms": "abc"}).status_code == 400
+                assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
+                              data={"ts_ms": "1"}).status_code == 400
                 # 대피 모드
                 assert c.post("/mode", json={"mode": "evacuate"}).json() == {"mode": "evacuate"}
                 assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
