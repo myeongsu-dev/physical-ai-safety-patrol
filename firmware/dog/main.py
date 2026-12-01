@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.20.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.21.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 # 걸음: 발 드는 시간 · 딛는 시간(ms) · 다리 드는 높이 (공식 예제 change_gait_parameter.py 값). 켤 때 넣고, G로 바꿀 수 있음.
@@ -52,6 +52,20 @@ def now():
 
 def send(*parts):
     sys.stdout.write("CMD|" + "|".join(str(p) for p in parts) + "|$\n")  # 한 번에 써야 두 스레드의 줄이 섞이지 않음
+
+
+# 읽기 오류 알림: 그냥 넘기던 센서 · 비전 모듈 읽기 실패를 CMD|!|read|자리 이유|$로 Pi에 알림 (Pi가 WARNING으로 기록).
+# 스트림이 0.2초마다 같은 오류를 쏟지 않게 같은 자리는 ERR_GAP_MS에 한 번만
+ERR_GAP_MS = 5000
+err_at = {}
+
+
+def report(where, e):
+    t = now()
+    if where in err_at and time.ticks_diff(t, err_at[where]) < ERR_GAP_MS:
+        return
+    err_at[where] = t
+    send("!", "read", "%s %s" % (where, str(e) or type(e).__name__))
 
 
 def r1(x):
@@ -139,9 +153,13 @@ def locked(fn):
 
 
 def read(name):
+    """채널 값. 이 보드에 없는 채널은 -1(자리만 지킴), 읽기 실패도 -1이지만 Pi에 알림"""
+    if name not in CHANNELS:
+        return -1
     try:
         return locked(CHANNELS[name])
-    except Exception:
+    except Exception as e:
+        report(name, e)
         return -1
 
 
@@ -167,7 +185,8 @@ def tick_yaw():
         return
     try:
         gz = locked(imu.read_gyro_data)[2] - gyro["bias"][2]
-    except Exception:
+    except Exception as e:
+        report("gyro", e)  # 빠진 시간만큼 yaw가 틀어짐 (갈림길 돌기 각도에 영향)
         return
     t = now()
     gyro["yaw"] += gz * time.ticks_diff(t, gyro["t"]) / 1000
@@ -284,7 +303,7 @@ def handle(parts):
         try:
             c_led(*(st["led"] or ("clear",)))
         except Exception:
-            pass
+            pass  # LED가 없거나 못 그려도 명령 처리는 이어 감 (LED는 보조 표시)
     try:
         COMMANDS[name](*args)
         if name == "L":
@@ -304,7 +323,7 @@ def tick_watch():
         try:
             c_led("char", "E")
         except Exception:
-            pass
+            pass  # 멈춤은 이미 함. LED 없음은 V의 채널 목록으로 알 수 있음
 
 
 def on_line(line):
@@ -404,7 +423,8 @@ def tick_follow(stride, amax):
     t = now()
     try:
         xs = locked(line_xs)
-    except Exception:
+    except Exception as e:
+        report("follow", e)
         xs = (-1, -1, -1)
     p = track(xs)
     if p is not None and st["search"] is not None and not found_again(xs, st["side"]):
@@ -530,7 +550,8 @@ def stream():
             for name in st["events"]:
                 try:
                     v = locked(EVENTS[name])
-                except Exception:
+                except Exception as e:
+                    report(name, e)
                     continue
                 if st["last"].get(name) != v:
                     st["last"][name] = v
@@ -547,7 +568,7 @@ if imu:
     try:
         gyro_zero()  # 선 자세로 가만히 있을 때. 걷기 시작 때는 방향만 0으로 (c_follow)
     except Exception:
-        imu = None
+        imu = None  # IMU를 못 읽으면 yaw를 쌓지 않음. roll · pitch는 읽을 때마다 read 오류로 Pi에 알려짐
 Hiwonder.startMain(stream)
 # main은 스레드로 돌리지 않는다. 이 파일이 끝나면 REPL이 켜져 같은 시리얼에서 Pi 명령을 가로챈다.
 # Ctrl-C(upload.py)로 끊으면 멈추고 REPL로 돌아간다. 스트림도 꺼서 파일 올리는 대화에 섞이지 않게 한다.

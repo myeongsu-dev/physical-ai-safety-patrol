@@ -294,6 +294,20 @@ sonar_cm[0] = 30.0
 cmd("T", 100, "bat,nope,sonar,color"); sent.clear()
 one_loop(dt.stream); assert sent == ["CMD|D|0|8520|-1|30.0|$", "CMD|E|0|color|7|$"], sent
 cmd("T", 0)
+# 읽기 오류: 그냥 -1로 넘기지 않고 CMD|!|read|자리 이유|$로 알림, 같은 자리는 ERR_GAP_MS에 한 번. 없는 채널(nope)은 알리지 않음
+dt.CHANNELS["boom"] = lambda: 1 / 0
+Cam.marker = bytes([1, 77, 0, 0, 0, 0, 0])  # id 77: DICT_4X4_50 밖 → I2C 자리 안 맞음
+cmd("T", 100, "nope,boom,color"); sent.clear()
+one_loop(dt.stream)
+errs = [x for x in sent if x.startswith("CMD|!|read|")]
+assert "CMD|D|0|-1|-1|$" in sent and len(errs) == 2, sent
+assert errs[0].startswith("CMD|!|read|boom ") and errs[1].startswith("CMD|!|read|color I2C"), errs
+sent.clear(); one_loop(dt.stream); assert not any(x.startswith("CMD|!|") for x in sent), sent
+clock[0] += dt.ERR_GAP_MS; sent.clear(); one_loop(dt.stream)
+assert len([x for x in sent if x.startswith("CMD|!|read|")]) == 2, sent
+cmd("T", 0)
+del dt.CHANNELS["boom"]
+Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
 # upload.py가 main.py를 다시 실행하면(st가 새로 생김) 이전 스트림 스레드는 끝남
 old = dt.st
 def reload(ms):
