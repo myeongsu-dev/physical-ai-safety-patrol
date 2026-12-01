@@ -3,7 +3,9 @@
 - state는 1초마다 그때그때 (끊겨 있으면 버림, 다음 초에 새로 감)
 - event는 보낼 통(outbox)에 넣고 파일(SPOOL_DIR/outbox.jsonl)에도 적음.
   서버가 끊겨 있으면 쌓아 두었다가 다시 붙으면 차례대로 보냄 (Pi가 다시 켜져도 남아 있음)
-- 사진은 먼저 SPOOL_DIR/photos/에 저장 → 보낼 차례에 POST /photos → 받은 주소를 event의 photo에
+- 사진은 먼저 SPOOL_DIR/photos/에 저장. event는 사진 없이(photo null) 먼저 보내고,
+  보낸 뒤 사진을 POST /photos (form: file, robot, ts_ms)로 올리면 서버가 그 이벤트에 붙인다.
+  사진 업로드가 실패해도 이벤트가 늦지 않음. 올릴 사진 줄도 파일(SPOOL_DIR/photos.jsonl)에 남김
 """
 import json
 import logging
@@ -17,7 +19,7 @@ from edge import config
 
 log = logging.getLogger("edge.report")
 
-PHOTO_RETRIES = 3  # 사진만 계속 실패하면 사진 없이라도 이벤트를 보냄
+PHOTO_RETRIES = 3  # 사진 올리기를 이만큼 실패하면 포기 (사진 파일은 Pi에 남음, 이벤트는 이미 감)
 
 
 def photo_name(robot, when=None, taken=()):
@@ -54,22 +56,25 @@ class Reporter:
         self.photo_dir = self.spool / "photos"
         self.photo_dir.mkdir(parents=True, exist_ok=True)
         self.outbox_file = self.spool / "outbox.jsonl"
+        self.photos_file = self.spool / "photos.jsonl"   # 이벤트는 보냈고 사진만 남은 것 [{"file", "ts_ms", "tries"}]
         self.inbox = queue.Queue()  # 서버에서 온 것: ("cmd", {...}) · ("mode", {...}) · ("alive", {...})
         self.client = None
         self.connected = False
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self._wake = threading.Event()   # 보낼 이벤트가 생기거나 다시 붙으면 보내는 스레드를 바로 깨움
-        self.outbox = self._load()
-        if self.outbox:
-            log.info("지난번에 못 보낸 이벤트 %d개", len(self.outbox))
+        self.outbox = self._load(self.outbox_file)
+        self.photos = self._load(self.photos_file)
+        if self.outbox or self.photos:
+            log.info("지난번에 못 보낸 이벤트 %d개 · 사진 %d장", len(self.outbox), len(self.photos))
 
     # ---------- 보낼 통 ----------
-    def _load(self):
-        if not self.outbox_file.exists():
+    @staticmethod
+    def _load(path):
+        if not path.exists():
             return []
         out = []
-        for line in self.outbox_file.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 out.append(json.loads(line))
             except ValueError:
@@ -77,9 +82,10 @@ class Reporter:
         return out
 
     def _save(self):
-        tmp = self.outbox_file.with_suffix(".tmp")
-        tmp.write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in self.outbox), encoding="utf-8")
-        tmp.replace(self.outbox_file)
+        for path, items in ((self.outbox_file, self.outbox), (self.photos_file, self.photos)):
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in items), encoding="utf-8")
+            tmp.replace(path)
 
     def report_event(self, type, jpeg=None, **fields):
         """이벤트 하나를 보낼 통에. jpeg가 있으면 사진도 함께. 돌려주는 값은 사진 파일 이름"""
@@ -166,39 +172,57 @@ class Reporter:
 
     # ---------- 쌓인 이벤트 보내기 ----------
     def _flush_loop(self):
+        """이벤트가 먼저 (사진 올리기가 이벤트를 막지 않게), 보낼 이벤트가 없을 때 사진"""
         while not self._closing.is_set():
             self._wake.clear()   # 확인 전에 지워야 그사이 생긴 이벤트를 놓치지 않음
-            if not (self.connected and self.outbox):
+            if self.connected and self.outbox:
+                ok = self.flush_one()
+            elif self.photos:
+                ok = self.upload_one()
+            else:
                 self._wake.wait(1.0)   # 이벤트가 생기면 바로 깸 (1초는 혹시 놓친 경우의 예비)
                 continue
-            if not self.flush_one():
+            if not ok:
                 self._closing.wait(1)
 
-    def flush_one(self, publish=None, upload=None):
-        """맨 앞 이벤트 하나 보내기. 성공하면 True (publish·upload는 시험용으로 바꿔 끼움)"""
+    def flush_one(self, publish=None):
+        """맨 앞 이벤트 하나를 사진 없이 보내기. 사진이 있으면 올릴 사진 줄로. 성공하면 True (publish는 시험용)"""
         publish = publish or self._publish
-        upload = upload or self._upload
         with self._lock:
             if not self.outbox:
                 return True
             msg = self.outbox[0]
-        name = msg.get("_photo_file")
-        if name and not msg.get("photo"):
-            url = upload(name)
-            if url:
-                msg["photo"] = url
-            else:
-                msg["_tries"] = msg.get("_tries", 0) + 1
-                if msg["_tries"] < PHOTO_RETRIES:
-                    return False
-                log.warning("사진 올리기 계속 실패 → 사진 없이 보냄 (%s는 Pi에 남음)", name)
         out = {k: v for k, v in msg.items() if not k.startswith("_")}
         if not publish(protocol.topic(self.robot, "event"), protocol.pack(out)):
             return False
         with self._lock:
             if self.outbox and self.outbox[0] is msg:
                 self.outbox.pop(0)
+                name = msg.get("_photo_file")
+                if name and not msg.get("photo"):
+                    self.photos.append({"file": name, "ts_ms": msg.get("ts_ms"), "tries": 0})
                 self._save()
+        return True
+
+    def upload_one(self, upload=None):
+        """맨 앞 사진 하나를 올려 그 이벤트(robot + ts_ms)에 붙임. 성공하거나 포기하면 True (upload는 시험용)"""
+        upload = upload or self._upload
+        with self._lock:
+            if not self.photos:
+                return True
+            p = self.photos[0]
+        url = upload(p["file"], p.get("ts_ms"))
+        with self._lock:
+            if not self.photos or self.photos[0] is not p:
+                return True
+            if not url:
+                p["tries"] = p.get("tries", 0) + 1
+                if p["tries"] < PHOTO_RETRIES:
+                    self._save()
+                    return False
+                log.warning("사진 올리기 %d번 실패 → 포기 (이벤트는 사진 없이 감, %s는 Pi에 남음)", p["tries"], p["file"])
+            self.photos.pop(0)
+            self._save()
         return True
 
     def _publish(self, topic, payload):
@@ -209,14 +233,28 @@ class Reporter:
             return False
         return info.is_published()
 
-    def _upload(self, name):
+    def _upload(self, name, ts_ms=None):
+        """POST /photos (form: file, robot, ts_ms). 서버가 ts_ms 이벤트에 붙이고 {"url", "event": 번호 또는 null}.
+        돌려주는 값: 주소, 실패면 None. 사진 파일이 없어졌으면 다시 해도 소용없어 'missing'"""
         import requests
 
+        form = {"robot": self.robot}
+        if ts_ms is not None:   # 예전 spool의 ts_ms 없는 이벤트는 사진만 올라감 (이벤트에 붙지 않음)
+            form["ts_ms"] = str(ts_ms)
         try:
             data = (self.photo_dir / name).read_bytes()
+        except OSError as e:
+            log.warning("사진 파일 없음 %s: %s → 건너뜀", name, e)
+            return "missing"
+        try:
             r = requests.post(self.server_url + "/photos", files={"file": (name, data, "image/jpeg")},
-                              data={"robot": self.robot}, timeout=5)
+                              data=form, timeout=5)
             r.raise_for_status()
+            try:
+                attached = r.json().get("event")
+            except (ValueError, AttributeError):
+                attached = None
+            log.info("사진 %s → 이벤트 %s", name, attached if attached is not None else "없음 (서버가 기다렸다 붙이거나 예전 서버)")
             return photo_url_from(r.text, name)
         except Exception as e:
             log.warning("사진 올리기 실패 %s: %s", name, e)
