@@ -10,6 +10,15 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 
 선 찾기와 꺾기는 보드와 비전 모듈이 합니다 (Pi는 선 따라가기 알고리즘을 갖지 않음). Pi는 명령을 전하고, 보드 답을 확인하고, 위험하면 멈춥니다.
 
+## 갈림길
+
+마커를 새로 읽으면 Pi가 `server/route.turn_at(역할, 지난 마커, 지금 마커, 하는 일)`로 방향을 정합니다. 동선은 `server/map_config.py`의 `ROUTES`만 보고 계산합니다.
+
+- `straight` · `follow`: 하던 `F` 그대로
+- `left` · `right`: `TURN_APPROACH_S`만큼 더 선을 따라간 뒤 `M|TURN_STRIDE|±TURN_ANGLE|TURN_MS`로 제자리 돌기(+ 왼쪽). 보드 `yaw`가 `TURN_DEG`만큼 돌면 `F`로 새 길을 따라갑니다. `yaw`가 안 오면 `TURN_MS` 뒤 보드 `done`으로 `F`
+- 역할은 서버 `patrol`의 `role`, 없으면 `ROBOT_ID`. 복귀(`dock`)와 출동(`go`)은 목표까지의 최단 길로 정합니다
+- 지난 마커를 모르면(켜고 첫 마커) 방향을 정하지 않고 선을 따라갑니다. 도는 중에 막힘 · 정지 · 안전 정지가 오면 돌기를 버립니다
+
 ## 명령이 하는 일
 
 | 서버 → Pi | Pi가 확인 | Pi → 보드 | 서버가 보는 state |
@@ -49,10 +58,12 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 | `ROBOT_ID` | `A` | 로봇 이름. 토픽 `potent/A/cmd` |
 | `DOG_PORT` | `/dev/serial/by-path/platform-…-usb-0:1:1.0-port0` | MechDog 보드. `hwcheck ports`로 찾음 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
-| `STREAM_CHANS` | `bat,sonar,line,color` (기본) | `line`이 있어야 선 유실 정지가 동작 |
+| `STREAM_CHANS` | `bat,sonar,line,yaw,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |
 | `PATROL_STRIDE` · `PATROL_ANGLE` · `MOVE_MS` | `50` · `25` · `10000` | 순찰 F 값. 처음 실기에서는 보폭을 낮춰 시작 (예 `30`) |
+| `TURN_APPROACH_S` · `TURN_DEG` | `3.0` · `80` | 갈림길: 마커를 읽고 더 걷는 시간 · 돌 각도. 실제 맵에서 맞춤 |
+| `TURN_STRIDE` · `TURN_ANGLE` · `TURN_MS` | `30` · `40` · `8000` | 갈림길 돌기 M 값 (초당 약 16°) · yaw가 없을 때 도는 시간 |
 
 ## Pi 5 준비 (처음 한 번)
 

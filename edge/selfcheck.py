@@ -11,6 +11,7 @@ from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_ord
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
 from edge.reporter import Reporter, photo_name, photo_url_from
 from edge.thermo import FakeThermo, raw_to_c
+from server import route
 
 
 class Clock:
@@ -683,6 +684,70 @@ def check_web(spool):
         web.stop()
 
 
+def check_turn(spool):
+    """갈림길: 역할 · 지난 마커 · 지금 마커로 방향을 정하고, left · right면 조금 더 걷고 M으로 돈 뒤 yaw가 차면 F"""
+    ag, dog, th, clock, events, states = make(spool)
+    run(ag, clock, 0.5)
+    ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+    run(ag, clock, 0.5)
+    M = lambda d: ("M", config.TURN_STRIDE, d * config.TURN_ANGLE, config.TURN_MS)  # noqa: E731
+    turns = lambda: [s for s in dog.sent if s[0] == "M"]  # noqa: E731
+
+    # B: 15 → 12는 줄기 따라 straight → 돌지 않음
+    for m in (15, 12):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert ag.turn is None and turns() == [] and ag.prev_marker == 15
+
+    # 12 → 7은 left: 바로 돌지 않고 TURN_APPROACH_S 뒤 M(+), 도는 중에는 F를 다시 안 보냄
+    dog.inject("E", 1, "color", 7)
+    run(ag, clock, 0.3)
+    assert ag.turn["name"] == "left" and turns() == []
+    run(ag, clock, config.TURN_APPROACH_S)
+    assert turns() == [M(1)] and ag.status == "patrol"
+    dog.sent.clear()
+    run(ag, clock, config.MOVE_MS / 1000)
+    assert F() not in dog.sent and ag.turn is not None
+    dog.yaw = config.TURN_DEG + 1
+    run(ag, clock, 0.3)
+    assert dog.sent.count(F()) == 1 and ag.turn is None and ag.acked
+    dog.yaw = 0.0
+
+    # 6 → 5는 right → M(-). 기다리는 사이 stop이 오면 돌지 않음
+    for m in (6, 5):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    assert ag.turn["name"] == "right"
+    ag.reporter.inbox.put(("cmd", {"cmd": "stop"}))
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert ag.turn is None and turns() == [] and ag.status == "idle"
+
+    # 다시 patrol, 5에서 right로 돌다 yaw가 안 오면 보드 done(TURN_MS 끝) → F
+    ag.reporter.inbox.put(("cmd", {"cmd": "patrol"}))
+    run(ag, clock, 0.3)
+    dog.inject("E", 1, "color", 6)
+    run(ag, clock, 0.3)
+    dog.inject("E", 1, "color", 5)
+    run(ag, clock, config.TURN_APPROACH_S + 0.5)
+    assert turns() == [M(-1)]
+    dog.sent.clear()
+    dog.inject("E", 9, "done", 1)
+    run(ag, clock, 0.3)
+    assert dog.sent.count(F()) == 1 and ag.turn is None
+
+    # 복귀(dock): A가 13 → 12에서 도크 쪽 left, 순찰이면 straight
+    assert route.turn_at("A", 13, 12, going="dock") == "left" and route.turn_at("A", 13, 12) == "straight"
+    ag.role = "A"
+    ag.reporter.inbox.put(("cmd", {"cmd": "dock"}))
+    run(ag, clock, 0.3)
+    dog.sent.clear()
+    for m in (13, 12):
+        dog.inject("E", 1, "color", m)
+        run(ag, clock, 0.3)
+    assert ag.turn["name"] == "left" and ag.status == "dock"
+
+
 if __name__ == "__main__":
     import logging
 
@@ -693,6 +758,7 @@ if __name__ == "__main__":
         check_messages(Path(d) / "m")
         check_agent(Path(d) / "a")
         check_patrol(Path(d) / "p")
+        check_turn(Path(d) / "t")
         check_server(Path(d) / "s")
         check_health(Path(d) / "h")
         check_web(Path(d) / "w")
