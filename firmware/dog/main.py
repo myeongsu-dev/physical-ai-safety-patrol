@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.18.2"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.19.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 # 걸음: 발 드는 시간 · 딛는 시간(ms) · 다리 드는 높이 (공식 예제 change_gait_parameter.py 값). 켤 때 넣고, G로 바꿀 수 있음.
@@ -91,9 +91,18 @@ def ch_line():
     return near if near >= 0 else mid if mid >= 0 else far
 
 
+MK_IDS = (0, 1)  # 0xB1 첫 바이트: 0 못 찾음, 1 찾음 (patrol_cam markerTask)
+
+
 def ev_color():
-    found = cam.color_recognition()
-    return "+".join(str(c) for c in found) if found else "-"
+    """위치 표식 ArUco id(문자열), 못 찾으면 "-". 이벤트 이름 color는 Pi와의 약속(docs/protocol.md)이라 그대로 둠.
+    patrol_cam 0xB1 7바이트 [찾음 1/0, id, 가운데x, 가운데y, 한 변, 0, 0]. 한 칸 밀림(#40)은 line_xs와 같이 처리"""
+    cam.iic.writeto(0x53, bytes([0xB1]))
+    c = cam.iic.readfrom(0x53, 7)
+    k = 0 if c[0] in MK_IDS else 1
+    if c[k] not in MK_IDS or c[k + 1] >= 50:  # DICT_4X4_50
+        raise ValueError("I2C 자리 안 맞음: %s" % list(c[:3]))
+    return str(c[k + 1]) if c[k] else "-"
 
 
 CHANNELS = {
@@ -250,8 +259,8 @@ def c_voice(track, volume=20):
     """음성 재생: MP3 모듈의 track번 파일, 볼륨 0~30"""
     if not mp3:
         raise ValueError("MP3 없음")
-    mp3.volume(max(0, min(30, int(volume))))
-    mp3.playTrack(int(track))
+    v, n = max(0, min(30, int(volume))), int(track)
+    locked(lambda: (mp3.volume(v), mp3.playTrack(n)))  # MP3는 비전 모듈과 같은 I2C 포트 2라 stream 스레드와 겹치지 않게
 
 
 def c_info():

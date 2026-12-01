@@ -38,15 +38,17 @@ class Cam:
     BLACK = 5
     def __init__(self, *a): pass
     line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]  # 위 · 가운데 · 아래 구역 (patrol_cam 0xB0)
+    marker = bytes([1, 7, 80, 60, 20, 0, 0])  # ArUco 7번 (patrol_cam 0xB1)
     class iic:  # 레지스터 번호를 쓰고 따로 읽음
         reg = None
         @staticmethod
         def writeto(addr, buf): Cam.iic.reg = (addr, bytes(buf))
         @staticmethod
         def readfrom(addr, n):
+            if Cam.iic.reg == (0x53, bytes([0xB1])) and n == 7:
+                return Cam.marker
             assert Cam.iic.reg == (0x53, bytes([0xB0])) and n == 21, Cam.iic.reg
             return Cam.line[0] + Cam.line[1] + Cam.line[2]
-    def color_recognition(self): return [1]
 
 
 class Tube:
@@ -250,6 +252,17 @@ except ValueError:
     pass
 Cam.iic.readfrom = real
 Cam.line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]
+# 마커: 0xB1의 ArUco id, 없으면 "-", 한 칸 밀려도 읽고 자리가 안 맞으면 버림
+assert dt.ev_color() == "7"
+Cam.marker = bytes(7); assert dt.ev_color() == "-"
+Cam.marker = bytes([167, 1, 12, 80, 60, 20, 0]); assert dt.ev_color() == "12"
+for bad in ([167, 9, 0, 0, 0, 0, 0], [1, 77, 0, 0, 0, 0, 0]):
+    Cam.marker = bytes(bad)
+    try:
+        dt.ev_color(); raise AssertionError("ValueError가 나야 함")
+    except ValueError:
+        pass
+Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
 # LED: 숫자·글자는 됨, 모르는 모드는 오류로 답함
 assert cmd("L", "num", 88) == "CMD|L|ok|$" and "tube 88" in sent
 assert cmd("L", "text", "Hi") == "CMD|L|ok|$" and sent[:2] == ["tube clear", "tube Hi"]
@@ -278,7 +291,7 @@ cmd("L", "clear")
 # 측정값: 없는 채널(nope)도 자리를 지켜 -1, color는 이벤트로 따로
 sonar_cm[0] = 30.0
 cmd("T", 100, "bat,nope,sonar,color"); sent.clear()
-one_loop(dt.stream); assert sent == ["CMD|D|0|8520|-1|30.0|$", "CMD|E|0|color|1|$"], sent
+one_loop(dt.stream); assert sent == ["CMD|D|0|8520|-1|30.0|$", "CMD|E|0|color|7|$"], sent
 cmd("T", 0)
 # upload.py가 main.py를 다시 실행하면(st가 새로 생김) 이전 스트림 스레드는 끝남
 old = dt.st
