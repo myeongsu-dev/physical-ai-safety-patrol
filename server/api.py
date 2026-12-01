@@ -4,6 +4,8 @@
 MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보드 WebSocket /ws로 밀어 준다.
 화재 판단은 사람이 한다: heat · flame 이벤트는 저장해서 화면에 띄우기만 하고 로봇을 세우거나 보내지 않는다.
 관리자가 화면의 "화재 확정"을 누르면 POST /mode {"mode": "evacuate", "fire": 마커}로 대피 시작.
+불 위치는 고정이 아니다: fire를 안 주면 최근 FIRE_EVENT_S초 안의 닫히지 않은 불꽃(flame) 경보 마커를 불로 보고,
+대피 중에 다른 마커에서 불꽃 경보가 오면 불이 번진 것으로 보고 그 마커를 더해 대피 길을 다시 구해 보낸다.
 
 | 경로 | 하는 일 |
 |---|---|
@@ -16,14 +18,15 @@ MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보�
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
-| POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 (관리자 화재 확정, 지도에 없는 마커면 400). fire 없이 다시 evacuate면 지난 fire 그대로, normal로 돌리면 지움 |
+| POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 하나 또는 목록 (관리자 화재 확정, 지도에 없는 마커면 400). 대피 중에 다시 주면 더함, fire 없이 다시 evacuate면 그대로, normal로 돌리면 지움 |
 | GET /status | 지금 상태 (확인용) |
 
 관리자 잠금: .env에 ADMIN_PASSWORD를 적으면 경보 닫기 · 출발 · 명령 · 모드 변경은
 헤더 X-Admin-Password가 맞을 때만 받는다 (틀리면 401). 비워 두면 잠그지 않는다 (개발용).
 
 대피 안내: evacuate가 되면 dispatch.plan으로 마커마다 출구 방향을 구해 대시보드에
-{"kind": "evac", "fire": 관리자가 POST /mode로 준 마커 또는 null, "exits": [5, 9], "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고,
+{"kind": "evac", "fire": 처음 불난 마커 또는 null, "fires": 불난 마커 전부, "danger": 불 주변 위험 구역 마커, "exits": [5, 9],
+ "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고 (불이 번지면 다시 보냄),
 마커와 보는 방향을 아는 로봇에는 guide(arrow)를 보낸다 (도크에서 쉬는 로봇은 뺌).
 normal로 돌아가면 대피 안내도 끝 (mode 메시지로 앎). 서버가 guide를 보낸 로봇에는 resume을 보내 하던 순찰로 돌려보낸다.
 그사이 관리자 stop이나 안전 정지로 hold가 guide가 아니게 된 로봇은 풀지 않는다 (사람이 확인하고 POST /robots/…/cmd resume).
@@ -112,7 +115,9 @@ class Server:
         self.clock = clock
         self.auto_start = auto_start
         self.evac = None    # 대피 중이면 대시보드로 보낸 대피 안내
-        self.fire = None    # 관리자가 화재 확정한 마커 (POST /mode fire). normal로 돌리면 지움
+        self.fire = None    # 처음 불난 마커 (대시보드 예전 칸). normal로 돌리면 지움
+        self.fires = []     # 불 전부 (마커 또는 두 마커 사이 길 (a, b)), 생긴 순서 (관리자 확정 · 대피 중 새 불꽃 경보)
+        self.flame_where = {}   # 불꽃 경보 번호 → 불 자리 (로봇이 가던 방향을 알면 길)
         self.guided = set() # 이번 대피에서 guide를 보낸 로봇 (대피가 끝나면 resume으로 풂)
         self.admin_password = admin_password or None   # 없으면 잠그지 않음
         self.fleet = Fleet(clock=clock)
@@ -124,7 +129,7 @@ class Server:
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
         self.last_rejoin = -1e9
         self.alive = None   # 마지막으로 보낸 살아 있다는 신호
-        self.events = EventLog(str(db_path))
+        self.events = EventLog(str(db_path), clock=clock)   # 받은 시각도 서버 시계 하나로
         self.traffic = Traffic(self.fleet)   # 교통 정리 (같은 마커 · 도크 길에서 부딪히지 않게)
         self.lock = threading.RLock()  # MQTT 스레드 · 1초 tick · HTTP가 traffic을 같이 건드림
         self.hub = Hub()
@@ -205,6 +210,13 @@ class Server:
                 return
             log.info("이벤트 #%s %s %s", e["id"], robot, e["type"])
             self.hub.push(e)
+            m = msg.get("marker")
+            if msg["type"] == "flame" and m in map_config.MARKERS:
+                where = self.flame_at(robot, m)
+                self.flame_where[e["id"]] = where       # 마커 없이 화재 확정할 때 씀
+                if self.mode == "evacuate" and self.add_fire(where):
+                    log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
+                    self.start_evac(self.fires)         # 불이 번짐: 그 자리도 피해서 다시 안내
 
     def tick(self):
         """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
@@ -331,28 +343,66 @@ class Server:
         if fire is not None:
             if mode != "evacuate":
                 raise ValueError("fire는 evacuate일 때만 받음")
-            if type(fire) is not int or fire not in map_config.MARKERS:    # bool · "7" · 지도에 없는 번호
-                raise ValueError("지도에 없는 마커: " + repr(fire))
+            fire = fire if isinstance(fire, list) else [fire]       # 목록 안의 [a, b]는 두 마커 사이 길
+            if not fire:
+                raise ValueError("fire가 비었음")
+            fire = [dispatch.fire_item(f) for f in fire]            # bool · "7" · 없는 번호 · 안 이어진 길은 ValueError
         was = self.mode
         self.mode = mode
         if mode != was:
             with self.lock:
                 self.traffic.reset()
         if mode == "normal":
-            self.evac, self.fire = None, None
+            self.evac, self.fire, self.fires = None, None, []
         self.publish(protocol.MODE_TOPIC, {"mode": mode})
         self.hub.push({"kind": "mode", "mode": mode})
         if mode == "evacuate":
-            if fire is not None:
-                self.fire = fire                # 관리자가 확정한 마커. fire 없이 다시 evacuate면 그대로 (normal이면 지움)
-            self.start_evac(self.fire)
+            for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
+                self.add_fire(f)
+            if not self.fires:
+                for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+                    self.add_fire(f)
+            self.start_evac(self.fires)
         elif was == "evacuate":
             self.end_evac()
 
+    def add_fire(self, where):
+        """불 더하기 (마커 또는 두 마커 사이 길 (a, b)). 새로 더했으면 True"""
+        where = dispatch.fire_item(where)
+        if where in self.fires:
+            return False
+        self.fires.append(where)
+        if self.fire is None:
+            self.fire = where if isinstance(where, int) else where[0]
+        log.warning("불 위치 %s (지금 불: %s)", where, self.fires)
+        return True
+
+    def flame_at(self, robot, marker):
+        """불꽃 경보 자리: 카메라는 앞을 보니, 로봇이 가던 방향을 알면 지난 마커와 다음 마커 사이 길, 모르면 지난 마커"""
+        heading = self.fleet.heading.get(robot)
+        ahead = [n for n in dispatch.edges()[marker] if dispatch.compass(marker, n) == heading]
+        return (marker, ahead[0]) if ahead else marker
+
+    def recent_flames(self):
+        """최근 FIRE_EVENT_S초 안에 온, 아직 닫히지 않은 불꽃 경보의 마커 (오래된 것부터)"""
+        since = (self.clock() - map_config.FIRE_EVENT_S) * 1000
+        out = []
+        for e in self.events.open_events():
+            m = e.get("marker")
+            if e.get("type") == "flame" and e["received_ms"] >= since and m in map_config.MARKERS:
+                w = self.flame_where.get(e["id"], m)     # 서버를 다시 켜면 길은 잊고 마커로
+                if w not in out:
+                    out.append(w)
+        return out
+
     def start_evac(self, fire=None):
-        """마커마다 출구 방향을 구해 대시보드로 보내고, 로봇마다 화살표(guide)를 보낸다. fire: 피할 마커"""
-        arrows = dispatch.plan(fire=fire)
-        self.evac = {"kind": "evac", "fire": fire, "exits": list(map_config.EXITS), "arrows": arrows}
+        """마커마다 출구 방향을 구해 대시보드로 보내고, 로봇마다 화살표(guide)를 보낸다. fire: 피할 마커 (하나 또는 목록)"""
+        fires = list(fire or [])
+        arrows = dispatch.plan(fire=fires)
+        self.evac = {"kind": "evac", "fire": self.fire,
+                     "fires": [f if isinstance(f, int) else list(f) for f in fires],
+                     "danger": sorted(dispatch.danger_zone(fires)),
+                     "exits": list(map_config.EXITS), "arrows": arrows}
         self.hub.push(self.evac)
         for robot, cmd in dispatch.guide_commands(self.fleet, arrows):
             log.info("대피 안내 %s 화살표 %s", robot, cmd["arrow"])
@@ -612,7 +662,7 @@ def selfcheck():
             assert c.post("/mode", json={"mode": "evacuate", "fire": True}).status_code == 400
             assert c.post("/mode", json={"mode": "evacuate", "fire": 7}).json() == {"mode": "evacuate"}
             b_guide = [m for t, m in srv.sent if t == "potent/B/cmd" and m["cmd"] == "guide"]
-            assert b_guide and b_guide[-1]["arrow"] in ("left", "right", "up", "x"), b_guide
+            assert b_guide and b_guide[-1]["arrow"] in ("left", "right", "up", "down", "x"), b_guide
             assert srv.mode == "evacuate" and ("potent/mode", {"mode": "evacuate"}) in srv.sent
             # 대피 안내: 불난 7번은 x, 다른 마커는 7을 피해 출구로. 방향을 아는 로봇에 guide
             arrows = {a["marker"]: a for a in srv.evac["arrows"]}
@@ -636,6 +686,32 @@ def selfcheck():
                 assert m["robot"] == "B" and m["online"] is True
             assert ("potent/mode", {"mode": "evacuate"}) in srv.sent
             assert c.get("/status").json()["roles"] == {"A": "A", "B": "B"}
+        # 불 위치는 그때그때: 마커 없이 화재 확정하면 최근 불꽃 경보 자리, 대피 중 새 불꽃이면 더해서 다시 안내
+        now[0] += 100
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
+        with TestClient(create_app(srv)) as c:
+            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("flame", marker=2, conf=0.9)))  # 오래된 불꽃
+            now[0] += map_config.FIRE_EVENT_S + 1
+            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("flame", marker=6, conf=0.9)))
+            assert srv.mode == "normal" and srv.fires == []                  # 평소엔 경보만 (화재 판단은 사람)
+            assert c.post("/mode", json={"mode": "evacuate"}).status_code == 200
+            ev = srv.evac
+            assert ev["fire"] == 6 and ev["fires"] == [6] and ev["danger"] == [2, 5, 7], ev
+            a = {x["marker"]: x for x in ev["arrows"]}
+            assert a[7]["exit"] == 9 and a[2]["exit"] == 9 and a[10]["exit"] == 9    # 불(6) 반대편 출구로
+            srv.on_mqtt("potent/B/event", protocol.pack(protocol.event("flame", marker=7, conf=0.8)))   # 번짐
+            ev = srv.evac
+            assert ev["fire"] == 6 and ev["fires"] == [6, 7] and 12 in ev["danger"], ev
+            a = {x["marker"]: x for x in ev["arrows"]}
+            assert a[7]["dir"] == "x" and all(7 not in x["path"] and 6 not in x["path"] for x in a.values())
+            srv.on_mqtt("potent/B/event", protocol.pack(protocol.event("flame", marker=7, conf=0.8)))   # 같은 자리 다시
+            assert srv.evac is ev                                             # 다시 안 구함
+            assert c.post("/mode", json={"mode": "evacuate", "fire": [3]}).status_code == 200            # 관리자가 더함
+            assert srv.evac["fires"] == [6, 7, 3]                              # 생긴 순서
+            assert c.post("/mode", json={"mode": "evacuate", "fire": [3, "x"]}).status_code == 400
+            assert c.post("/mode", json={"mode": "evacuate", "fire": []}).status_code == 400
+            c.post("/mode", json={"mode": "normal"})
+            assert srv.fires == [] and srv.fire is None and srv.evac is None
         # 대피 해제: 서버가 guide로 세운 로봇만 resume. 그사이 관리자 stop · 안전 정지된 로봇, 도크 로봇은 그대로
         now[0] += 100
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)

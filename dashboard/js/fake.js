@@ -54,31 +54,70 @@ function compass(a, b) {
   return dy > 0 ? "S" : "N";
 }
 
+// 대피에서 불 주변을 피하는 값. server/map_config.py의 FIRE_DANGER_HOPS · FIRE_DANGER_PENALTY · FIRE_EXIT_PENALTY와 같게
+const FIRE_DANGER_HOPS = 1, FIRE_DANGER_PENALTY = 2000, FIRE_EXIT_PENALTY = 1000;
+
+// 불: null · 마커 하나 · 목록(마커 또는 [a, b] 두 마커 사이 길) → { markers: Set, cut: Set("a-b") }
+function fireParts(fire) {
+  const markers = new Set(), cut = new Set();
+  if (fire == null) return { markers, cut };
+  for (const f of Array.isArray(fire) ? fire : [fire]) {
+    if (Array.isArray(f)) cut.add([...f].sort((x, y) => x - y).join("-"));
+    else markers.add(f);
+  }
+  return { markers, cut };
+}
+
+// 위험 구역: 불난 마커에서 FIRE_DANGER_HOPS 칸 안, 불난 길은 양 끝 마커부터 (불난 마커는 뺌). 서버 dispatch.danger_zone과 같음
+export function dangerZone(fire) {
+  const { markers, cut } = fireParts(fire);
+  const nb = evacEdges();
+  const hops = new Map([...markers].map((m) => [m, 0]));
+  for (const c of cut) for (const m of c.split("-").map(Number)) if (!hops.has(m)) hops.set(m, 1);
+  const q = [...hops.keys()].sort((a, b) => hops.get(a) - hops.get(b));
+  while (q.length) {
+    const m = q.shift();
+    if (hops.get(m) >= FIRE_DANGER_HOPS) continue;
+    for (const n of nb[m]) if (!hops.has(n)) { hops.set(n, hops.get(m) + 1); q.push(n); }
+  }
+  return new Set([...hops].filter(([, h]) => h >= 1).map(([m]) => m));
+}
+
 // 마커마다 대피 방향. 서버 plan()과 같은 값: [{ marker, dir, exit, path }] 마커 번호 순.
 // 출구에 있으면 dir "here", 갈 수 없거나 불난 마커면 dir "x" · exit null · path []
+// 불난 마커 · 길은 못 지나가고, 위험 구역은 지날 때마다 FIRE_DANGER_PENALTY, 위험 구역 출구는 FIRE_EXIT_PENALTY를 더 쳐서 반대편 출구로
 export function evacPlan(fire = null, exits = EXITS) {
-  const goals = exits.filter((e) => e !== fire);
+  const { markers: fires, cut } = fireParts(fire);
+  const danger = dangerZone(fire);
+  const goals = exits.filter((e) => !fires.has(e));
   const nb = evacEdges();
   const len = (a, b) => Math.hypot(MARKERS[b][0] - MARKERS[a][0], MARKERS[b][1] - MARKERS[a][1]);
-  const dist = {}, nxt = {}, goal = {};
-  for (const e of goals) [dist[e], nxt[e], goal[e]] = [0, null, e];
-  const done = new Set();
-  for (;;) {
-    let m = null;
-    for (const k of Object.keys(dist)) if (!done.has(k) && (m === null || dist[k] < dist[m])) m = k;
-    if (m === null) break;
-    done.add(m);
-    for (const n of nb[m]) {
-      if (n === fire) continue;
-      const d = dist[m] + len(m, n);
-      if (d < (dist[n] ?? Infinity)) [dist[n], nxt[n], goal[n]] = [d, Number(m), goal[m]];
+  const enter = (m) => (danger.has(m) ? FIRE_DANGER_PENALTY : 0);
+  const best = {};
+  for (const e of goals) {
+    const dist = { [e]: enter(e) }, nxt = { [e]: null };
+    const done = new Set();
+    for (;;) {
+      let m = null;
+      for (const k of Object.keys(dist).map(Number)) if (!done.has(k) && (m === null || dist[k] < dist[m])) m = k;
+      if (m === null) break;
+      done.add(m);
+      for (const n of nb[m]) {
+        if (fires.has(n) || cut.has([m, n].sort((x, y) => x - y).join("-"))) continue;
+        const d = dist[m] + len(m, n) + (m !== e ? enter(m) : 0);
+        if (d < (dist[n] ?? Infinity)) [dist[n], nxt[n]] = [d, m];
+      }
     }
+    const extra = danger.has(e) ? FIRE_EXIT_PENALTY : 0;
+    for (const [k, d] of Object.entries(dist)) if (!(k in best) || d + extra < best[k][0]) best[k] = [d + extra, e, nxt];
   }
   return Object.keys(MARKERS).map(Number).sort((a, b) => a - b).map((m) => {
-    if (m === fire || !(m in dist)) return { marker: m, dir: "x", exit: null, path: [] };
+    if (goals.includes(m)) return { marker: m, dir: "here", exit: m, path: [m] };
+    if (fires.has(m) || !(m in best)) return { marker: m, dir: "x", exit: null, path: [] };
+    const [, e, nxt] = best[m];
     const path = [m];
     while (nxt[path.at(-1)] != null) path.push(nxt[path.at(-1)]);
-    return { marker: m, dir: path.length === 1 ? "here" : compass(m, path[1]), exit: goal[m], path };
+    return { marker: m, dir: compass(m, path[1]), exit: e, path };
   });
 }
 
