@@ -898,6 +898,19 @@ class FakeAudioContext {
   app.stop();
 }
 
+// ---------- 과열 확인 상태가 와도 영어 그대로 안 보임 (엣지가 정리하기 전) ----------
+{
+  const app = await bootApp("?fake&admin", "heatcheck");
+  const { el, fake } = app;
+  fake.robots.A.status = "heat_check";
+  fake.tick();
+  await tickWait();
+  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  assert.match(card, /멈춰서 확인 중/);
+  assert.ok(!card.includes("heat_check") && !card.includes("과열"));
+  app.stop();
+}
+
 // ---------- 감지부터 화면까지 (시험 G1): 새 경보 팝업에 참고용으로 ----------
 {
   const app = await bootApp("?fake&admin", "delay");
