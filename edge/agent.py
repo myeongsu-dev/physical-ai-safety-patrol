@@ -16,6 +16,9 @@
 - 서버 신호(potent/server/alive, 1초마다)가 ALIVE_TIMEOUT_S 안 오면 단독 모드: 다음 마커까지 가서 멈춤 (hold server).
   다시 붙어도 서버 resume·patrol을 기다림. 서버 신호를 한 번도 못 받았으면(예전 서버) 이 감시는 꺼져 있음
 - 배터리(최근 BATTERY_AVG_S 3초 평균, state battery도 이 값)가 BATTERY_STOP_PCT(15%) 이하면 그 자리에서 멈춤 (hold battery)
+
+갈림길: 새 마커를 읽으면 route.turn_at(역할, 지난 마커, 지금 마커, 하는 일)으로 방향을 정함. left·right면
+TURN_APPROACH_S 더 선을 따라간 뒤 M으로 제자리 돌기 → yaw가 TURN_DEG만큼 돌면 F로 새 길을 따라감. straight·follow는 F 그대로
 """
 import argparse
 import collections
@@ -32,6 +35,7 @@ from edge.detect import SAFETY, Detector, Voter, fire, has_person, no_helmet
 from edge.dog_link import BoardState
 from edge.health import Health
 from edge.thermo import is_suspect
+from server import route   # 서버 다른 모듈을 안 가져와 Pi에서도 됨 (server/route.py 머리말)
 
 log = logging.getLogger("edge.agent")
 
@@ -49,6 +53,14 @@ def _same(a, b):
         return float(a) == float(b)
     except (TypeError, ValueError):
         return str(a) == str(b)
+
+
+def _marker_id(v):
+    """보드 마커 값("7"·7.0) → 7. 마커가 아니면 None"""
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
 
 
 def git_version():
@@ -77,6 +89,8 @@ class Agent:
         self.line_lost_since = None
         self.link_mark = None     # (포트 연 횟수, 감시 끊김 횟수): 바뀌면 보드가 멈췄을 수 있음
         self.marker = None
+        self.prev_marker = None   # 지금 마커 바로 전 마커 (진행 방향 계산용)
+        self.turn = None          # 갈림길에서 돌기: {"name", "dir": +1 왼쪽·-1 오른쪽, "at": 돌기 시작 시각, "yaw0": 돌기 시작 yaw}
         self.target = None        # go·dock 목표 구역(마커)
         self.resume_to = None     # 막힘·과열·정지가 끝나면 돌아갈 상태
         self.temp_c = None
@@ -180,6 +194,8 @@ class Agent:
         hold(정지 명령·안전 정지) 중에는 절대 보내지 않음"""
         if self.status not in MOVING or self.hold:
             return
+        if not force and self.turn and self.turn["yaw0"] is not None:  # 도는 중(M)에는 F로 끊지 않음
+            return
         now = self.clock()
         if force or now - self.last_move > config.MOVE_MS / 1000 - 2:
             if force:
@@ -190,8 +206,46 @@ class Agent:
             self.last_move = now
             self.await_ack = now
 
+    def _decide_turn(self, prev, cur):
+        """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
+        self.turn = None
+        role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
+        if role not in protocol.ROLES or cur is None:
+            return
+        zone = _marker_id(self.target) if self.status == "go" else None
+        if self.status == "go" and zone is None:
+            return
+        way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
+        log.info("마커 %s (전 %s, 역할 %s, %s) → %s", cur, prev, role, self.status, way)
+        if way in ("left", "right"):
+            self.turn = {"name": way, "dir": 1 if way == "left" else -1,
+                         "at": self.clock() + config.TURN_APPROACH_S, "yaw0": None}
+
+    def _turn_tick(self, now):
+        """예약한 돌기: 때가 되면 M(제자리 돌기), yaw가 TURN_DEG만큼 돌면 F. yaw가 안 오면 TURN_MS 뒤 보드 done → F"""
+        t = self.turn
+        if t is None:
+            return
+        if self.status not in MOVING or self.hold:
+            self.turn = None
+            return
+        yaw = self.board.values.get("yaw")
+        if t["yaw0"] is None:
+            if now < t["at"]:
+                return
+            if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
+                self._safe_halt("send")
+                return
+            t["yaw0"] = yaw if isinstance(yaw, float) else 0.0
+            log.info("갈림길 %s 돌기 시작", t["name"])
+        elif isinstance(yaw, float) and t["dir"] * (yaw - t["yaw0"]) >= config.TURN_DEG:
+            log.info("갈림길 %s 돌기 끝 (%.0f°) → 선 따라가기", t["name"], abs(yaw - t["yaw0"]))
+            self.turn = None
+            self._move(force=True)
+
     def _halt(self, status):
         self.dog.send("S")
+        self.turn = None
         self.status = status
         self.acked = False
         self.await_ack = None
@@ -248,6 +302,7 @@ class Agent:
             self.await_ack = None
             if self.status in MOVING:
                 self._safe_halt("no_ack")
+        self._turn_tick(now)
         self._move()
         if self.dog.connected and now - self.last_d > STREAM_LOST_S and now - self.last_t_cmd > STREAM_LOST_S:
             self._start_stream()
@@ -282,6 +337,9 @@ class Agent:
                 log.warning("보드가 F를 거부: %s", error)
                 if self.status in MOVING:
                     self._safe_halt("board")
+        elif name == "M" and error is not None and self.turn:  # 갈림길 돌기를 보드가 거부 → 그 자리에 서 있게 됨
+            log.warning("보드가 M(갈림길 돌기)을 거부: %s", error)
+            self._safe_halt("board")
         elif name == "loop" and error is not None:  # 보드 동작 반복에서 오류 → 보드가 스스로 멈춤
             log.warning("보드 동작 오류(보드가 멈춤): %s", error)
             if self.status in WATCHED and not self.hold:
@@ -311,8 +369,10 @@ class Agent:
         elif ch == "color":
             if val in ("-", ""):
                 return
-            if not _same(val, self.marker):
+            new = not _same(val, self.marker)
+            if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
+                self.prev_marker = self.marker
             self.marker = val
             if self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
                 log.info("목표 %s 도착", self.target)
@@ -320,7 +380,12 @@ class Agent:
                 self._halt("idle")
             elif self.solo and self.status in MOVING and not _same(val, self.solo["from"]):
                 self._solo_stop("다음 마커 %s" % val)
+            elif new and self.status in MOVING and not self.hold:
+                self._decide_turn(_marker_id(self.prev_marker), _marker_id(val))
         elif ch == "done":
+            if self.turn and self.turn["yaw0"] is not None:  # yaw 없이 TURN_MS만큼 돌고 끝남
+                log.info("갈림길 %s 돌기 시간 끝 → 선 따라가기", self.turn["name"])
+                self.turn = None
             self._move(force=True)
         elif ch == "lost":  # 보드가 놓친 선을 제자리 돌며 찾다가 못 찾고 멈춤 (val = 돈 각도)
             log.warning("보드가 선을 못 찾음 (%s° 돌아 봄)", val)
@@ -428,7 +493,7 @@ class Agent:
                 self._halt("idle")
             self.hold = "battery" if self._battery_low() else (self.hold or "not_ready")
             return
-        self.solo = None
+        self.solo, self.turn = None, None
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
         self._move(force=True)
