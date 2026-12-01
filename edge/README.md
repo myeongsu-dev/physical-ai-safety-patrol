@@ -83,5 +83,5 @@ python -m edge.hwcheck flow              # 브로커 + 가짜 보드로 patrol·
 ## 다른 파트와 맞출 것
 
 - 보드(박명수): 선 유실 시 보드도 멈추고 알림, 2초 감시로 멈출 때 알림 (제안은 [PATROL.md](PATROL.md) 끝), 시리얼 속도(지금 115200 가정), 살아 있음 알림 명령(지금 `V`를 0.8초마다), 선 따라가기(`F`) 중에도 보드가 초음파로 멈추는지(아니면 Pi 보조 정지가 맡음, `PI_GUARD`), LED 화살표 명령 `L|arrow|left·right·up·x`와 `L|clear`, 배터리 값 단위(mV로 가정해 6.4~8.4V → %), MP3 트랙 번호(1 막힘, 2 안전모)
-- 서버(채웅): `POST /photos`는 multipart `file` 필드(+`robot`), 답 `{"url": "/photos/이름.jpg"}` 가정. state `status` 값 7가지, `marker`는 보드가 준 색 마커 값 그대로
+- 서버(채웅): 이벤트는 사진 없이 먼저 보내고, 사진은 `POST /photos` multipart `file` + `robot` + `ts_ms`(그 이벤트의 `ts_ms`)로 올리면 서버가 붙임. 답 `{"url", "event"}`. 사진 올리기는 3번 실패하면 포기 (파일은 Pi에 남음). state `status` 값 7가지, `marker`는 보드가 준 색 마커 값 그대로
 - 위 약속이 정해지면 `common/protocol.py`와 `docs/protocol.md`에 함께 넣습니다

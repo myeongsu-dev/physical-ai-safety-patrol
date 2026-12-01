@@ -28,11 +28,11 @@
 | 토픽 | 방향 · 주기 | 내용 |
 |---|---|---|
 | `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
-| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`(초), `ts_ms`(감지한 순간, Pi 시각 ms), 값, `conf`(신뢰도), `photo`(사진 주소) |
+| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`(초), `ts_ms`(감지한 순간, Pi 시각 ms), 값, `conf`(신뢰도), `photo`(Pi는 `null`로 보냄. 서버가 사진을 붙임) |
 | `potent/{로봇}/cmd` | 서버 → Pi | `cmd` + 필요한 값 |
 | `potent/mode` | 서버 → 전체 | `{"mode": "normal"}` · `{"mode": "evacuate"}` |
 | `potent/server/alive` | 서버 → 전체, 1초마다 (retain 없음) | `{"ts": 1763343312.4, "ts_ms": 1763343312412, "mode": "normal"}`. 서버가 살아 있다는 신호 (`ALIVE_TOPIC`). `ts_ms`는 서버 시각(ms 정수) |
-| 사진 | Pi → 서버, HTTP | `POST /photos`로 올리고 받은 주소를 이벤트의 `photo`에 넣음 |
+| 사진 | Pi → 서버, HTTP | 이벤트를 사진 없이 먼저 보낸 뒤 `POST /photos` (form: `file`, `robot`, `ts_ms`=그 이벤트의 `ts_ms`) → `{"url", "event": 붙인 이벤트 번호 또는 null}`. 서버가 그 이벤트의 `photo`를 채워 화면에 다시 보냄. 사진이 먼저 닿으면 60초 기억했다가 붙임 |
 
 이벤트 `type`: `obstacle`(통로 막힘) · `floor_object`(바닥 물건) · `helmet`(안전모 미착용) · `heat`(과열 의심) · `flame`(불꽃)
 

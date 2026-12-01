@@ -94,19 +94,78 @@ def check_parts():
 
 
 def check_reporter(spool):
+    """이벤트는 사진 없이 먼저, 사진은 뒤에 POST /photos (robot, ts_ms)로. 이벤트 · 사진 줄 모두 다시 켜도 남음"""
+    import sys
+    import threading
+    import types
+
+    from edge.reporter import PHOTO_RETRIES
+
     r = Reporter("B", spool_dir=spool)
     r.report_event("obstacle", jpeg=SOI + b"p" + EOI, marker=14, sonar_cm=12, person=False)
     assert Reporter("B", spool_dir=spool).outbox, "다시 켜도 쌓인 이벤트가 남아야 함"
+    assert r.flush_one(publish=lambda t, p: False) is False and r.outbox and not r.photos   # 끊김 → 남음
     sent = []
-    assert r.flush_one(publish=lambda t, p: True, upload=lambda n: None) is False  # 사진 실패 → 다음에 다시
-    assert r.flush_one(publish=lambda t, p: False, upload=lambda n: "/photos/" + n) is False  # 끊김
-    assert r.outbox, "못 보냈으면 남아 있어야 함"
-    while r.outbox:
-        r.flush_one(publish=lambda t, p: sent.append((t, protocol.unpack(p))) or True, upload=lambda n: "/photos/" + n)
+    assert r.flush_one(publish=lambda t, p: sent.append((t, protocol.unpack(p))) or True) is True
     t, msg = sent[-1]
-    assert t == "potent/B/event" and msg["type"] == "obstacle" and msg["photo"].startswith("/photos/B_")
-    assert not any(k.startswith("_") for k in msg)
-    assert not Reporter("B", spool_dir=spool).outbox
+    assert t == "potent/B/event" and msg["type"] == "obstacle" and msg["photo"] is None, msg   # 사진 기다리지 않음
+    assert isinstance(msg["ts_ms"], int) and not any(k.startswith("_") for k in msg)
+    assert not r.outbox and r.photos == [{"file": r.photos[0]["file"], "ts_ms": msg["ts_ms"], "tries": 0}], r.photos
+    name = r.photos[0]["file"]
+    assert name.startswith("B_") and Reporter("B", spool_dir=spool).photos, "다시 켜도 올릴 사진이 남아야 함"
+
+    # 사진: 실패하면 다시, 성공하면 robot + ts_ms로 올라가고 줄에서 빠짐
+    assert r.upload_one(upload=lambda n, ts: None) is False and r.photos[0]["tries"] == 1
+    assert Reporter("B", spool_dir=spool).photos[0]["tries"] == 1
+    got = []
+    assert r.upload_one(upload=lambda n, ts: got.append((n, ts)) or "/photos/" + n) is True
+    assert got == [(name, msg["ts_ms"])] and not r.photos and not Reporter("B", spool_dir=spool).photos
+
+    # PHOTO_RETRIES번 실패하면 포기 (이벤트는 이미 감)
+    r.report_event("helmet", jpeg=SOI + b"h" + EOI, marker=3)
+    r.flush_one(publish=lambda t, p: True)
+    results = [r.upload_one(upload=lambda n, ts: None) for _ in range(PHOTO_RETRIES)]
+    assert results == [False] * (PHOTO_RETRIES - 1) + [True] and not r.photos, results
+
+    # 보내는 스레드: 사진이 밀려 있어도 이벤트가 먼저
+    order = []
+    r.photos = [{"file": "x.jpg", "ts_ms": 1, "tries": 0}]
+    r.outbox = [{"type": "helmet"}]
+    r.connected = True
+    r.flush_one = lambda: (order.append("event"), r.outbox.clear(), True)[-1]
+    r.upload_one = lambda: (order.append("photo"), r.photos.clear(), r._closing.set(), True)[-1]
+    th = threading.Thread(target=r._flush_loop, daemon=True)
+    th.start()
+    th.join(2)
+    assert order == ["event", "photo"], order
+
+    # 실제 올리기: form에 robot · ts_ms, 응답 {"url", "event"}. 사진 파일이 없으면 다시 하지 않음
+    calls = []
+
+    class Resp:
+        text = '{"url": "/photos/B_1.jpg", "event": 12}'
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"url": "/photos/B_1.jpg", "event": 12}
+
+    fake = types.SimpleNamespace(post=lambda url, files=None, data=None, timeout=None: calls.append((url, data)) or Resp())
+    saved = sys.modules.get("requests")
+    sys.modules["requests"] = fake
+    try:
+        r2 = Reporter("B", spool_dir=spool / "up")
+        (r2.photo_dir / "B_1.jpg").write_bytes(SOI + EOI)
+        assert r2._upload("B_1.jpg", 1763343312456) == "/photos/B_1.jpg"
+        assert calls[-1] == (r2.server_url + "/photos", {"robot": "B", "ts_ms": "1763343312456"}), calls
+        assert r2._upload("B_1.jpg") == "/photos/B_1.jpg" and calls[-1][1] == {"robot": "B"}   # 예전 spool
+        assert r2._upload("없는파일.jpg", 1) == "missing" and len(calls) == 2
+    finally:
+        if saved is None:
+            sys.modules.pop("requests", None)
+        else:
+            sys.modules["requests"] = saved
 
 
 def make(spool, model=None, temp=25.0):
