@@ -36,7 +36,6 @@
 <div class="row">
   <button data-emit="obstacle">통로 차단</button>
   <button data-emit="floor_object">밟힘 주의</button>
-  <button data-emit="heat">과열</button>
   <button data-emit="helmet">안전모 미착용</button>
   <button data-emit="flame">불꽃 감지</button>
 </div>
@@ -60,7 +59,7 @@
 import { FakeServer } from "./js/fake.js";
 
 const fake = new FakeServer().start();
-window.fake = fake; // 개발자 도구 콘솔에서 fake.emit("heat", "B") 처럼 쓸 수 있다
+window.fake = fake; // 개발자 도구 콘솔에서 fake.emit("obstacle", "B") 처럼 쓸 수 있다
 
 const robots = {};
 const events = new Map();

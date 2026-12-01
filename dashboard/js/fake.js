@@ -4,15 +4,16 @@
 //   - fake.socket()  : new WebSocket(".../ws") 대신. onopen · onmessage · onclose · close()
 //                      붙자마자 로봇 state 전부, mode, 해제 안 된 경보를 보내고, 그 뒤로 새 메시지
 //   - fake.fetch()   : fetch() 대신. POST /events/{id}/check (body {"false_alarm": true}면 오탐), POST /mode, GET /status, GET /admin/check
-//                      GET /events?limit=50&before=id&type=heat: 지난 경보 (닫힌 것 포함), 최근 것부터
+//                      GET /events?limit=50&before=id&type=flame: 지난 경보 (닫힌 것 포함), 최근 것부터
 //                      new FakeServer({ past: 40 })면 지난 경보 40건(닫힘, 일부 오탐)을 미리 넣어 둔다
 //                      new FakeServer({ adminPassword: "1234" })면 진짜 서버의 관리자 잠금처럼
 //                      경보 해제·모드 변경은 헤더 X-Admin-Password가 맞아야 받는다 (틀리면 401)
 //
 // 시험용 조작 (진짜 서버에는 없음)
-//   - fake.emit(종류, 로봇) : 경보 하나 바로 보냄. 종류는 obstacle · floor_object · helmet · heat · flame
-//   - fake.fire(로봇)      : 화재 확정까지 한 번에. 로봇이 과열·불꽃 감지 경보를 보내고, 서버가 교차 확인 끝에
-//                            대피 모드로 바꾼 것처럼 (교차 확인 과정은 흉내 내지 않음). 불난 마커는 그 로봇의 마커
+//   - fake.emit(종류, 로봇) : 경보 하나 바로 보냄. 종류는 obstacle · floor_object · helmet · flame
+//   - fake.fire(로봇)      : 화재 확정까지 한 번에. 로봇이 불꽃 감지 경보를 보내고, 관리자가 화재 확정을
+//                            누른 것처럼 대피 모드로 바꾼다. 불난 마커는 그 로봇의 마커
+//   과열(heat)은 온도 센서가 없어 빼기로 함 (12/01). 가짜 서버도 보내지 않는다
 //   - fake.fire(로봇, 마커): 위와 같고, 불난 마커를 정해서
 //   - fake.halt(로봇, 이유): 길 중간에 멈춤 (state status idle). 이유(hold)를 주면 state에 hold로 실음
 //                            (진짜 엣지는 아직 안 보냄, 이슈 #22). fake.resume(로봇)으로 다시 순찰
@@ -81,13 +82,12 @@ export function evacPlan(fire = null, exits = EXITS) {
   });
 }
 
-export const EVENT_TYPES = ["obstacle", "floor_object", "helmet", "heat", "flame"];
+export const EVENT_TYPES = ["obstacle", "floor_object", "helmet", "flame"];
 export const MODES = ["normal", "evacuate"];
 
 const MARKER_TICKS = 3;     // 마커 하나 지나는 데 걸리는 초
 const DRAIN_PER_MARKER = 0.4;
 const BLOCK_TICKS = 6;      // 통로 차단이 풀리기까지 초
-const HEAT_TICKS = 8;       // 과열 확인에 머무는 초
 const EVENT_CHANCE = 1 / 60; // 순찰 중인 로봇 한 대가 1초에 경보를 낼 확률
 
 // 같은 seed면 같은 순서로 움직인다 (시험용)
@@ -111,11 +111,10 @@ class FakeRobot {
     this.marker = DOCK_MARKER;
     this.status = role ? "patrol" : "idle";
     this.path = role ? ROUTES[role].entry.filter((m) => m !== DOCK_MARKER) : [];
-    this.wait = 0;          // blocked · heat_check 남은 초
+    this.wait = 0;          // blocked 남은 초
     this.step = MARKER_TICKS;
     this.before = null;     // 대피 모드 전 상태
     this.sonar = 120;
-    this.temp = 24;
     this.hold = null;       // 멈춘 이유 (stop · wait · line ...), 없으면 null
     this.fault = {};        // 로봇 상태 시험용 고장: { board, cam, undervolt } (fake.healthBad)
   }
@@ -128,7 +127,6 @@ class FakeRobot {
         ack_ms: f.board ? null : 40, d_gap_ms: f.board ? 5200 : 60 },
       cam: { ok: !f.cam, fps: f.cam ? 0 : 14, age_s: f.cam ? 6.1 : 0.04 },
       model: { ready: false, version: null, ms: 85 },
-      thermo: { ok: false },
       pi: { cpu_temp_c: 46.9, cpu_pct: 23, mem_pct: 41, undervolt: !!f.undervolt, throttled: false, loop_ms: 30 },
       web: "http://127.0.0.1:8080",
       floor_web: null,
@@ -142,7 +140,6 @@ class FakeRobot {
       role: this.role,
       battery: Math.round(this.battery),
       sonar_cm: Math.round(this.sonar * 10) / 10,
-      temp_c: Math.round(this.temp * 10) / 10,
       version: "fake",
       hold: this.hold, // 멈춘 이유, 없으면 null (server/fake_robots.py · edge/agent.py와 같게)
       health: this.health(),
@@ -165,7 +162,6 @@ class FakeRobot {
   // 1초. 내보낼 경보 종류(없으면 null)
   tick() {
     this.sonar = 80 + this.rng() * 60;
-    this.temp += (24 - this.temp) * 0.2 + (this.rng() - 0.5) * 0.6;
 
     if (this.wait > 0) {
       this.wait -= 1;
@@ -184,10 +180,9 @@ class FakeRobot {
 
     if (this.status === "patrol" && this.rng() < EVENT_CHANCE * MARKER_TICKS) {
       const r = this.rng();
-      if (r < 0.4) return "obstacle";
-      if (r < 0.6) return "floor_object";
-      if (r < 0.8) return "helmet";
-      return "heat";
+      if (r < 0.45) return "obstacle";
+      if (r < 0.7) return "floor_object";
+      return "helmet"; // 불꽃 감지는 저절로 내지 않음 (fake.emit("flame") · fake.fire로)
     }
     return null;
   }
@@ -218,16 +213,7 @@ class FakeRobot {
       this.sonar = 12;
       return { sonar_cm: 12, person: this.rng() < 0.3 };
     }
-    if (type === "heat") {
-      this.status = "heat_check";
-      this.wait = HEAT_TICKS;
-      this.temp = 45.5 + this.rng() * 3.5;
-      return { temp_c: Math.round(this.temp * 10) / 10, flame: false, conf: 0.0 };
-    }
-    if (type === "flame") {
-      this.temp = 60 + this.rng() * 20;
-      return { temp_c: Math.round(this.temp * 10) / 10, flame: true, conf: round2(0.8 + this.rng() * 0.15) };
-    }
+    if (type === "flame") return { flame: true, conf: round2(0.8 + this.rng() * 0.15) };
     return { conf: round2(0.6 + this.rng() * 0.35) };
   }
 
@@ -238,7 +224,7 @@ class FakeRobot {
       this.wait = 0;
     } else if (mode === "normal" && this.status === "guide") {
       this.status = this.before === "guide" || !this.before ? "idle" : this.before;
-      if (this.status === "blocked" || this.status === "heat_check") this.status = "patrol";
+      if (this.status === "blocked") this.status = "patrol";
       this.before = null;
     }
   }
@@ -460,7 +446,6 @@ export class FakeServer {
   // 돌려주는 값: 불꽃 감지(flame) 경보. marker: 불난 마커 (안 주면 그 로봇의 마커)
   fire(name, marker) {
     const r = this.robots[name] || this._pickRobot();
-    this._addEvent(r, "heat");
     const e = this._addEvent(r, "flame");
     this.setMode("evacuate", marker ?? r.marker);
     return e;
@@ -532,16 +517,15 @@ export class FakeServer {
 
   // 지난 경보 n건: 지난 하루에 걸쳐, 모두 닫혔고 일부는 오탐. 화면에 보내지는 않는다 (GET /events로만 보임)
   _seedPast(n) {
-    const types = ["obstacle", "obstacle", "floor_object", "heat", "heat", "flame", "helmet"];
-    const falseRate = { obstacle: 0.15, floor_object: 0.35, heat: 0.3, flame: 0.2, helmet: 0.25 };
+    const types = ["obstacle", "obstacle", "floor_object", "floor_object", "flame", "helmet"];
+    const falseRate = { obstacle: 0.15, floor_object: 0.35, flame: 0.2, helmet: 0.25 };
     const names = Object.keys(this.robots);
     const now = Math.floor(Date.now() / 1000);
     for (let i = 0; i < n; i++) {
       const type = types[Math.floor(this.rng() * types.length)];
       const ts = now - Math.floor(((n - i) / n) * 86400) - 600;
       const fields = type === "obstacle" ? { sonar_cm: 12, person: this.rng() < 0.3 }
-        : type === "heat" ? { temp_c: 46.2, flame: false, conf: 0.0 }
-        : type === "flame" ? { temp_c: 63.5, flame: true, conf: 0.86 }
+        : type === "flame" ? { flame: true, conf: 0.86 }
         : { conf: 0.74 };
       this.events.push({
         kind: "event",

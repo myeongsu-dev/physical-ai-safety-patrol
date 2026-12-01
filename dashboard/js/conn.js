@@ -41,7 +41,7 @@ export function connect({ fake = null, onMessage, onStatus }) {
   open();
 
   return {
-    fake: server, // 가짜 서버일 때만. 개발자 도구에서 fake.emit("heat") 처럼 쓴다
+    fake: server, // 가짜 서버일 때만. 개발자 도구에서 fake.emit("obstacle") 처럼 쓴다
     // 화면 → 서버 요청 (경보 해제, 대피 해제 등)
     request(path, opts) {
       return request(server, path, opts);
