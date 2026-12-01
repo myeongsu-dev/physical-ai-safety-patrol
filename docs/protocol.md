@@ -40,7 +40,7 @@ state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link`
 
 state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version`) · `thermo`(`ok`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
 
-명령 `cmd`: `patrol`(`role`: `A`·`B`) · `stop` · `resume` · `go`(`zone`) · `wait` · `dock` · `guide`(`arrow`: `left`·`right`·`up`·`x`)
+명령 `cmd`: `patrol`(`role`: `A`·`B`) · `stop` · `resume` · `go`(`zone`) · `wait` · `dock` · `guide`(`arrow`: `left`·`right`·`up`·`down`·`x`)
 
 ```json
 // potent/B/event

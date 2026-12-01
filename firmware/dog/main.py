@@ -10,13 +10,13 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.18.2"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.19.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 # 걸음: 발 드는 시간 · 딛는 시간(ms) · 다리 드는 높이 (공식 예제 change_gait_parameter.py 값). 켤 때 넣고, G로 바꿀 수 있음.
-# 2026-11-26 실기(무게중심 뒤쪽, 3D 출력물 달기 전): 기본 걸음은 오른쪽으로 옆걸음 · 화면이 걸음마다 ±15~20칸 흔들림,
-# 이 걸음은 왼쪽으로 도는 버릇(초당 약 2.5°)이 있지만 흔들림이 작아 선을 가운데에 가장 잘 맞춤(T17). 쏠림은 선 따라가기의 쌓임이 메움
-GAIT = (150, 500, 40)
+# 2026-12-01 폼보드 맵(마찰 큼, 머리 3D 출력물 단 상태), 선 따라가기 보폭 60 · 5초: 150/500/40은 roll · pitch 흔들림(표준편차)
+# 약 16°, 이 걸음은 약 7°로 절반 아래. 높이 15 · 딛기 250~400 ms는 반복 오차(±3°) 안이라 공식 예제 값을 씀
+GAIT = (100, 300, 20)
 
 dog = MechDog()
 sonar = Hiwonder_IIC.I2CSonar(Hiwonder_IIC.IIC(1))
@@ -211,7 +211,7 @@ def c_gait(lift, touch, height):
     dog.set_gait_params(int(lift), int(touch), int(height))
 
 
-ARROWS = {"left": "<", "right": ">", "up": "^", "x": "X"}
+ARROWS = {"left": "<", "right": ">", "up": "^", "down": "v", "x": "X"}  # down: 뒤로 돌아가라 (서버 대피 안내)
 
 
 def c_led(mode, value=""):
