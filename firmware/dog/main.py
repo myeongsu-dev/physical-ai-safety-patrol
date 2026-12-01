@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.25.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.26.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -528,8 +528,13 @@ ROWS_KI = 3.0
 ROWS_I_DEG = 15.0
 ROWS_I_DECAY = 0.9
 ROWS_I_MAX = 6.0
-# 갈림길 돌기(R): TURN_MIN_DEG 넘게 돌았고 매 줄로 따라갈 선이 잡히면, 선 방향이 TURN_PHI_OK 안이거나 선이 옆으로 TURN_OFF_OUT 넘게
-# 밀렸을 때 바로 선 따라가기로 넘김. 보폭 30 · 조향 40 돌기는 앞으로도 걸어 선을 지나치므로 방향이 다 맞기를 기다리면 선이 화면 밖으로
+# 곡선은 미리 돎: 모듈이 2차로 맞춘 곡률 kappa(1/cm, 아래 구역 거리에서 접선 기준)만큼 걷는 속도 × kappa를 더 돎. 선 방향은 곡선에
+# 들어선 뒤에야 커져 늦었음: 집 바닥 왼쪽 급곡선(반지름 약 14 cm)에서 곡률은 선 방향보다 약 2초 먼저 커졌는데(11.6초 -0.018 → 13.2초
+# -0.06) 보드는 선 방향만 보고 조향 12~26에 머물다 놓침 (2026-12-02 r_R 녹화). 곧은 길에서는 95%가 0.015 안. 튀는 값은 ROWS_KAPPA_MAX로 자름
+ROWS_KAPPA_MAX = 0.1
+# 갈림길 돌기(R): TURN_MIN_DEG 넘게 돌았고 매 줄로 따라갈 선이 잡히면, 선 방향이 TURN_PHI_OK 안이면서 옆으로 TURN_OFF_OUT 안이거나,
+# 선이 도는 반대쪽으로 TURN_OFF_OUT 넘게 밀렸을 때 바로 선 따라가기로 넘김. 도는 쪽 앞에 멀리 있는 선은 더 돌아야 함 (같은 날 R 첫 시험:
+# 오른쪽으로 55° 돌았을 때 선이 몸과 나란하지만 오른쪽 6 cm라 그대로 넘겼다가 옆으로 메우며 놓침). 보폭 30 · 조향 40 돌기는 앞으로도 걸어 선을 지나치므로 방향이 다 맞기를 기다리면 선이 화면 밖으로
 # 빠짐 (2026-12-02 집 바닥 T자 오른쪽: 20° 안만 기다리니 121°까지 돌고 놓침 → 둘 중 하나면 68°에서 넘겨 따라가며 모두 약 88°).
 # TURN_MAX_DEG 넘게 돌아도 못 잡으면 멈추고 E|lost
 TURN_MIN_DEG = 40.0
@@ -599,11 +604,13 @@ def rows_rate(rs, v):
     if searching and abs(rs["phi"]) > ROWS_REACQ_DEG:
         return None
     tn = math.tan(math.radians(rs["phi"]))
-    yt = rs["a"] + tn * max(0.0, rs["top"] - ROWS_D0)  # 보이는 선 먼 끝의 옆 위치
+    k = clamp(rs["kappa"], ROWS_KAPPA_MAX)
+    L = max(0.0, rs["top"] - ROWS_D0)
+    yt = rs["a"] + tn * L + k / 2 * L * L  # 보이는 선 먼 끝의 옆 위치 (곡률 포함)
     if abs(yt) > ROWS_SIDE_CM:
         st["side"] = 1 if yt < 0 else -1
         st["geo"] = True
-    return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0)))
+    return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0) + k))
 
 
 def rows_integral(rs, dt):
@@ -680,7 +687,7 @@ def tick_follow(stride, amax):
         st["pivot"] = False
     if st["pivot"]:
         st["ia"] = 0.0
-        st["steer"] = a = st["side"] * PIVOT[1]
+        st["steer"] = a = (1 if rate > 0 else -1) * PIVOT[1]  # 필요한 도는 쪽 (예전 펌웨어는 side와 같음)
         dog.move(PIVOT[0], a)
         return
     st["steer"] = a = int(round(clamp(steer_for(rate), amax)))
@@ -708,7 +715,10 @@ def tick_turn(stride, angle):
         report("turn", e)
         return
     st["rs"], st["rs_t"] = rs, t
-    if rs is None or not rows_ok(rs) or (abs(rs["phi"]) > TURN_PHI_OK and abs(rs["a"]) < TURN_OFF_OUT):
+    if rs is None or not rows_ok(rs):
+        return
+    slid = rs["a"] * (1 if angle > 0 else -1) > TURN_OFF_OUT  # 왼쪽으로 돌 때 선이 오른쪽(+)으로 밀려 빠지는 중
+    if not slid and (abs(rs["phi"]) > TURN_PHI_OK or abs(rs["a"]) >= TURN_OFF_OUT):
         return
     send("E", time.ticks_diff(t, st["t0"]), "turn", r1(gyro["yaw"]))
     ms = time.ticks_diff(st["until"], t)

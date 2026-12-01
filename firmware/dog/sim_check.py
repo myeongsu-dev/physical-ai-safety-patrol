@@ -243,12 +243,12 @@ sonar_cm[0] = old_sonar
 
 
 # 매 줄 찾기 (0xB2, rowscan.h pack과 같은 형식)
-def rows(phi=0.0, a=0.0, n=60, fit=True, seen=True, flat=False, bx=80, top=30.0, branch=0, bd=0.0, bot=16.75):
+def rows(phi=0.0, a=0.0, n=60, fit=True, seen=True, flat=False, bx=80, top=30.0, branch=0, bd=0.0, bot=16.75, kappa=0.0):
     def s16(v):
         v = int(round(v)) & 0xFFFF
         return [v & 0xFF, v >> 8]
     f = (1 if seen else 0) | (2 if fit else 0) | (4 if flat else 0) | (8 if branch < 0 else 0) | (16 if branch > 0 else 0)
-    return bytes([0xB2, f, n, bx] + s16(a * 100) + s16(phi * 10) + s16(0) + [int(top * 4), int(bd * 4), 10, int(bot * 4), 1, 0])
+    return bytes([0xB2, f, n, bx] + s16(a * 100) + s16(phi * 10) + s16(kappa * 10000) + [int(top * 4), int(bd * 4), 10, int(bot * 4), 1, 0])
 def rfollow(**k):
     Cam.rows = rows(**k); clock[0] += 20; dt.tick_motion(); return moves[-1]
 def rrun(n=50, **k):
@@ -295,6 +295,12 @@ for _ in range(10):
 assert dt.st["ia"] == 0.0
 fresh(40); rrun(phi=30, a=1.5, n=100); assert abs(dt.st["ia"]) < 0.05                 # 곡선에서는 쌓지 않음
 fresh(); assert rrun() == (50, 0) and dt.st["ia"] == 0.0                              # 가운데 · 곧으면 그대로
+# 곡률만큼 미리 돎: 왼쪽으로 휘기 시작한 선(방향 -12°, 오른쪽 0.7 cm)은 곡률 -0.045이면 더 왼쪽으로, 튀는 값은 0.1에서 자름 (12-02 r_R 12.9초)
+fresh(40); m0 = rrun(phi=-12, a=0.7, n=60)
+fresh(40); m1 = rrun(phi=-12, a=0.7, kappa=-0.045, n=60)
+assert m1[1] > m0[1] + 8, (m0, m1)
+fresh(40); m2 = rrun(kappa=0.5, n=60); fresh(40); m3 = rrun(kappa=0.1, n=60)
+assert m2 == m3 and m3[1] < 0, (m2, m3)
 # 왼쪽으로 꺾이던 선이 U자 꼭대기에서 맞춤이 끊겨도(맨 아래 띠는 가운데보다 조금 오른쪽) 왼쪽으로 찾음 (2026-12-02 실기)
 fresh(40); rrun(phi=-50, a=0.5, n=20)
 for _ in range(25):
@@ -330,7 +336,8 @@ cmd("R", 30, -40, 50, 40, 15000)
 assert turn_to(-20, phi=5) == (30, -40) and dt.st["mode"] == "turn"                   # 40° 전
 assert turn_to(-50, phi=40, a=1.0) == (30, -40) and dt.st["mode"] == "turn"           # 아직 비스듬하고 선이 가운데
 assert turn_to(-60, phi=10, bot=26.0) == (30, -40) and dt.st["mode"] == "turn"         # 먼 곳에만 보이는 선
-sent.clear(); turn_to(-60, phi=26, a=-2.8)                                            # 선이 옆으로 밀림 → 따라가기
+assert turn_to(-55, phi=3, a=4.9) == (30, -40) and dt.st["mode"] == "turn"            # 나란하지만 도는 쪽(오른쪽) 앞 5 cm: 더 돎
+sent.clear(); turn_to(-60, phi=26, a=-2.8)                                            # 선이 반대쪽으로 밀림 → 따라가기
 assert dt.st["mode"] == "follow" and any("|turn|" in x for x in sent) and dt.st["side"] == -1, sent
 assert rfollow(phi=10)[0] == 50 and dt.st["until"] > clock[0]                          # 남은 시간만큼 F 보폭으로
 cmd("R", 30, 40, 50, 40, 15000)
