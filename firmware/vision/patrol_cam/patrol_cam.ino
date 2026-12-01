@@ -16,7 +16,7 @@
 //   NAME <모듈 이름> (호스트명 · mDNS · 직접 띄우는 Wi-Fi 이름, 저장됨, 다시 켜면 적용. 로봇마다 다르게: patrol-cam-a …),
 //   APPASS <8자 이상> (직접 띄우는 Wi-Fi 비밀번호, 비우면 열린 Wi-Fi), AP 0 · AP 1 (못 붙을 때 직접 띄우기 끄기 · 켜기),
 //   TXP <0.25dBm 단위, 8~84> (Wi-Fi 송신 세기, 저장됨. USB 없이 I2C 전원만이면 낮춰야 덜 끊김),
-//   OTAKEY <열쇠, 32자까지> (저장됨. 있으면 Wi-Fi로 굽기 POST /update 받음, 이름 없이 OTAKEY면 지움)
+//   OTAKEY <열쇠, 32자까지> (저장됨. 있으면 Wi-Fi로 굽기 POST /update · Wi-Fi 더하기 POST /wifi 받음, 이름 없이 OTAKEY면 지움)
 // 빌드·굽기는 firmware/vision/README.md
 #include <Arduino.h>
 #include <Wire.h>
@@ -395,6 +395,19 @@ static esp_err_t updateHandler(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// 키가 맞는지 (POST /update · /wifi)
+static bool keyOk(httpd_req_t *req, const char *what) {
+  char hdr[33] = "";
+  if (otaKey[0] && httpd_req_get_hdr_value_str(req, "X-Key", hdr, sizeof(hdr)) == ESP_OK && !strcmp(hdr, otaKey)) return true;
+  httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "key");
+  logLine("WARNING", "%s 거부: 키가 없거나 안 맞음", what);
+  return false;
+}
+
+static char netList[NET_MAX * 33 + 1] = "";  // 저장한 Wi-Fi 이름 줄마다 (GET /wifi, 웹 서버 작업이 String을 건드리지 않게)
+static char pendNet[100];                    // POST /wifi가 맡긴 "이름\t비밀번호" (loop()가 저장)
+static volatile bool netPending = false;
+
 // 저장한 Wi-Fi 목록 읽기 (예전 펌웨어의 ssid · pass 하나는 0번으로 옮김)
 static void loadNets() {
   if (!prefs.isKey("ssid0") && prefs.getString("ssid", "").length()) {
@@ -403,12 +416,15 @@ static void loadNets() {
     prefs.remove("ssid"); prefs.remove("pass");
   }
   netN = 0;
+  String names;
   for (int i = 0; i < NET_MAX; i++) {
     String sd = prefs.getString(("ssid" + String(i)).c_str(), "");
     if (!sd.length()) continue;
     netSsid[netN] = sd;
     netPass[netN++] = prefs.getString(("pass" + String(i)).c_str(), "");
+    names += sd + "\n";
   }
+  strlcpy(netList, names.c_str(), sizeof(netList));
 }
 
 // 새 Wi-Fi를 맨 앞에 (같은 이름은 지우고), 빈 이름이면 모두 지움
@@ -423,6 +439,33 @@ static void saveNet(const String &ssid, const String &pass) {
     prefs.putString(("pass" + String(i)).c_str(), i < n ? ps[i] : "");
   }
   loadNets();
+}
+
+// Wi-Fi로 Wi-Fi 더하기: POST /wifi (헤더 X-Key, 본문 "이름\t비밀번호"). 목록 맨 앞에 저장만 하고 지금 연결은 그대로
+// (못 붙는 이름이어도 끊기지 않게, 다음에 다시 붙을 때부터 씀). 저장은 loop()가 함(wifiTick이 목록을 읽는 중에 바꾸지 않게).
+// 다 지우기는 USB WIFI로만. GET /wifi는 저장한 이름 목록
+static esp_err_t wifiHandler(httpd_req_t *req) {
+  if (!keyOk(req, "wifi")) return ESP_FAIL;
+  char body[sizeof(pendNet)] = "";
+  int len = req->content_len, n = len > 0 && len < (int)sizeof(body) ? httpd_req_recv(req, body, len) : -1;
+  char *tab = n == len ? (char *)memchr(body, '\t', n) : NULL;
+  if (!tab || tab == body || tab - body > 32 || n - (tab - body) - 1 > 64) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body: ssid<TAB>password (32/64 bytes)");
+    return ESP_FAIL;
+  }
+  if (netPending) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "busy");
+    return ESP_FAIL;
+  }
+  memcpy(pendNet, body, n + 1);
+  netPending = true;
+  return httpd_resp_sendstr(req, "ok");
+}
+
+static esp_err_t wifiListHandler(httpd_req_t *req) {
+  if (!keyOk(req, "wifi")) return ESP_FAIL;
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_sendstr(req, netList);
 }
 
 // ---------- ArUco ----------
@@ -477,10 +520,15 @@ static void startHttpd() {
   up.uri = "/update"; up.method = HTTP_POST; up.handler = updateHandler;
   httpd_uri_t mk = {};
   mk.uri = "/marker"; mk.method = HTTP_GET; mk.handler = markerHandler;
+  httpd_uri_t wf = {}, wl = {};
+  wf.uri = "/wifi"; wf.method = HTTP_POST; wf.handler = wifiHandler;
+  wl.uri = "/wifi"; wl.method = HTTP_GET; wl.handler = wifiListHandler;
   if (httpd_start(&httpd, &c) == ESP_OK) {
     httpd_register_uri_handler(httpd, &u);
     httpd_register_uri_handler(httpd, &up);
     httpd_register_uri_handler(httpd, &mk);
+    httpd_register_uri_handler(httpd, &wf);
+    httpd_register_uri_handler(httpd, &wl);
   }
 }
 
@@ -601,6 +649,13 @@ void loop() {
   static String line;
   static uint32_t t0 = millis(), f0 = 0, mf0 = 0;
   wifiTick();
+  if (netPending) {  // POST /wifi가 맡긴 것
+    char *tab = strchr(pendNet, '\t');
+    *tab = 0;
+    saveNet(pendNet, tab + 1);
+    netPending = false;
+    logLine("INFO", "wifi 저장 (Wi-Fi로): %s, 모두 %d개", netSsid[0].c_str(), netN);
+  }
   while (Serial.available()) {
     char ch = Serial.read();
     if (ch != '\n') { if (line.length() < 120) line += ch; continue; }
