@@ -94,19 +94,78 @@ def check_parts():
 
 
 def check_reporter(spool):
+    """이벤트는 사진 없이 먼저, 사진은 뒤에 POST /photos (robot, ts_ms)로. 이벤트 · 사진 줄 모두 다시 켜도 남음"""
+    import sys
+    import threading
+    import types
+
+    from edge.reporter import PHOTO_RETRIES
+
     r = Reporter("B", spool_dir=spool)
     r.report_event("obstacle", jpeg=SOI + b"p" + EOI, marker=14, sonar_cm=12, person=False)
     assert Reporter("B", spool_dir=spool).outbox, "다시 켜도 쌓인 이벤트가 남아야 함"
+    assert r.flush_one(publish=lambda t, p: False) is False and r.outbox and not r.photos   # 끊김 → 남음
     sent = []
-    assert r.flush_one(publish=lambda t, p: True, upload=lambda n: None) is False  # 사진 실패 → 다음에 다시
-    assert r.flush_one(publish=lambda t, p: False, upload=lambda n: "/photos/" + n) is False  # 끊김
-    assert r.outbox, "못 보냈으면 남아 있어야 함"
-    while r.outbox:
-        r.flush_one(publish=lambda t, p: sent.append((t, protocol.unpack(p))) or True, upload=lambda n: "/photos/" + n)
+    assert r.flush_one(publish=lambda t, p: sent.append((t, protocol.unpack(p))) or True) is True
     t, msg = sent[-1]
-    assert t == "potent/B/event" and msg["type"] == "obstacle" and msg["photo"].startswith("/photos/B_")
-    assert not any(k.startswith("_") for k in msg)
-    assert not Reporter("B", spool_dir=spool).outbox
+    assert t == "potent/B/event" and msg["type"] == "obstacle" and msg["photo"] is None, msg   # 사진 기다리지 않음
+    assert isinstance(msg["ts_ms"], int) and not any(k.startswith("_") for k in msg)
+    assert not r.outbox and r.photos == [{"file": r.photos[0]["file"], "ts_ms": msg["ts_ms"], "tries": 0}], r.photos
+    name = r.photos[0]["file"]
+    assert name.startswith("B_") and Reporter("B", spool_dir=spool).photos, "다시 켜도 올릴 사진이 남아야 함"
+
+    # 사진: 실패하면 다시, 성공하면 robot + ts_ms로 올라가고 줄에서 빠짐
+    assert r.upload_one(upload=lambda n, ts: None) is False and r.photos[0]["tries"] == 1
+    assert Reporter("B", spool_dir=spool).photos[0]["tries"] == 1
+    got = []
+    assert r.upload_one(upload=lambda n, ts: got.append((n, ts)) or "/photos/" + n) is True
+    assert got == [(name, msg["ts_ms"])] and not r.photos and not Reporter("B", spool_dir=spool).photos
+
+    # PHOTO_RETRIES번 실패하면 포기 (이벤트는 이미 감)
+    r.report_event("helmet", jpeg=SOI + b"h" + EOI, marker=3)
+    r.flush_one(publish=lambda t, p: True)
+    results = [r.upload_one(upload=lambda n, ts: None) for _ in range(PHOTO_RETRIES)]
+    assert results == [False] * (PHOTO_RETRIES - 1) + [True] and not r.photos, results
+
+    # 보내는 스레드: 사진이 밀려 있어도 이벤트가 먼저
+    order = []
+    r.photos = [{"file": "x.jpg", "ts_ms": 1, "tries": 0}]
+    r.outbox = [{"type": "helmet"}]
+    r.connected = True
+    r.flush_one = lambda: (order.append("event"), r.outbox.clear(), True)[-1]
+    r.upload_one = lambda: (order.append("photo"), r.photos.clear(), r._closing.set(), True)[-1]
+    th = threading.Thread(target=r._flush_loop, daemon=True)
+    th.start()
+    th.join(2)
+    assert order == ["event", "photo"], order
+
+    # 실제 올리기: form에 robot · ts_ms, 응답 {"url", "event"}. 사진 파일이 없으면 다시 하지 않음
+    calls = []
+
+    class Resp:
+        text = '{"url": "/photos/B_1.jpg", "event": 12}'
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"url": "/photos/B_1.jpg", "event": 12}
+
+    fake = types.SimpleNamespace(post=lambda url, files=None, data=None, timeout=None: calls.append((url, data)) or Resp())
+    saved = sys.modules.get("requests")
+    sys.modules["requests"] = fake
+    try:
+        r2 = Reporter("B", spool_dir=spool / "up")
+        (r2.photo_dir / "B_1.jpg").write_bytes(SOI + EOI)
+        assert r2._upload("B_1.jpg", 1763343312456) == "/photos/B_1.jpg"
+        assert calls[-1] == (r2.server_url + "/photos", {"robot": "B", "ts_ms": "1763343312456"}), calls
+        assert r2._upload("B_1.jpg") == "/photos/B_1.jpg" and calls[-1][1] == {"robot": "B"}   # 예전 spool
+        assert r2._upload("없는파일.jpg", 1) == "missing" and len(calls) == 2
+    finally:
+        if saved is None:
+            sys.modules.pop("requests", None)
+        else:
+            sys.modules["requests"] = saved
 
 
 def make(spool, model=None, temp=25.0):
@@ -141,7 +200,8 @@ def check_agent(spool):
     run(ag, clock, 1.2)
     assert ag.status == "patrol" and ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS) in dog.sent
     assert states[-1]["battery"] == 50 and states[-1]["sonar_cm"] == 50.0 and states[-1]["version"] == "test"
-    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold", "health"}
+    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold",
+                               "alive_ts_ms", "alive_hold_ms", "health"}
 
     # 마커: 새 마커를 읽으면 1초를 기다리지 않고 state를 바로 보냄. 같은 마커가 다시 와도 더 보내지 않음
     run(ag, clock, 0.5)
@@ -271,6 +331,8 @@ def check_messages(spool):
     got = []
     while not r.inbox.empty():
         got.append(r.inbox.get())
+    rx = got[-1][1].pop("_rx", None)   # 받은 시각 (state alive_hold_ms)
+    assert isinstance(rx, float), got
     assert got == [("cmd", {"cmd": "patrol", "role": "A"}), ("mode", {"mode": "normal"}),
                    ("alive", {"ts": 1, "mode": "normal"})], got
 
@@ -612,7 +674,7 @@ def check_health(spool):
     assert set(h) == {"board", "cam", "model", "thermo", "pi", "web", "floor_web"}, h
     assert h["board"]["ok"] is True and h["board"]["version"] and h["board"]["age_s"] <= config.BOARD_OK_S
     assert h["cam"]["ok"] is True and h["thermo"]["ok"] is True and h["model"]["ready"] is False
-    assert set(h["pi"]) == {"cpu_temp_c", "cpu_pct", "mem_pct", "undervolt", "throttled"}
+    assert set(h["pi"]) == {"cpu_temp_c", "cpu_pct", "mem_pct", "undervolt", "throttled", "loop_ms"}
     assert h["web"] is None or h["web"].startswith("http://"), h["web"]
     assert protocol.unpack(protocol.pack(states[-1]))["health"] == h   # MQTT로 그대로 감
     assert all("health" in s for s in states), "매초 state마다 health"
@@ -748,6 +810,102 @@ def check_turn(spool):
     assert ag.turn["name"] == "left" and ag.status == "dock"
 
 
+def check_logs(d):
+    """기록 설정: 루트 WARNING · edge INFO, 남의 INFO는 안 남음, 파일에 날짜 · 밀리초 · 파일:줄, 크기 차면 돌려 씀"""
+    import logging
+    import re
+
+    from edge import logs
+
+    root = logging.getLogger()
+    saved = (root.level, list(root.handlers), logging.getLogger("edge").level)
+    logging.disable(logging.NOTSET)
+    fh = None
+    try:
+        fh = logs.setup(False, Path(d) / "sub" / "edge-agent.log", max_mb=0.001, backups=2)   # 약 1KB마다 돌림
+        root.handlers = [fh]                       # 화면에는 안 찍게
+        assert root.level == logging.WARNING and logging.getLogger("edge").getEffectiveLevel() == logging.INFO
+        logging.getLogger("edge.test").info("기록 시험 edge")
+        logging.getLogger("ultralytics").info("남의 INFO")
+        logging.getLogger("edge.test").debug("DEBUG는 -v일 때만")
+        fh.flush()
+        text = Path(fh.baseFilename).read_text(encoding="utf-8")
+        assert "기록 시험 edge" in text and "남의 INFO" not in text and "DEBUG는" not in text, text
+        assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} INFO edge\.test selfcheck\.py:\d+ ", text), text
+        for i in range(60):
+            logging.getLogger("edge.test").warning("돌려 쓰기 %d", i)
+        fh.flush()
+        names = sorted(f.name for f in (Path(d) / "sub").iterdir())
+        assert names == ["edge-agent.log", "edge-agent.log.1", "edge-agent.log.2"], names
+    finally:
+        if fh:
+            fh.close()
+        root.setLevel(saved[0])
+        root.handlers = saved[1]
+        logging.getLogger("edge").setLevel(saved[2])
+        logging.disable(logging.WARNING)
+
+
+def check_latency(spool):
+    """지연 측정 값: F → ok (ack_ms), D 간격 (d_gap_ms), 추론 (model.ms), 반복 (loop_ms), 서버 신호 왕복, event ts_ms, 이벤트 바로 보내기"""
+    import threading
+    import time
+
+    from edge.dog_link import DGap
+
+    ag, dog, th, clock, events, states = make(spool, model=Det1([]))
+    ag.model.ms = 41.27
+    st = ag.state()
+    assert st["alive_ts_ms"] is None and st["alive_hold_ms"] is None and st["health"]["board"]["ack_ms"] is None
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 1.2)
+    h = states[-1]["health"]
+    assert h["board"]["ack_ms"] == 100, h["board"]          # 보낸 다음 걸음(0.1초)에 ok 처리
+    assert h["model"]["ms"] == 41.3 and isinstance(h["pi"]["loop_ms"], float), h
+    assert isinstance(h["board"]["d_gap_ms"], int), h["board"]
+
+    # 서버 신호: ts(초)만 오면 × 1000, ts_ms가 오면 그대로. hold는 MQTT에서 받은 뒤 state까지
+    ag.reporter.inbox.put(("alive", {"ts": 1763343312.4, "mode": "normal", "_rx": time.monotonic() - 0.25}))
+    run(ag, clock, 1.1)
+    assert states[-1]["alive_ts_ms"] == 1763343312400 and 250 <= states[-1]["alive_hold_ms"] < 2000, states[-1]
+    ag.reporter.inbox.put(("alive", {"ts": 1, "ts_ms": 1763343312456, "mode": "normal"}))
+    run(ag, clock, 1.1)
+    assert states[-1]["alive_ts_ms"] == 1763343312456
+
+    # D 간격: 받는 시각 기준, 최근 window초 중 가장 긴 것
+    g = DGap(window=5.0, clock=lambda: 0.0)
+    for t in (0.0, 0.05, 0.1, 0.4, 0.45):
+        g.note(t)
+    assert g.max_ms(0.5) == 300 and g.max_ms(5.42) == 50 and g.max_ms(100) is None
+
+    # 반복: 오래 걸린 step이 loop_ms에 잡힘
+    slow = ag._thermo
+    ag._thermo = lambda now: (time.sleep(0.03), slow(now))
+    run(ag, clock, 0.1)
+    ag._thermo = slow
+    assert ag.loop_ms_max() >= 30, ag.loop_ms_max()
+
+    # event ts_ms
+    e = protocol.event("helmet", marker=3)
+    assert e["ts"] == e["ts_ms"] // 1000 and isinstance(e["ts_ms"], int)
+
+    # 보낼 이벤트가 생기면 보내는 스레드가 바로 깸 (0.3초씩 자지 않음)
+    r = Reporter("B", spool_dir=spool / "wake")
+    r.connected = True
+    sent = threading.Event()
+    r.flush_one = lambda: (r.outbox.clear(), sent.set(), True)[-1]
+    th_ = threading.Thread(target=r._flush_loop, daemon=True)
+    th_.start()
+    time.sleep(0.05)                 # 스레드가 빈 통을 보고 기다리는 중
+    t0 = time.perf_counter()
+    r.report_event("helmet", marker=3)
+    assert sent.wait(0.5), "이벤트를 안 보냄"
+    assert time.perf_counter() - t0 < 0.2, time.perf_counter() - t0
+    r.stop()
+    th_.join(1)
+    assert not th_.is_alive()
+
+
 if __name__ == "__main__":
     import logging
 
@@ -762,4 +920,6 @@ if __name__ == "__main__":
         check_server(Path(d) / "s")
         check_health(Path(d) / "h")
         check_web(Path(d) / "w")
+        check_logs(Path(d) / "l")
+        check_latency(Path(d) / "lat")
     print("edge ok")

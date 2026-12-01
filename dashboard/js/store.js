@@ -45,6 +45,9 @@ export function setServer(store, status, now = Date.now()) {
 }
 
 // 서버 메시지 하나를 반영한다
+// 과열(heat)은 온도 센서가 없어 빼기로 함 (팀 결정 12/01). 예전 서버 · Pi가 보내도 화면에 넣지 않는다
+export const DROPPED_TYPES = ["heat"];
+
 export function apply(store, msg, now = Date.now()) {
   if (msg.kind === "state") {
     store.robots[msg.robot] = msg;
@@ -77,6 +80,7 @@ export function apply(store, msg, now = Date.now()) {
     if (msg.active) store.linkAlerts[msg.robot] = { ...msg, since: store.linkAlerts[msg.robot]?.since ?? now };
     else delete store.linkAlerts[msg.robot];
   } else if (msg.kind === "event") {
+    if (DROPPED_TYPES.includes(msg.type)) return;
     if (msg.checked) store.events.delete(msg.id);
     else store.events.set(msg.id, msg);
     remember(store, msg);
@@ -103,7 +107,7 @@ function remember(store, msg) {
 export function loadHistory(store, list) {
   if (!Array.isArray(list)) return;
   for (const e of list) {
-    if (!e || typeof e.id !== "number") continue;
+    if (!e || typeof e.id !== "number" || DROPPED_TYPES.includes(e.type)) continue;
     const prev = store.history.get(e.id);
     const keep = prev?.event.checked && !e.checked;
     store.history.set(e.id, {
@@ -123,7 +127,7 @@ function pick(o, keys) {
 // 정탐률: 해제한 경보 중 실제였던(오탐이 아닌) 비율. 경보 종류별과 전체.
 // 로봇이 놓친 위험은 경보가 없어서 셀 수 없다. 그래서 "정확도"가 아니라 정탐률이다.
 // 화면이 가진 경보 이력(서버에서 꺼내 온 것 포함)만 센다. 안전모 미착용은 뺀다 (현장 음성 안내만, 대시보드에 안 보임)
-export const STAT_TYPES = ["obstacle", "floor_object", "heat", "flame"];
+export const STAT_TYPES = ["obstacle", "floor_object", "flame"];
 export function alarmStats(store) {
   const rows = Object.fromEntries(STAT_TYPES.map((t) => [t, { type: t, closed: 0, falseAlarm: 0 }]));
   for (const { event: e } of store.history.values()) {
@@ -175,15 +179,15 @@ export function robotOnline(store, name, now = Date.now()) {
 // 안전 현황 (README "안전 현황")
 //   화재: 대피 모드. 관리자가 불꽃 감지 팝업의 "화재 확정"으로 대피 모드로 바꾼다 (교차 확인은 하지 않기로 함).
 //         대피 모드가 되기 전에는 화재라고 하지 않는다
-//   주의: 해제 안 된 통로 차단 · 밟힘 주의 · 과열 · 불꽃 감지 경보가 있거나, 끊긴 로봇이 있음.
+//   주의: 해제 안 된 통로 차단 · 밟힘 주의 · 불꽃 감지 경보가 있거나, 끊긴 로봇이 있음.
 //         불꽃 감지(flame)는 관리자가 화재로 확정하기 전이다
 //   안전: 그 밖
 // 안전모 미착용(helmet)은 현장 음성 안내만 하고 대시보드에는 보여 주지 않는다 (팀 결정). 서버는 보내지만 화면이 거른다.
 // 서버가 끊겨 있으면 지금 상태를 알 수 없으므로 level은 "unknown"
 export function safetySummary(store, now = Date.now()) {
-  const counts = { heat: 0, obstacle: 0, floor: 0 }; // 과열·불꽃 감지, 통로 차단, 밟힘 주의
+  const counts = { flame: 0, obstacle: 0, floor: 0 }; // 불꽃 감지, 통로 차단, 밟힘 주의
   for (const e of store.events.values()) {
-    if (e.type === "flame" || e.type === "heat") counts.heat += 1;
+    if (e.type === "flame") counts.flame += 1;
     else if (e.type === "obstacle") counts.obstacle += 1;
     else if (e.type === "floor_object") counts.floor += 1;
   }
@@ -192,7 +196,7 @@ export function safetySummary(store, now = Date.now()) {
   let level = "safe";
   if (store.server !== "open") level = "unknown";
   else if (store.mode === "evacuate") level = "fire";
-  else if (counts.heat || counts.obstacle || counts.floor || offline) level = "caution";
+  else if (counts.flame || counts.obstacle || counts.floor || offline) level = "caution";
 
   return { level, mode: store.mode, counts, offline };
 }
@@ -290,7 +294,7 @@ export function connectionSummary(store, now = Date.now()) {
 //
 // 아직 로봇에 안 붙은 장치: false가 와도 문제로 보지 않고 "아직 없음"으로 흐리게 보여 준다.
 // 실제로 붙이면 여기서 지우면 된다 (그때부터 false면 경고 색)
-export const HEALTH_NOT_YET = ["model", "thermo"];
+export const HEALTH_NOT_YET = ["model"];
 
 // 보드 마지막 오류. edge는 dog_link.last_error 튜플을 그대로 보내 배열(["F", "비전 모듈 없음"])로 오고,
 // 문서 예시 · 가짜 서버는 문자열이다. 배열이면 빈 칸을 빼고 띄어 써서 "F 비전 모듈 없음"으로
@@ -304,7 +308,6 @@ const HEALTH_PARTS = [
   ["board", (h) => h.board?.ok, "보드", (h) => (boardError(h.board?.error) ? `보드 응답 없음 (마지막 오류 ${boardError(h.board.error)})` : "보드 응답 없음")],
   ["cam", (h) => h.cam?.ok, "카메라", () => "카메라 영상 끊김"],
   ["model", (h) => h.model?.ready, "AI 모델", () => "AI 모델 없음"],
-  ["thermo", (h) => h.thermo?.ok, "온도 센서", () => "온도 센서 안 읽힘"],
 ];
 
 // 로봇이 보낸 주소는 http(s)로 시작할 때만 링크로 쓴다 (javascript: 같은 것 막기)
@@ -313,9 +316,23 @@ export function safeLink(url) {
 }
 
 // { problems: [문구], notYet: [이름], pi: ["46.9°C", "CPU 23%", "메모리 41%"] (없으면 []), web, floorWeb } 또는 null (health 없음)
+// 응답 시간 (공통 약속: 서버가 state에 rtt_ms, Pi가 health에 board.age_s · board.ack_ms · pi.loop_ms · model.ms).
+// 진단 정보에 숫자로 보여 주고, 기준을 넘으면 상태 문제처럼 주황 줄과 한 줄 문구.
+// 기준값은 실기 숫자를 보고 정한다. 여기 없는 칸은 숫자만 보여 주고 경고하지 않는다
+export const TIMING_LIMITS = { rtt_ms: 500 };
+const TIMING_PARTS = [
+  // [칸, 값을 꺼내는 함수, 이름, 화면 글자, 넘었을 때 문구]
+  ["rtt_ms", (m) => m.rtt_ms, "서버 왕복", (v) => `${Math.round(v)}ms`, (v) => `서버 응답 느림 (왕복 ${Math.round(v)}ms)`],
+  ["board.age_s", (m) => m.health?.board?.age_s, "보드 값", (v) => `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)}초 전`, (v) => `보드 값이 늦음 (${Math.round(v * 10) / 10}초 전)`],
+  ["board.ack_ms", (m) => m.health?.board?.ack_ms, "보드 응답", (v) => `${Math.round(v)}ms`, (v) => `보드 응답 느림 (${Math.round(v)}ms)`],
+  ["pi.loop_ms", (m) => m.health?.pi?.loop_ms, "Pi 한 바퀴", (v) => `${Math.round(v)}ms`, (v) => `Pi 처리 느림 (한 바퀴 ${Math.round(v)}ms)`],
+  ["model.ms", (m) => m.health?.model?.ms, "추론", (v) => `${Math.round(v)}ms`, (v) => `추론 느림 (${Math.round(v)}ms)`],
+];
+
 export function robotHealth(msg) {
-  const h = msg?.health;
-  if (!h || typeof h !== "object") return null;
+  const hasRtt = typeof msg?.rtt_ms === "number";
+  const h = msg?.health && typeof msg.health === "object" ? msg.health : hasRtt ? {} : null;
+  if (!h) return null;
   const problems = [], notYet = [];
   for (const [part, ok, name, text] of HEALTH_PARTS) {
     if (ok(h) !== false) continue; // 칸이 없거나 true면 문제 아님
@@ -332,5 +349,13 @@ export function robotHealth(msg) {
     num(p.cpu_pct) ? `CPU ${Math.round(p.cpu_pct)}%` : null,
     num(p.mem_pct) ? `메모리 ${Math.round(p.mem_pct)}%` : null,
   ].filter(Boolean);
-  return { problems, notYet, pi, web: safeLink(h.web), floorWeb: safeLink(h.floor_web) };
+  const timing = [];
+  for (const [key, get, name, text, slow] of TIMING_PARTS) {
+    const v = get(msg);
+    if (!num(v)) continue; // 아직 안 보내는 칸은 숨김
+    const over = num(TIMING_LIMITS[key]) && v > TIMING_LIMITS[key];
+    if (over) problems.push(slow(v));
+    timing.push({ name, text: text(v), over });
+  }
+  return { problems, notYet, pi, timing, web: safeLink(h.web), floorWeb: safeLink(h.floor_web) };
 }

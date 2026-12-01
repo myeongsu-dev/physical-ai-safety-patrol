@@ -94,8 +94,8 @@ class Detector:
                 log.warning("%s 모델 클래스가 약속(%s)과 다름: %s → 판정은 모델의 이름으로 함",
                             name, " · ".join(f"{i} {c}" for i, c in enumerate(CLASSES)),
                             ", ".join(f"{i}번 {m!r}(기대 {c!r})" for i, c, m in bad))
-        except Exception as e:
-            log.warning("%s 모델 불러오기 실패: %s", name, e)
+        except Exception:
+            log.exception("%s 모델 불러오기 실패 (%s)", name, self.path)
 
     @property
     def ready(self):

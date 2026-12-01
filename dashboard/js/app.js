@@ -34,7 +34,8 @@ const ROBOT_STATUS_TEXT = {
   idle: "대기",
   patrol: "순찰",
   blocked: "막힘 정지",
-  heat_check: "과열 확인",
+  // 과열 확인(heat_check)은 뺐지만 엣지 · 서버 가짜 로봇이 정리하기 전까지 올 수 있어 영어 그대로 안 보이게
+  heat_check: "멈춰서 확인 중",
   go: "출동",
   guide: "대피 안내",
   dock: "복귀",
@@ -45,18 +46,17 @@ const ROBOT_STATUS_TEXT = {
 // 화재는 관리자가 사진이나 현장을 보고 불꽃 감지 팝업의 "화재 확정" 버튼으로 정한다 (대피 모드로 바꿈)
 const ALERT_TEXT = {
   flame: ["불꽃 감지", "fire"],
-  heat: ["과열", "fire"],
   obstacle: ["통로 차단", "warn"],
   floor_object: ["밟힘 주의", "warn"],
   helmet: ["안전모 미착용", "warn"], // 기록 탭 안전모 칸에서 눌러 볼 때만 (팝업 · 경보음 · 경보 목록에는 안 나옴)
 };
 
 // 경보 알림 방식 (README "경보", 관리자 화면)
-//   통로 차단 · 밟힘 주의 · 과열 · 불꽃 감지: 팝업 + 경보음 (종류별 소리, js/sound.js)
+//   통로 차단 · 밟힘 주의 · 불꽃 감지: 팝업 + 경보음 (종류별 소리, js/sound.js)
 //   불꽃 감지 소리와 대피 소리는 "경보음 끄기" 상태여도 난다 (FORCE_SOUND)
 //   화재(대피 모드): 맨 위 빨간 띠 + 경보음 반복. 관리자가 "경보음 멈춤"을 누르거나 대피가 풀리면 멈춤
 // 기본 화면은 새 경보에 팝업 · 경보음이 없고, 요약 칸이나 최근 경보를 누를 때만 위치 팝업
-const POPUP_TYPES = ["obstacle", "floor_object", "heat", "flame"];
+const POPUP_TYPES = ["obstacle", "floor_object", "flame"];
 const FORCE_SOUND = ["flame", "evacuate"];
 function playAlarm(type) {
   return alarm.play(type, { force: FORCE_SOUND.includes(type) });
@@ -141,12 +141,11 @@ function renderSafety(serverOpen, now) {
 // ---------- 요약 줄 (지도 위) ----------
 // 관리자 화면: 로봇 3칸(순찰 중 · 충전 스테이션 · 확인 필요) + 경보 4칸. 기본 화면: 경보 4칸.
 // 로봇 3칸은 4대를 나눠 담는다: 충전 스테이션에서 대기, 확인 필요(길 중간에 멈춤 · 연결 끊김), 나머지는 순찰 중
-// (순찰 · 출동 · 복귀 · 과열 확인 · 막힘 정지 · 대피 안내). 충전 중인지는 서버가 알려 주지 않아 "충전 스테이션"으로 센다.
+// (순찰 · 출동 · 복귀 · 막힘 정지 · 대피 안내). 충전 중인지는 서버가 알려 주지 않아 "충전 스테이션"으로 센다.
 // 경보 칸은 해제 안 된 경보 수. 1건 이상이면 색이 바뀌고, 누르면 팝업(여러 건이면 목록에서 고름)
 const KPI_ALERTS = [
   ["obstacle", "warn"],
   ["floor_object", "warn"],
-  ["heat", "bad"],
   ["flame", "bad"],
 ];
 let kpiKey = "";
@@ -261,7 +260,8 @@ function healthHtml(h) {
   ].filter(Boolean);
   // 항목마다 span: 카드가 좁으면 "·" 사이에서만 줄이 바뀐다
   const items = (list) => list.map((x) => `<span>${esc(x)}</span>`).join(" · ");
-  return `${h.pi.length ? `<div class="health-pi">Pi ${items(h.pi)}</div>` : ""}${
+  const timing = h.timing.map((t) => `<span${t.over ? ' class="over"' : ""}>${esc(t.name)} ${esc(t.text)}</span>`).join(" · ");
+  return `${timing ? `<div class="health-pi health-timing">응답 ${timing}</div>` : ""}${h.pi.length ? `<div class="health-pi">Pi ${items(h.pi)}</div>` : ""}${
     h.notYet.length ? `<div class="health-notyet"><span>아직 없음:</span> ${items(h.notYet)}</div>` : ""}${
     links.length ? `<div class="health-links">${links.join("")}</div>` : ""}`;
 }
@@ -355,6 +355,7 @@ async function resumeRobot(robot) {
     if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
     // 로봇이 실제로 풀렸는지는 다음 state(hold)로 보인다
   } catch (err) {
+    console.error("다시 출발 실패", robot, err);
     resume.error = { robot, text: `다시 출발을 보내지 못했습니다 (${err.message})` };
   } finally {
     resume.pending.delete(robot);
@@ -412,7 +413,7 @@ const PER_PAGE = 10; // 경보 이력 · 안전모 기록 한 쪽에 보이는 �
 // status: idle · loading · done · none(GET /events가 없는 예전 서버) · error
 const past = { status: "idle", more: false, error: null };
 const hist = { type: "all", page: 0 }; // 경보 이력: 거른 종류, 보고 있는 쪽
-const HIST_TYPES = [["all", "전체"], ["obstacle", "통로 차단"], ["floor_object", "밟힘 주의"], ["heat", "과열"], ["flame", "불꽃 감지"]];
+const HIST_TYPES = [["all", "전체"], ["obstacle", "통로 차단"], ["floor_object", "밟힘 주의"], ["flame", "불꽃 감지"]];
 let historyKey = "";
 
 // 쪽 번호 (경보 이력 · 안전모 기록). attr: 누를 때 쓰는 data 이름. 첫 쪽, 끝 쪽, 지금 쪽 앞뒤만 번호, 나머지는 …
@@ -458,6 +459,7 @@ async function loadPast(before = null) {
     past.more = Array.isArray(list) && list.length === PAST_PAGE;
     past.status = "done";
   } catch (err) {
+    console.error("지난 경보 받기 실패", err);
     past.status = "error";
     past.error = `지난 경보를 받지 못했습니다 (${err.message})`;
   } finally {
@@ -550,9 +552,10 @@ function whenText(ts) {
 function historyRow(h) {
   const e = h.event;
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
-  // 해제 시각은 서버가 알려 줄 때만 (checked_at, PR #23)
+  // 해제 시각은 서버가 알려 줄 때만 (checked_at, PR #23).
+  // 상태와 시각을 각각 span으로 묶어(css: 줄바꿈 안 함) 칸이 좁으면 "오탐으로 / 해제"가 아니라 둘 사이에서만 줄이 바뀐다
   const state = h.event.checked
-    ? closedText(e) + (typeof e.checked_at === "number" ? ` <span>${whenText(e.checked_at)}</span>` : "")
+    ? `<span>${closedText(e)}</span>` + (typeof e.checked_at === "number" ? ` <span>${whenText(e.checked_at)}</span>` : "")
     : "해제 전";
   return `<tr>
     <td><button type="button" class="row-btn" data-alert="${e.id}">${e.ts ? whenText(e.ts) : "-"}</button></td>
@@ -586,14 +589,16 @@ function renderEvacActions(evacuate) {
   }
   // 순서: 대피 지도 보기(가장 먼저) · 경보음 멈춤 · 대피 해제(작게, 맨 끝). 대피 해제는 한 번 더 확인한다
   // 경보 팝업이 떠 있으면 "대피 지도 보기"가 팝업을 잠시 내려 지도를 보여 주고, "경보 팝업 다시 보기"로 되돌린다
-  let html = alertState.mapPeek && waiting
-    ? `<button type="button" class="evac-btn main" data-evac-map="back">경보 팝업 다시 보기 (${waiting}건)</button>`
-    : `<button type="button" class="evac-btn main" data-evac-map="show">대피 지도 보기</button>`;
+  // 확인 단계에서는 묻는 말과 대피 해제 · 취소만 (좁은 화면에서 띠가 높아지지 않게). 울리는 중이면 경보음 멈춤은 남김
+  let html = evac.confirming && !evac.pending ? ""
+    : alertState.mapPeek && waiting
+      ? `<button type="button" class="evac-btn main" data-evac-map="back">경보 팝업 다시 보기 (${waiting}건)</button>`
+      : `<button type="button" class="evac-btn main" data-evac-map="show">대피 지도 보기</button>`;
   if (ringing) html += `<button type="button" class="evac-btn" data-evac-mute="1">경보음 멈춤</button>`;
   if (evac.pending) {
     html += `<button type="button" class="evac-btn minor" disabled>보내는 중</button>`;
   } else if (evac.confirming) {
-    html += `<span class="evac-confirm">현장 안전을 확인했나요? 대피를 해제하면 평상시로 돌아갑니다.</span>
+    html += `<span class="evac-confirm">현장 안전을 확인했나요?</span>
       <button type="button" class="evac-btn sure" data-evac="1" data-sure="1">대피 해제</button>
       <button type="button" class="evac-btn minor" data-evac-cancel="1">취소</button>`;
   } else {
@@ -678,6 +683,7 @@ async function releaseEvac(sure) {
   try {
     if (await sendNormal()) await releaseFlames();
   } catch (err) {
+    console.error("대피 해제 실패", err);
     evac.error = `대피 해제를 보내지 못했습니다 (${err.message})`;
   } finally {
     evac.pending = false;
@@ -699,19 +705,13 @@ async function sendNormal() {
   return mode === "normal";
 }
 
-// 같은 화재로 보는 과열: 열린 불꽃 감지와 같은 마커이고 시각이 FIRE_LINK_SEC 안.
-// 서버 과열 교차 확인은 두 번째 로봇 보고를 90초(server/events.py CHECK_TIMEOUT_S)까지 기다리므로 여유를 둬 2분
-const FIRE_LINK_SEC = 120;
+// 열려 있는 불꽃 감지 경보 (대피 해제 때 같이 닫고, 대피 경로 확인 때 대기 팝업에서 뺀다)
 function fireEvents() {
-  const open = [...store.events.values()].filter((e) => !e.checked);
-  const flames = open.filter((e) => e.type === "flame");
-  const linked = (h) => h.type === "heat" && Number.isInteger(h.marker) &&
-    flames.some((f) => f.marker === h.marker && Math.abs((f.ts ?? 0) - (h.ts ?? 0)) <= FIRE_LINK_SEC);
-  return [...flames, ...open.filter(linked)];
+  return [...store.events.values()].filter((e) => e.type === "flame" && !e.checked);
 }
 
-// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지와 같은 화재의 과열 경보를 정탐(경보 해제)으로 같이 닫는다.
-// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다. 과열은 그 전에 따로 해제해도 된다.
+// 대피 해제 = 화재 상황 끝. 아직 열려 있는 불꽃 감지 경보를 정탐(경보 해제)으로 같이 닫는다.
+// 대피 중 불꽃 감지 팝업에는 경보 해제 버튼이 없으므로(오탐만) 여기서 닫는다.
 // 하나가 실패해도 나머지는 보내고, 실패한 것은 평상시 팝업의 경보 해제로 다시 닫을 수 있다
 async function releaseFlames() {
   const open = fireEvents();
@@ -721,6 +721,7 @@ async function releaseFlames() {
       if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
       apply(store, await res.json());
     } catch (err) {
+      console.error("대피 해제 때 경보 해제 실패", e.id, err);
       release.error = { id: e.id, text: `대피 해제 때 이 경보를 같이 해제하지 못했습니다 (${err.message})` };
     }
   }
@@ -796,6 +797,7 @@ async function confirmFire(id, sure) {
     }
     fireConfirm.asking = null;
   } catch (err) {
+    console.error("화재 확정 실패", err);
     fireConfirm.error = `화재 확정을 보내지 못했습니다 (${err.message})`;
   } finally {
     fireConfirm.pending = false;
@@ -808,7 +810,6 @@ function actionHtml(e) {
     return `<div class="check-row"><button type="button" class="check" disabled>보내는 중</button></div>`;
   }
   // 대피 중 불꽃 감지: 경보 해제는 대피 해제가 대신한다 (화재 확정된 상황이라 하나씩 닫지 않음). 오탐만 남김.
-  // 과열은 화재가 아닐 수도 있으므로(기계 과열 등) 대피 중에도 경보 해제를 그대로 둔다
   // 오탐을 누르면 불이 아니었던 것이므로 대피도 같이 해제한다 (다른 불꽃 감지가 남아 있으면 대피 유지). 누르기 전에 한 번 더 묻는다
   if (e.type === "flame" && store.mode === "evacuate") {
     if (release.asking === e.id) {
@@ -855,9 +856,10 @@ const evacAlarm = { ringing: false, timer: null };
 function noticeEvent(msg, now = Date.now()) {
   if (!admin || msg.kind !== "event" || msg.checked || alertState.seen.has(msg.id)) return;
   alertState.seen.add(msg.id);
-  if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   const first = alertState.openedAt == null || now - alertState.openedAt < SNAPSHOT_MS;
   if (first) return; // 화면을 열 때 이미 있던 경보
+  noteDelay(msg, now);
+  if (msg.type === "helmet") return; // 안전모 미착용은 현장 음성 안내만 (대시보드에 안 보임)
   if (msg.type === "flame") {
     // 불꽃 감지는 최우선: 대기 줄에서 다른 불꽃 감지 뒤 · 다른 경보 앞에 넣고,
     // 눌러서 보고 있던 팝업(다른 종류)이 있으면 닫아서 바로 보이게 한다 (닫힌 것은 최근 경보에서 다시 볼 수 있음)
@@ -923,16 +925,29 @@ function openPopup(id) {
   render();
 }
 
+// 감지부터 화면까지 (시험 G1, 목표 2초). 새 경보를 받은 순간 Date.now() − ts_ms(Pi가 감지한 시각).
+// 서버가 받은 시각(received_ms)이 있으면 서버까지 걸린 시간도. Pi · 서버 · 이 PC 시계가 서로 달라 참고용.
+// 화면을 연 뒤 새로 온 경보만 (화면을 열 때 이미 있던 경보는 기다린 시간이 섞임)
+const DELAY_GOAL_MS = 2000;
+const delays = new Map(); // 경보 id → { total, server }
+function noteDelay(msg, now) {
+  if (typeof msg.ts_ms !== "number") return;
+  delays.set(msg.id, { total: now - msg.ts_ms, server: typeof msg.received_ms === "number" ? msg.received_ms - msg.ts_ms : null });
+}
+function delayText(d) {
+  const sec = (ms) => `${(ms / 1000).toFixed(1)}초`;
+  return `${sec(d.total)}${d.server != null ? ` (서버까지 ${sec(d.server)})` : ""}${d.total > DELAY_GOAL_MS ? ", 목표 2초 넘음" : ""} · 참고용`;
+}
+
 // 팝업에 보여 줄 값 (관리자 화면). 예전 경보 상세 칸에 있던 것
 function popupFields(e) {
   const rows = [["시각", e.ts ? `${dateText(e.ts * 1000)} ${clock(e.ts * 1000)}` : "-"], ["로봇", robotLabel(e.robot)]];
   const role = store.history.get(e.id)?.role;
   if (role) rows.push(["경로", `${role} 경로`]);
   rows.push(["위치", e.marker != null ? `마커 ${e.marker}` : "-"]);
-  // 과열은 온도로 판단하는 경보라 로봇이 신뢰도를 0으로 보낸다. 0%로 보이면 오해하니 뺀다
-  if (e.conf != null && e.type !== "heat") rows.push(["신뢰도", `${Math.round(e.conf * 100)}%`]);
-  if ((e.type === "flame" || e.type === "heat") && e.temp_c != null) rows.push(["온도", `${e.temp_c}°C`]);
+  if (e.conf != null) rows.push(["신뢰도", `${Math.round(e.conf * 100)}%`]);
   if (e.type === "obstacle" && e.person != null) rows.push(["사람", e.person ? "있음" : "없음"]);
+  if (delays.has(e.id)) rows.push(["감지→화면", delayText(delays.get(e.id))]);
   return `<dl class="fields">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 }
 
@@ -1118,7 +1133,6 @@ function otherFlames(id) {
 
 // falseAlarm: 오탐으로 해제. 서버에 {"false_alarm": true}를 보낸다 (body가 없으면 정탐)
 // 대피 중 불꽃 감지 오탐: 한 번 더 묻고(sure), 해제한 뒤 남은 불꽃 감지가 없으면 대피도 해제한다.
-// 이때 과열은 같이 닫지 않는다 (불꽃이 오탐이어도 과열은 따로 볼 일일 수 있음)
 async function checkAlert(id, falseAlarm = false, sure = false) {
   const e = store.events.get(id);
   if (!e || release.pending) return;
@@ -1144,6 +1158,7 @@ async function checkAlert(id, falseAlarm = false, sure = false) {
     // 눌러서 연 팝업도 해제하면 닫는다 (저절로 뜬 팝업은 해제된 경보를 건너뛰어 닫힘)
     if (alertState.view === id) alertState.view = null;
   } catch (err) {
+    console.error(falseAlarm ? "오탐 해제 실패" : "경보 해제 실패", id, err);
     release.error = { id, text: `경보 해제를 보내지 못했습니다 (${err.message})` };
     release.pending = null;
     render();
@@ -1152,6 +1167,7 @@ async function checkAlert(id, falseAlarm = false, sure = false) {
   try {
     if (evacFlame && store.mode === "evacuate" && !otherFlames(id).length) await sendNormal();
   } catch (err) {
+    console.error("오탐 뒤 대피 해제 실패", err);
     // 경보는 오탐으로 닫혔고 대피만 남음. 위 막대의 대피 해제로 다시 할 수 있게 거기에 알린다
     evac.error = `오탐은 해제했지만 대피 해제를 보내지 못했습니다 (${err.message}). 대피 해제를 눌러 주세요`;
   } finally {
@@ -1242,7 +1258,7 @@ function onClick(ev) {
     openPopup(Number(t.dataset.alert));
   } else if (t.dataset.popupClose) {
     if (t.dataset.evacView) {
-      // 같은 화재의 경보(불꽃 감지 · 같은 마커 과열)가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
+      // 불꽃 감지 경보가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
       // 다른 경보는 그대로 뜬다
       const fireIds = new Set(fireEvents().map((x) => x.id));
       alertState.queue = alertState.queue.filter((id) => !fireIds.has(id));
@@ -1278,7 +1294,7 @@ function onClick(ev) {
     } else {
       // 소리 장치가 깨어난 뒤에 켜졌는지 들리게 한 번 울린다
       alarm.enable().then(() => {
-        alarm.play("heat");
+        alarm.play("floor_object");
         renderSoundButton();
         render();
       });

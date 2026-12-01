@@ -55,7 +55,8 @@ def event(type, **fields):
     """이벤트 메시지. event("obstacle", marker=14, sonar_cm=12, photo="/photos/…")"""
     if type not in EVENT_TYPES:
         raise ValueError("모르는 이벤트: " + type)
-    return {"type": type, "ts": int(time.time()), **fields}
+    now = time.time()
+    return {"type": type, "ts": int(now), "ts_ms": int(now * 1000), **fields}   # ts_ms: 지연 측정용 (ts는 예전처럼 초)
 
 
 def command(name, **fields):

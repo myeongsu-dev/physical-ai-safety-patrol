@@ -2,12 +2,13 @@
 셀프 체크(브로커 없이): python -m server.api --selfcheck
 
 MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보드 WebSocket /ws로 밀어 준다.
-heat 이벤트는 events.HeatCheck로 교차 확인해 출동·대피 명령을 보낸다.
+화재 판단은 사람이 한다: heat · flame 이벤트는 저장해서 화면에 띄우기만 하고 로봇을 세우거나 보내지 않는다.
+관리자가 화면의 "화재 확정"을 누르면 POST /mode {"mode": "evacuate", "fire": 마커}로 대피 시작.
 
 | 경로 | 하는 일 |
 |---|---|
 | WebSocket /ws | 붙자마자 지금 상태(state 전부·mode·해제 안 된 event) → 이후 새 메시지 |
-| POST /photos | Pi 사진 받기 (form: file, robot) → {"url": "/photos/이름"} |
+| POST /photos | Pi 사진 받기 (form: file, robot, ts_ms 선택) → {"url": "/photos/이름", "event": 붙인 이벤트 번호 또는 null} |
 | GET /photos/{이름} | 사진 |
 | POST /events/{id}/check | 관리자가 경보를 닫음. body {"false_alarm": true}면 오탐으로 저장 (body 없으면 정탐) |
 | GET /events?limit=50&before=id&type=heat | 지난 경보 목록 (닫힌 것 포함), 최근 것부터 |
@@ -15,14 +16,14 @@ heat 이벤트는 events.HeatCheck로 교차 확인해 출동·대피 명령을 
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
-| POST /mode | {"mode": "normal" · "evacuate"} (normal로 돌리면 교차 확인도 처음부터) |
+| POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 (관리자 화재 확정, 지도에 없는 마커면 400). fire 없이 다시 evacuate면 지난 fire 그대로, normal로 돌리면 지움 |
 | GET /status | 지금 상태 (확인용) |
 
 관리자 잠금: .env에 ADMIN_PASSWORD를 적으면 경보 닫기 · 출발 · 명령 · 모드 변경은
 헤더 X-Admin-Password가 맞을 때만 받는다 (틀리면 401). 비워 두면 잠그지 않는다 (개발용).
 
 대피 안내: evacuate가 되면 dispatch.plan으로 마커마다 출구 방향을 구해 대시보드에
-{"kind": "evac", "fire": 불난 마커 또는 null, "exits": [5, 9], "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고,
+{"kind": "evac", "fire": 관리자가 POST /mode로 준 마커 또는 null, "exits": [5, 9], "arrows": [{"marker", "dir", "exit", "path"}, ...]}를 보내고,
 마커와 보는 방향을 아는 로봇에는 guide(arrow)를 보낸다 (도크에서 쉬는 로봇은 뺌).
 normal로 돌아가면 대피 안내도 끝 (mode 메시지로 앎). 서버가 guide를 보낸 로봇에는 resume을 보내 하던 순찰로 돌려보낸다.
 그사이 관리자 stop이나 안전 정지로 hold가 guide가 아니게 된 로봇은 풀지 않는다 (사람이 확인하고 POST /robots/…/cmd resume).
@@ -60,7 +61,7 @@ from fastapi.staticfiles import StaticFiles
 
 from common import protocol
 from server import dispatch, map_config
-from server.events import EventLog, HeatCheck
+from server.events import EventLog
 from server.fleet import ALIVE_TOPIC, CALL_HUMAN_SEC, ONLINE_SEC, START_GRACE_S, Fleet
 from server.traffic import Traffic
 
@@ -72,6 +73,7 @@ DB_PATH = Path(__file__).resolve().parent / "events.sqlite3"
 DASHBOARD_DIR = ROOT / "dashboard"
 RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, 이 간격으로
 RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
+PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
 
 
@@ -97,7 +99,8 @@ class Hub:
             for ws in list(self.clients):
                 try:
                     await ws.send_json(msg)
-                except Exception:
+                except Exception as e:
+                    log.info("대시보드 연결 끊김, 보내기 목록에서 뺌: %r", e)
                     self.clients.discard(ws)
 
 
@@ -109,19 +112,21 @@ class Server:
         self.clock = clock
         self.auto_start = auto_start
         self.evac = None    # 대피 중이면 대시보드로 보낸 대피 안내
+        self.fire = None    # 관리자가 화재 확정한 마커 (POST /mode fire). normal로 돌리면 지움
         self.guided = set() # 이번 대피에서 guide를 보낸 로봇 (대피가 끝나면 resume으로 풂)
         self.admin_password = admin_password or None   # 없으면 잠그지 않음
         self.fleet = Fleet(clock=clock)
         self.linked = {}    # 로봇 → 지난번에 본 연결 상태 (끊김·다시 붙음을 화면에 알리려고)
         self.alerts = {}    # 로봇 → 사람 호출 경보 (CALL_HUMAN_SEC 넘게 끊김)
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
+        self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
+        self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
         self.last_rejoin = -1e9
         self.alive = None   # 마지막으로 보낸 살아 있다는 신호
         self.events = EventLog(str(db_path))
-        self.heat = HeatCheck(self.fleet)
         self.traffic = Traffic(self.fleet)   # 교통 정리 (같은 마커 · 도크 길에서 부딪히지 않게)
-        self.lock = threading.RLock()  # MQTT 스레드 · 1초 tick · HTTP가 heat · traffic을 같이 건드림
+        self.lock = threading.RLock()  # MQTT 스레드 · 1초 tick · HTTP가 traffic을 같이 건드림
         self.hub = Hub()
         self.mode = "normal"
         self.photo_dir = Path(photo_dir)
@@ -182,6 +187,7 @@ class Server:
                 if old and self.clock() - old["seen"] > CALL_HUMAN_SEC and self.fleet.in_field(robot):
                     self.need_human.add(robot)
                 self.fleet.update_state(robot, msg)
+                self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
                 self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
@@ -189,18 +195,19 @@ class Server:
             self.hub.push(self.state_msg(robot))
         elif kind == "event":
             try:
-                e = self.events.add(robot, msg)
+                with self.photo_lock:
+                    early = self.early_photos.pop((robot, msg.get("ts_ms")), None)
+                    if early and not msg.get("photo") and self.clock() - early[1] <= PHOTO_WAIT_S:
+                        msg["photo"] = early[0]
+                    e = self.events.add(robot, msg)
             except ValueError as err:
-                log.warning("%s: %s", robot, err)
+                log.warning("%s 이벤트 버림: %s", robot, err)
                 return
             log.info("이벤트 #%s %s %s", e["id"], robot, e["type"])
             self.hub.push(e)
-            if msg["type"] == "heat":
-                with self.lock:
-                    self.apply(self.heat.on_heat(robot, msg))
 
     def tick(self):
-        """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교차 확인 시간 끝난 것 해제"""
+        """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
         self.send_alive()
         for robot in list(self.fleet.robots):
             if self.linked.get(robot) and not self.fleet.online(robot):
@@ -209,15 +216,14 @@ class Server:
                 self.hub.push(self.state_msg(robot))
             self.update_alert(robot)
         with self.lock:
-            self.apply(self.heat.tick())
             if self.mode == "normal":
                 self.rejoin()
             if self.mode == "normal":
-                self.send_traffic(self.traffic.tick(exclude=self.heat.busy()))
+                self.send_traffic(self.traffic.tick())
             if self.auto_start and self.mode == "normal" and self.traffic.can_depart():
                 # 도크 길은 한 대씩: 길이 비었을 때 한 대만 내보내고, 그 로봇이 고리로 나가면 다음 로봇
-                # 과열 확인 중이거나 도크 · 출동 지점으로 가는 중인 로봇은 빼고
-                for topic, msg in self.fleet.auto_assign(auto=True, exclude=self.heat.busy() | self.traffic.busy(), limit=1):
+                # 도크 · 출동 지점으로 가는 중인 로봇은 빼고
+                for topic, msg in self.fleet.auto_assign(auto=True, exclude=self.traffic.busy(), limit=1):
                     robot = topic.split("/")[1]
                     self.publish(topic, msg, own=True)
                     log.info("자동 출발 %s 역할 %s", robot, msg["role"])
@@ -230,11 +236,34 @@ class Server:
         except Exception:
             log.exception("tick 오류 (다음 초에 다시)")
 
+    def attach_photo(self, robot, ts_ms, url):
+        """올라온 사진을 robot + ts_ms 이벤트에 붙이고 바뀐 이벤트를 화면에 다시 보냄 (같은 id). 붙인 이벤트 번호.
+        이벤트가 아직 안 왔으면 PHOTO_WAIT_S 동안 기억해 뒀다가 이벤트가 오면 붙이고 None"""
+        with self.photo_lock:
+            now = self.clock()
+            self.early_photos = {k: v for k, v in self.early_photos.items() if now - v[1] <= PHOTO_WAIT_S}
+            e = self.events.set_photo(robot, ts_ms, url)
+            if e is None:
+                self.early_photos[(robot, ts_ms)] = (url, now)
+                return None
+        log.info("이벤트 #%s에 사진 %s", e["id"], url)
+        self.hub.push(e)
+        return e["id"]
+
     def send_alive(self):
         """살아 있다는 신호. retain 안 함 (서버가 죽으면 로봇이 바로 알아야 함). 시험용(mqtt=False)은 sent에 안 쌓고 따로"""
-        self.alive = {"ts": round(self.clock(), 1), "mode": self.mode}
+        self.alive = {"ts": round(self.clock(), 1), "ts_ms": int(self.clock() * 1000), "mode": self.mode}
         if self.client:
             self.client.publish(ALIVE_TOPIC, protocol.pack(self.alive), qos=0, retain=False)
+
+    def rtt_ms(self, msg):
+        """왕복 시간(ms) = 지금 - Pi가 돌려준 alive.ts_ms - Pi가 alive를 받고 state를 보내기까지 들고 있던 시간.
+        서버 시계끼리 빼므로 Pi 시계가 틀려도 맞음. 값이 없거나 이상하면 None"""
+        sent, hold = msg.get("alive_ts_ms"), msg.get("alive_hold_ms", 0)
+        if type(sent) is not int or type(hold) not in (int, float):
+            return None
+        rtt = int(self.clock() * 1000) - sent - int(hold)
+        return rtt if 0 <= rtt < 60_000 else None
 
     def update_alert(self, robot):
         """CALL_HUMAN_SEC 넘게 끊긴 로봇은 사람 호출. 다시 붙어 사람이 resume해 hold가 풀리면 내림"""
@@ -256,17 +285,17 @@ class Server:
 
     def rejoin(self):
         """연결이 끊겨 섰다가(hold server) 다시 붙은 로봇을 한 대씩 다시 출발. 오래 끊겼던 로봇은 사람이 직접.
-        서버를 다시 켜 기록이 없는데 wait으로 서 있는 로봇(교통 정리 · 과열 확인이 세운 것)도 같이:
+        서버를 다시 켜 기록이 없는데 wait으로 서 있는 로봇(교통 정리가 세운 것)도 같이:
         wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬"""
         now = self.clock()
         if now - self.last_rejoin < RESUME_GAP_S:
             return
         for robot in sorted(self.fleet.robots):
             s = self.fleet.robots[robot]
-            orphan = s.get("hold") == "wait" and robot not in self.traffic.waiting and robot not in self.heat.busy() \
+            orphan = s.get("hold") == "wait" and robot not in self.traffic.waiting \
                 and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait일 수 있음
             if not self.fleet.online(robot) or not (s.get("hold") == "server" or orphan) or not self.fleet.in_field(robot) \
-                    or robot in self.need_human or robot in self.heat.busy() \
+                    or robot in self.need_human \
                     or now - self.rejoined.get(robot, -1e9) < RESUME_RETRY_S:
                 continue
             cmds = self.traffic.rejoin(robot)
@@ -274,14 +303,6 @@ class Server:
                 self.rejoined[robot] = self.last_rejoin = now
                 self.send_traffic(cmds)
                 return
-
-    def apply(self, actions):
-        """HeatCheck가 돌려준 할 일 실행"""
-        for a in actions:
-            if a[0] == "cmd":
-                self.publish(protocol.topic(a[1], "cmd"), a[2])
-            elif a[0] == "mode":
-                self.set_mode(a[1])
 
     # ---------- 화면으로 보낼 것 ----------
     def state_msg(self, robot):
@@ -303,27 +324,33 @@ class Server:
             self.publish(topic, msg)
         return [{"topic": t, "msg": m} for t, m in pairs]
 
-    def set_mode(self, mode):
+    def set_mode(self, mode, fire=None):
+        """fire: 관리자가 화재 확정한 마커 (evacuate일 때만). 잘못되면 아무것도 바꾸지 않고 ValueError"""
         if mode not in protocol.MODES:
             raise ValueError("모르는 모드: " + str(mode))
+        if fire is not None:
+            if mode != "evacuate":
+                raise ValueError("fire는 evacuate일 때만 받음")
+            if type(fire) is not int or fire not in map_config.MARKERS:    # bool · "7" · 지도에 없는 번호
+                raise ValueError("지도에 없는 마커: " + repr(fire))
         was = self.mode
         self.mode = mode
         if mode != was:
             with self.lock:
                 self.traffic.reset()
         if mode == "normal":
-            self.heat.reset()
-            self.evac = None
+            self.evac, self.fire = None, None
         self.publish(protocol.MODE_TOPIC, {"mode": mode})
         self.hub.push({"kind": "mode", "mode": mode})
         if mode == "evacuate":
-            self.start_evac()
+            if fire is not None:
+                self.fire = fire                # 관리자가 확정한 마커. fire 없이 다시 evacuate면 그대로 (normal이면 지움)
+            self.start_evac(self.fire)
         elif was == "evacuate":
             self.end_evac()
 
-    def start_evac(self):
-        """마커마다 출구 방향을 구해 대시보드로 보내고, 로봇마다 화살표(guide)를 보낸다"""
-        fire = self.heat.confirmed
+    def start_evac(self, fire=None):
+        """마커마다 출구 방향을 구해 대시보드로 보내고, 로봇마다 화살표(guide)를 보낸다. fire: 피할 마커"""
         arrows = dispatch.plan(fire=fire)
         self.evac = {"kind": "evac", "fire": fire, "exits": list(map_config.EXITS), "arrows": arrows}
         self.hub.push(self.evac)
@@ -388,7 +415,14 @@ def create_app(server):
             server.hub.clients.discard(sock)
 
     @app.post("/photos")
-    async def upload_photo(file: UploadFile = File(...), robot: str = Form("")):
+    async def upload_photo(file: UploadFile = File(...), robot: str = Form(""), ts_ms: str = Form("")):
+        """ts_ms를 같이 보내면 그 로봇의 그 이벤트에 사진을 붙인다 (이벤트는 사진 없이 먼저 보냄)"""
+        try:
+            key = int(ts_ms) if ts_ms else None
+        except ValueError:
+            raise HTTPException(400, "ts_ms는 정수(ms)")
+        if key is not None and not robot:
+            raise HTTPException(400, "ts_ms를 보낼 때는 robot도")
         name = Path(file.filename or "").name
         if not PHOTO_NAME.match(name):
             name = f"{robot or 'X'}_{time.strftime('%m%d_%H%M%S')}.jpg"
@@ -397,7 +431,8 @@ def create_app(server):
         while dst.exists():
             dst, i = server.photo_dir / f"{Path(name).stem}_{i}{Path(name).suffix}", i + 1
         dst.write_bytes(await file.read())
-        return {"url": "/photos/" + dst.name}
+        url = "/photos/" + dst.name
+        return {"url": url, "event": server.attach_photo(robot, key, url) if key is not None else None}
 
     @app.get("/photos/{name}")
     def get_photo(name: str):
@@ -425,7 +460,7 @@ def create_app(server):
     @app.post("/fleet/start", dependencies=lock)
     def fleet_start():
         with server.lock:
-            return {"sent": server.send_all(server.fleet.auto_assign(exclude=server.heat.busy()))}
+            return {"sent": server.send_all(server.fleet.auto_assign())}
 
     @app.post("/robots/{robot}/patrol", dependencies=lock)
     def robot_patrol(robot: str, role: str):
@@ -434,6 +469,7 @@ def create_app(server):
             with server.lock:
                 sent = server.send_all(server.fleet.assign(robot, role))
         except ValueError as e:
+            log.warning("%s 역할 %s 배정 거부: %s", robot, role, e)
             raise HTTPException(409, str(e))
         return {"sent": sent}
 
@@ -442,6 +478,7 @@ def create_app(server):
         try:
             msg = protocol.command(body.pop("cmd", ""), **body)
         except (ValueError, TypeError) as e:
+            log.warning("%s 명령 거부: %s", robot, e)
             raise HTTPException(400, str(e))
         server.need_human.discard(robot)     # 사람이 보고 직접 명령 → 사람 호출 해제
         return {"sent": server.send_all([(protocol.topic(robot, "cmd"), msg)])}
@@ -449,8 +486,9 @@ def create_app(server):
     @app.post("/mode", dependencies=lock)
     def set_mode(body: dict):
         try:
-            server.set_mode(body.get("mode"))
+            server.set_mode(body.get("mode"), fire=body.get("fire"))
         except ValueError as e:
+            log.warning("모드 변경 거부: %s", e)
             raise HTTPException(400, str(e))
         return {"mode": server.mode}
 
@@ -506,6 +544,29 @@ def selfcheck():
                 assert [x["id"] for x in h] == [e2["id"], e["id"]] and h[0]["false_alarm"] is True
                 assert [x["id"] for x in c.get(f"/events?before={e2['id']}").json()] == [e["id"]]
                 assert [x["type"] for x in c.get("/events?type=helmet").json()] == ["helmet"]
+                # 이벤트를 사진 없이 먼저 보내고, 사진은 ts_ms로 나중에 붙임 → 같은 id로 다시 옴
+                ev = protocol.event("helmet", marker=3, conf=0.7, ts_ms=1_000_001)   # ts_ms를 정해 둠 (빨리 돌면 두 이벤트가 같은 ms가 됨)
+                srv.on_mqtt("potent/A/event", protocol.pack(ev))
+                e1 = ws.receive_json()
+                assert e1["robot"] == "A" and "photo" not in e1
+                r = c.post("/photos", files={"file": ("A_1.jpg", b"a1", "image/jpeg")},
+                           data={"robot": "A", "ts_ms": str(ev["ts_ms"])}).json()
+                assert r == {"url": "/photos/A_1.jpg", "event": e1["id"]}
+                e1b = ws.receive_json()
+                assert e1b["id"] == e1["id"] and e1b["photo"] == "/photos/A_1.jpg" and not e1b["checked"]
+                assert [x for x in srv.snapshot() if x.get("id") == e1["id"]][0]["photo"] == "/photos/A_1.jpg"
+                # 사진이 이벤트보다 먼저 오면 기억해 뒀다가 이벤트가 오면 붙여서 한 번에
+                ev2 = protocol.event("helmet", marker=4, conf=0.7, ts_ms=1_000_002)
+                r = c.post("/photos", files={"file": ("A_2.jpg", b"a2", "image/jpeg")},
+                           data={"robot": "A", "ts_ms": str(ev2["ts_ms"])}).json()
+                assert r == {"url": "/photos/A_2.jpg", "event": None}
+                srv.on_mqtt("potent/A/event", protocol.pack(ev2))
+                e2 = ws.receive_json()
+                assert e2["photo"] == "/photos/A_2.jpg" and not srv.early_photos
+                assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
+                              data={"robot": "A", "ts_ms": "abc"}).status_code == 400
+                assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
+                              data={"ts_ms": "1"}).status_code == 400
                 # 대피 모드
                 assert c.post("/mode", json={"mode": "evacuate"}).json() == {"mode": "evacuate"}
                 assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
@@ -513,18 +574,43 @@ def selfcheck():
                 assert ev["kind"] == "evac" and ev["fire"] is None and ev["exits"] == map_config.EXITS
                 assert {a["marker"] for a in ev["arrows"]} == set(map_config.MARKERS)
                 assert c.post("/mode", json={"mode": "panic"}).status_code == 400
+                # 관리자 화재 확정: fire 마커를 evac에 싣고 대피 길에서 뺌. 잘못된 fire는 400, 아무것도 안 바뀜
+                for bad in ({"mode": "evacuate", "fire": 999}, {"mode": "evacuate", "fire": "7"},
+                            {"mode": "evacuate", "fire": True}, {"mode": "normal", "fire": 7}):
+                    assert c.post("/mode", json=bad).status_code == 400, bad
+                assert srv.mode == "evacuate" and srv.evac["fire"] is None
+                assert c.post("/mode", json={"mode": "evacuate", "fire": 7}).json() == {"mode": "evacuate"}
+                assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
+                ev = ws.receive_json()
+                fa = {a["marker"]: a for a in ev["arrows"]}
+                assert ev["fire"] == 7 and fa[7]["dir"] == "x" and all(7 not in a["path"] for a in fa.values())
+                assert c.post("/mode", json={"mode": "evacuate"}).status_code == 200    # fire 없이 다시: 7 유지
+                assert ws.receive_json()["mode"] == "evacuate" and ws.receive_json()["fire"] == 7
+                c.post("/mode", json={"mode": "normal"})
+                assert ws.receive_json() == {"kind": "mode", "mode": "normal"} and srv.fire is None
+                c.post("/mode", json={"mode": "evacuate"})                            # normal 뒤에는 처음부터
+                assert ws.receive_json()["mode"] == "evacuate" and ws.receive_json()["fire"] is None
                 # 명령 직접 보내기
                 assert c.post("/robots/A/cmd", json={"cmd": "guide", "arrow": "left"}).status_code == 200
                 assert c.post("/robots/A/cmd", json={"cmd": "fly"}).status_code == 400
             assert srv.sent[-1] == ("potent/A/cmd", {"cmd": "guide", "arrow": "left"})
-            # 과열 교차 확인: normal로 돌리고, A가 의심 → B 출동 → B도 확인 → 대피
+            # 과열 · 불꽃 보고: 서버는 저장해서 띄우기만 (로봇을 세우거나 보내지 않음, 대피도 스스로 안 함)
             c.post("/mode", json={"mode": "normal"})
             srv.on_mqtt("potent/A/state", protocol.pack({"marker": 7, "status": "heat_check", "battery": 88}))
             srv.on_mqtt("potent/B/state", protocol.pack({"marker": 3, "status": "patrol", "battery": 70}))
             srv.on_mqtt("potent/B/state", protocol.pack({"marker": 4, "status": "patrol", "battery": 70}))  # 3 → 4: 동쪽
+            srv.sent.clear()
             srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("heat", marker=7, temp_c=52, flame=True)))
-            assert srv.sent[-2:] == [("potent/A/cmd", {"cmd": "wait"}), ("potent/B/cmd", {"cmd": "go", "zone": 7})]
+            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("flame", marker=7, temp_c=52, conf=0.9)))
             srv.on_mqtt("potent/B/event", protocol.pack(protocol.event("heat", marker=7, temp_c=51, flame=False)))
+            srv.tick()
+            assert not [m for t, m in srv.sent if t.endswith("/cmd")] and srv.mode == "normal", srv.sent
+            assert [e["type"] for e in srv.events.open_events()][-3:] == ["heat", "flame", "heat"]
+            # 화재 확정: 관리자가 마커를 골라 대피 (잘못된 마커 · normal에 fire는 400)
+            assert c.post("/mode", json={"mode": "evacuate", "fire": 99}).status_code == 400
+            assert c.post("/mode", json={"mode": "normal", "fire": 7}).status_code == 400
+            assert c.post("/mode", json={"mode": "evacuate", "fire": True}).status_code == 400
+            assert c.post("/mode", json={"mode": "evacuate", "fire": 7}).json() == {"mode": "evacuate"}
             b_guide = [m for t, m in srv.sent if t == "potent/B/cmd" and m["cmd"] == "guide"]
             assert b_guide and b_guide[-1]["arrow"] in ("left", "right", "up", "x"), b_guide
             assert srv.mode == "evacuate" and ("potent/mode", {"mode": "evacuate"}) in srv.sent
@@ -652,7 +738,19 @@ def selfcheck():
                 {"marker": marker, "status": status, "battery": 80, "hold": hold, "role": role or robot}))
         srv.fleet.roles.update({"A": "A", "B": "B"})
         srv.tick()
-        assert srv.alive == {"ts": round(now[0], 1), "mode": "normal"}
+        assert srv.alive == {"ts": round(now[0], 1), "ts_ms": int(now[0] * 1000), "mode": "normal"}
+        # 왕복 시간: Pi가 alive.ts_ms를 돌려주면 지금 - ts_ms - 들고 있던 시간. 없거나 이상하면 None
+        sent = srv.alive["ts_ms"]
+        now[0] += 0.5
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "alive_ts_ms": sent, "alive_hold_ms": 380}))
+        assert srv.state_msg("C")["rtt_ms"] == 120 and "seen_ago" in srv.state_msg("C"), srv.state_msg("C")
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
+        assert srv.state_msg("C")["rtt_ms"] is None
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "alive_ts_ms": sent + 10_000}))       # 미래 값 → 버림
+        assert srv.state_msg("C")["rtt_ms"] is None
+        del srv.fleet.robots["C"]
         st("A", 14); st("A", 13)                               # A: 13, 다음 12
         st("B", 8); st("B", 7)                                 # B: 7, 다음 6
         now[0] += ONLINE_SEC + 1                               # 둘 다 조용 → 끊김
@@ -715,6 +813,16 @@ def selfcheck():
         srv.traffic.tick = lambda exclude=(): 1 / 0
         now[0] += 1; srv.safe_tick()
         assert srv.alive["ts"] == round(now[0], 1)
+        # 로봇 상태(health, #54): state에 실린 그대로 화면으로 (서버는 고치지 않고 넘김)
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, auto_start=False)
+        health = {"board": {"ok": False, "version": "dog-1.18.2", "age_s": 3.2, "line": -1, "sonar_cm": 60.0, "error": "x"},
+                  "cam": {"ok": True, "fps": 14, "age_s": 0.04}, "model": {"ready": False, "version": None},
+                  "thermo": {"ok": True}, "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
+                                                 "undervolt": False, "throttled": False},
+                  "web": "http://192.168.0.141:8080"}
+        srv.on_mqtt("potent/A/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+                                                     "health": health}))
+        assert srv.state_msg("A")["health"] == health and srv.snapshot()[0]["health"] == health
         # 관리자 잠금: 비밀번호를 정하면 경보 닫기·출발·명령·모드는 맞는 헤더가 있어야 함
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, admin_password="pw1234", auto_start=False)
         with TestClient(create_app(srv)) as c:
@@ -737,6 +845,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="관제 서버")
     p.add_argument("--selfcheck", action="store_true")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--verbose", action="store_true", help="server 로그를 DEBUG까지")
     a = p.parse_args()
     if a.selfcheck:
         selfcheck()
@@ -747,9 +856,11 @@ if __name__ == "__main__":
             load_dotenv(ROOT / ".env")
         except ImportError:
             pass
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        from server import logsetup
+        logsetup.setup("server", a.verbose)
         srv = Server(db_path=DB_PATH, host=os.getenv("MQTT_HOST", "localhost"),
                      port=int(os.getenv("MQTT_PORT", "1883")), admin_password=os.getenv("ADMIN_PASSWORD"))
         if not srv.admin_password:
             log.warning("ADMIN_PASSWORD가 없어 관리자 요청을 잠그지 않음 (개발용)")
-        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port)
+        log.info("관제 서버 시작: http://0.0.0.0:%s (기록 %s)", a.port, logsetup.LOG_DIR)
+        uvicorn.run(create_app(srv), host="0.0.0.0", port=a.port, log_config=None)  # uvicorn 로그도 같은 형식 · 파일로

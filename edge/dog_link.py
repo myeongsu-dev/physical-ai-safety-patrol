@@ -5,6 +5,7 @@
 - 마지막으로 보낸 지 HEARTBEAT_S가 지나면 HEARTBEAT_CMD를 보내 보드의 2초 감시를 막는다
 - 케이블이 빠지면 2초마다 다시 연다
 """
+import collections
 import logging
 import queue
 import sys
@@ -97,6 +98,32 @@ def line_side(x, lo=60, hi=100):
     return "left" if x < lo else "right" if x > hi else "straight"
 
 
+class DGap:
+    """측정값 D가 들어온 간격. 받는 스레드에서 note()를 불러 Pi 반복(step) 지연과 섞이지 않게 잰다"""
+
+    def __init__(self, window=1.0, clock=time.monotonic):   # 최근 1초 (공통 약속)
+        self.window, self.clock = window, clock
+        self.last = None
+        self.gaps = collections.deque()   # (받은 시각, 바로 전 D와의 간격 ms)
+        self._lk = threading.Lock()
+
+    def note(self, now=None):
+        now = self.clock() if now is None else now
+        with self._lk:
+            if self.last is not None:
+                self.gaps.append((now, (now - self.last) * 1000))
+            self.last = now
+            while self.gaps and now - self.gaps[0][0] > self.window:
+                self.gaps.popleft()
+
+    def max_ms(self, now=None):
+        """최근 window초 동안 가장 긴 D 간격 (ms). 모르면 None. 지금 끊겨 있는 것은 board.ok · age_s가 알림"""
+        now = self.clock() if now is None else now
+        with self._lk:
+            gaps = [g for t, g in self.gaps if now - t <= self.window]
+        return round(max(gaps)) if gaps else None
+
+
 class DogLink:
     def __init__(self, port=config.DOG_PORT, baud=config.DOG_BAUD):
         self.port, self.baud = port, baud
@@ -107,6 +134,7 @@ class DogLink:
         self._tx_lock = threading.Lock()
         self._last_tx = 0.0
         self._closing = threading.Event()
+        self.d_gap = DGap()     # health.board.d_gap_ms
 
     @property
     def connected(self):
@@ -184,6 +212,8 @@ class DogLink:
             if raw:
                 parts = protocol.parse_dog(raw)
                 if parts:
+                    if parts[0] == "D":
+                        self.d_gap.note()
                     self.inbox.put(parts)
 
     def _hb_loop(self):
@@ -219,6 +249,7 @@ class FakeDog:
         self.auto_stream = auto_stream
         self._t0 = time.monotonic()
         self._closing = threading.Event()
+        self.d_gap = DGap()
 
     def open(self, stream=True):
         if stream and self.auto_stream:
@@ -229,6 +260,8 @@ class FakeDog:
         self._closing.set()
 
     def inject(self, *parts):
+        if parts and parts[0] == "D":
+            self.d_gap.note()
         self.inbox.put([str(p) for p in parts])
 
     def disconnect(self):

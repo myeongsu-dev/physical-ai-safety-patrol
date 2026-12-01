@@ -2,7 +2,8 @@
 로봇 없이 서버·대시보드를 개발할 때 쓴다. 실행: python -m server.fake_robots
 셀프 체크(브로커 없이): python -m server.fake_robots --selfcheck
 
-- 1초마다 potent/{로봇}/state (marker, status, role, battery, sonar_cm, temp_c, hold, version)
+- 1초마다 potent/{로봇}/state (marker, status, role, battery, sonar_cm, temp_c, hold, version, health)
+  health: Pi와 같은 모양 (docs/protocol.md, #54). broken에 "board" · "cam" · "thermo"를 넣으면 그 칸만 ok false
   hold: 다시 걷지 않는 이유 (Pi와 같게 stop · wait · guide, patrol · resume으로 풀림), 없으면 null
 - 가끔 obstacle · helmet · heat 이벤트 (사진은 없음, photo는 null)
 - potent/{로봇}/cmd 에 반응: patrol(role) · stop · resume · go(zone) · wait · dock · guide(arrow)
@@ -18,7 +19,7 @@ from common import protocol
 from server import map_config
 from server import route
 
-log = logging.getLogger("fake")
+log = logging.getLogger("server.fake")
 
 STATUSES = ("idle", "patrol", "blocked", "heat_check", "go", "guide", "dock")
 MOVING = ("patrol", "go", "dock")
@@ -46,13 +47,26 @@ class FakeRobot:
         self.sonar_cm = 120.0
         self.temp_c = 24.0
         self.hold = None        # 다시 걷지 않는 이유 (Pi edge/agent.py의 hold와 같은 뜻)
+        self.broken = set()     # 고장 흉내: "board" · "cam" · "thermo" (health의 ok가 false로)
 
     # ---------- 보낼 것 ----------
     def state(self):
         status = "idle" if self.clock() < self.ack_until and self.status in MOVING else self.status
         return {"marker": self.marker, "status": status, "role": self.role,
                 "battery": round(self.battery), "sonar_cm": round(self.sonar_cm, 1),
-                "temp_c": round(self.temp_c, 1), "hold": self.hold, "version": "fake"}
+                "temp_c": round(self.temp_c, 1), "hold": self.hold, "version": "fake", "health": self.health()}
+
+    def health(self):
+        """Pi state의 health와 같은 모양 (docs/protocol.md). 가짜라 디버그 화면 주소는 없음(null)"""
+        ok = lambda part: part not in self.broken
+        return {"board": {"ok": ok("board"), "version": "fake", "age_s": 0.1 if ok("board") else 9.9,
+                          "line": 80 if ok("board") else -1, "sonar_cm": round(self.sonar_cm, 1),
+                          "error": None if ok("board") else "no data"},
+                "cam": {"ok": ok("cam"), "fps": 15 if ok("cam") else 0, "age_s": 0.05 if ok("cam") else 9.9},
+                "model": {"ready": False, "version": None},
+                "thermo": {"ok": ok("thermo")},
+                "pi": {"cpu_temp_c": 45.0, "cpu_pct": 20, "mem_pct": 40, "undervolt": False, "throttled": False},
+                "web": None}
 
     def _event(self, type, **fields):
         return protocol.event(type, marker=self.marker, photo=None, **fields)
@@ -236,6 +250,11 @@ def selfcheck():
     g.on_cmd(protocol.command("patrol", role="A"))
     assert g.state()["status"] == "idle" and g.state()["hold"] is None
     now[0] += 2; assert g.state()["status"] == "patrol"
+    # health: Pi와 같은 칸, 고장 흉내
+    h = b.state()["health"]
+    assert set(h) == {"board", "cam", "model", "thermo", "pi", "web"} and h["board"]["ok"] and h["cam"]["ok"]
+    b.broken.add("cam"); assert b.state()["health"]["cam"]["ok"] is False and b.state()["health"]["board"]["ok"]
+    b.broken.clear()
     # 이벤트가 나면 형식이 protocol과 맞는지
     c = FakeRobot("C", rng=random.Random(2), clock=lambda: now[0])
     c.on_cmd(protocol.command("patrol", role="B"))
@@ -258,9 +277,11 @@ if __name__ == "__main__":
     p.add_argument("--robots", default="A,B,C,D")
     p.add_argument("--seed", type=int)
     p.add_argument("--selfcheck", action="store_true")
+    p.add_argument("--verbose", action="store_true", help="로그를 DEBUG까지")
     a = p.parse_args()
     if a.selfcheck:
         selfcheck()
     else:
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        from server import logsetup
+        logsetup.setup("fake", a.verbose)
         run(a.host, a.port, a.robots.split(","), a.seed)
