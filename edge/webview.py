@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from edge import config
+from edge import config, logs
 from edge.health import SysStats
 
 log = logging.getLogger("edge.web")
@@ -39,7 +39,7 @@ class LogRing(logging.Handler):
         self.lines = collections.deque(maxlen=n)
         self.seq = 0
         self._lk = threading.Lock()
-        self.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S"))
+        self.setFormatter(logs.formatter())
 
     def emit(self, record):
         try:

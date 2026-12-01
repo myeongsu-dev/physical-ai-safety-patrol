@@ -748,6 +748,42 @@ def check_turn(spool):
     assert ag.turn["name"] == "left" and ag.status == "dock"
 
 
+def check_logs(d):
+    """기록 설정: 루트 WARNING · edge INFO, 남의 INFO는 안 남음, 파일에 날짜 · 밀리초 · 파일:줄, 크기 차면 돌려 씀"""
+    import logging
+    import re
+
+    from edge import logs
+
+    root = logging.getLogger()
+    saved = (root.level, list(root.handlers), logging.getLogger("edge").level)
+    logging.disable(logging.NOTSET)
+    fh = None
+    try:
+        fh = logs.setup(False, Path(d) / "sub" / "edge-agent.log", max_mb=0.001, backups=2)   # 약 1KB마다 돌림
+        root.handlers = [fh]                       # 화면에는 안 찍게
+        assert root.level == logging.WARNING and logging.getLogger("edge").getEffectiveLevel() == logging.INFO
+        logging.getLogger("edge.test").info("기록 시험 edge")
+        logging.getLogger("ultralytics").info("남의 INFO")
+        logging.getLogger("edge.test").debug("DEBUG는 -v일 때만")
+        fh.flush()
+        text = Path(fh.baseFilename).read_text(encoding="utf-8")
+        assert "기록 시험 edge" in text and "남의 INFO" not in text and "DEBUG는" not in text, text
+        assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} INFO edge\.test selfcheck\.py:\d+ ", text), text
+        for i in range(60):
+            logging.getLogger("edge.test").warning("돌려 쓰기 %d", i)
+        fh.flush()
+        names = sorted(f.name for f in (Path(d) / "sub").iterdir())
+        assert names == ["edge-agent.log", "edge-agent.log.1", "edge-agent.log.2"], names
+    finally:
+        if fh:
+            fh.close()
+        root.setLevel(saved[0])
+        root.handlers = saved[1]
+        logging.getLogger("edge").setLevel(saved[2])
+        logging.disable(logging.WARNING)
+
+
 if __name__ == "__main__":
     import logging
 
@@ -762,4 +798,5 @@ if __name__ == "__main__":
         check_server(Path(d) / "s")
         check_health(Path(d) / "h")
         check_web(Path(d) / "w")
+        check_logs(Path(d) / "l")
     print("edge ok")
