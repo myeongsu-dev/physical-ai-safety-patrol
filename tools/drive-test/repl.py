@@ -5,12 +5,12 @@ import time
 
 sys.path.insert(0, ".")
 import serial
-from edge import config
+from edge import config, ports
 from firmware.dog.upload import read_until, run
 
 code = open(sys.argv[1]).read()
 s = serial.Serial()
-s.port, s.baudrate, s.timeout = config.DOG_PORT, 115200, 0.1
+s.port, s.baudrate, s.timeout = ports.resolve(config.DOG_PORT, "dog"), 115200, 0.1
 s.open()
 try:
     s.write(b"\r\x03\x03")  # main 멈춤 (finally가 로봇을 세움)

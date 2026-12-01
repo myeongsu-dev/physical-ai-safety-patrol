@@ -21,7 +21,7 @@ python firmware/vision/view.py [포트] [--url URL] [--thr N]
 - 초당 약 9장입니다(모듈이 JPEG를 만드는 속도). Wi-Fi로 받는 동안 모듈은 USB 쪽 영상을 끕니다. 둘을 같이 보내면 Wi-Fi가 막힘(초당 5장, 핑 279 ms → Wi-Fi만 8.5장, 36 ms, 2026-11-26).
 - `--thr N`: 검정 기준 밝기(1~254, 처음 160). 바닥까지 검정으로 잡히면 낮추고, 테이프를 놓치면 올립니다. 모듈에 저장됩니다. USB로만 됩니다.
   - 처음 값 160은 집 바닥에서 임시로 잰 값입니다. 미션맵 바닥·테이프·조명에서 다시 재서 `patrol_cam.ino`의 `THR_DEFAULT`를 고쳐야 합니다.
-- 포트를 안 주면 `.env`의 `VISION_PORT`를 씁니다. 포트는 기기마다 다르니 `python -m edge.hwcheck ports`로 찾습니다. 비전 모듈과 MechDog 보드는 같은 CH340 칩이라 Pi에서는 꽂은 USB 자리로 정해지는 `/dev/serial/by-path/...` 이름이 안 헷갈립니다.
+- 포트를 안 주면 `.env`의 `VISION_PORT`, 비어 있으면 알아서 찾습니다(보드가 아닌 CH340, `python -m edge.hwcheck ports`로 확인). 찾을 때 모듈이 한 번 다시 켜질 수 있습니다.
 
 ### Wi-Fi 설정 (모듈마다 한 번)
 
@@ -89,7 +89,7 @@ python firmware/vision/flash.py [포트]
 ```
 
 - 저장소에 빌드해 둔 `patrol_cam.bin`을 굽습니다. 빌드 도구가 없어도 됩니다.
-- 포트를 안 주면 `.env`의 `VISION_PORT`. `DOG_PORT`와 같은 포트를 주면 굽지 않고 멈춥니다(MechDog 보드가 재시작되어 로봇이 주저앉음).
+- 포트를 안 주면 `.env`의 `VISION_PORT`, 비어 있으면 알아서 찾습니다. MechDog 보드 포트를 주면 굽지 않고 멈춥니다(보드가 재시작되어 로봇이 주저앉음).
 - 주소 `0x0`, 460800, 80MHz, DIO로 굽습니다(Hiwonder 안내와 같음). 구우면 저장해 둔 기준 밝기와 Wi-Fi 설정도 지워집니다(Wi-Fi는 `--wifi`로 다시 넣음).
 - Hiwonder 공장 펌웨어로 되돌릴 때: `--bin <Hiwonder 펌웨어.bin>`. 파일은 Hiwonder가 제공하는 MechDog 자료의 비전 모듈 펌웨어 폴더에 있습니다.
 

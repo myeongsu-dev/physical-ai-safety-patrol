@@ -56,7 +56,7 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 | 이름 | 예 | 뜻 |
 |---|---|---|
 | `ROBOT_ID` | `A` | 로봇 이름. 토픽 `potent/A/cmd` |
-| `DOG_PORT` | `/dev/serial/by-path/platform-…-usb-0:1:1.0-port0` | MechDog 보드. `hwcheck ports`로 찾음 |
+| `DOG_PORT` | 비움 | MechDog 보드. 비우면 알아서 찾음(`hwcheck ports`로 확인), 틀릴 때만 `/dev/serial/by-path/…` 이름 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
 | `STREAM_CHANS` | `bat,sonar,line,yaw,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
@@ -83,10 +83,10 @@ git fetch origin && git switch edge/patrol-communication  # PR이 합쳐진 뒤�
 python3 -m venv ~/venv
 ~/venv/bin/pip install pyserial "paho-mqtt>=2" python-dotenv requests   # 통신·주행만 (AI까지는 -r edge/requirements.txt)
 sudo usermod -aG dialout $USER     # 시리얼 권한 → 로그아웃 후 다시 SSH
-cp .env.example .env && nano .env  # ROBOT_ID, DOG_PORT, MQTT_HOST
+cp .env.example .env && nano .env  # ROBOT_ID, MQTT_HOST
 ```
 
-포트 찾기: MechDog 보드만 꽂고 `~/venv/bin/python -m edge.hwcheck ports` → 바닥 비전 모듈 USB도 꽂았다면 하나씩 뽑아 보며 구분합니다 (둘 다 CH340). XIAO 머리 카메라는 `ttyACM`이라 헷갈리지 않습니다. `DOG_PORT`에는 꽂은 USB 자리로 정해지는 `/dev/serial/by-path/…` 이름을 적으면 다시 꽂거나 재부팅해도 바뀌지 않습니다 (같은 자리에 꽂을 것).
+포트는 적지 않아도 됩니다. 보드 · 바닥 비전 모듈(둘 다 CH340)은 `CMD|V|`에 답하는 쪽이 보드, XIAO 머리 카메라는 Espressif USB로 찾습니다. 확인은 `~/venv/bin/python -m edge.hwcheck ports`. 찾기가 틀릴 때만 `.env`에 꽂은 USB 자리로 정해지는 `/dev/serial/by-path/…` 이름을 적습니다.
 
 ## 관제 PC에 브로커 (서버 담당 개발이 끝나기 전 대신)
 

@@ -6,12 +6,12 @@ import time
 
 sys.path.insert(0, ".")
 import serial
-from edge import config
+from edge import config, ports
 from firmware.dog.upload import read_until, run
 
 n = int(sys.argv[1]) if len(sys.argv) > 1 else 10
 s = serial.Serial()
-s.port, s.baudrate, s.timeout = config.DOG_PORT, 115200, 0.1
+s.port, s.baudrate, s.timeout = ports.resolve(config.DOG_PORT, "dog"), 115200, 0.1
 s.open()
 try:
     s.write(b"\r\x03\x03")

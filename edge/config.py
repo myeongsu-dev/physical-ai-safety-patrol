@@ -31,9 +31,11 @@ def _int(v):
 
 # ---------- 로봇 · 장치 ----------
 ROBOT_ID = _get("ROBOT_ID", "A")
-DOG_PORT = _get("DOG_PORT", "/dev/ttyUSB0")     # MechDog 보드 USB 시리얼 (CH340). 포트는 기기마다 달라 .env에서 바꿈
+# 포트 세 개는 비우거나 auto면 edge/ports.py가 USB를 보고 찾는다. 적으면 그 값을 씀
+DOG_PORT = _get("DOG_PORT", "auto")             # MechDog 보드 USB 시리얼 (CH340)
 DOG_BAUD = _get("DOG_BAUD", 115200, _int)       # 확인 필요: 보드 main.py와 맞출 것
-CAM_PORT = _get("CAM_PORT", "/dev/ttyACM1")     # XIAO: 시리얼 경로면 JPEG 스트림, 숫자·/dev/video*면 UVC
+VISION_PORT = _get("VISION_PORT", "auto")       # 바닥 비전 모듈 USB (CH340, firmware/vision 굽기 · 영상 보기)
+CAM_PORT = _get("CAM_PORT", "auto")             # XIAO: 시리얼 경로면 JPEG 스트림, 숫자·/dev/video*면 UVC
 CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는 무관
 I2C_BUS = _get("I2C_BUS", 1, _int)              # Pi 5 GPIO 2·3 = I2C 1번
 THERMO_ADDR = _get("THERMO_ADDR", 0x5A, _int)   # GY-906(MLX90614) 기본 주소
