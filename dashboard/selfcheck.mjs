@@ -673,6 +673,14 @@ class FakeAudioContext {
   assert.match(el("popup").innerHTML, /stroke="#ff4d4d"/); // 작은 지도에 위치 표시
   assert.match(el("popup").innerHTML, new RegExp(`data-check="${ob.id}"`));
   assert.equal(beeps, 2);
+  assert.match(el("popup").innerHTML, /<div class="photo none">사진 없음<\/div>/);
+
+  // 사진이 경보 뒤에 같은 id로 붙어 옴 (server #85): 떠 있는 팝업에 바로 보이고, 팝업 · 경보음은 다시 안 남
+  fake.attachPhoto(ob.id, "/photos/A_1201_120000.jpg");
+  await tickWait();
+  assert.match(el("popup").innerHTML, /<img src="\/photos\/A_1201_120000.jpg"/);
+  assert.ok(!el("popup").innerHTML.includes("대기 중인 팝업"), "같은 경보가 대기 줄에 다시 들어가지 않음");
+  assert.equal(beeps, 2);
 
   // 밟힘 주의 → 경보음 1번, 팝업은 통로 차단 다음으로 대기
   fake.emit("floor_object", "B");

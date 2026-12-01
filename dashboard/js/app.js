@@ -957,7 +957,8 @@ function renderPopup() {
   const e = currentPopup();
   const wrap = document.getElementById("popup");
   if (store.mode !== "evacuate") alertState.mapPeek = false;
-  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking, alertState.mapPeek]);
+  // 사진은 경보 뒤에 같은 id로 붙어 올 수 있어서(server #85) photo도 넣는다. 떠 있는 팝업에 바로 보이게
+  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.photo, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking, alertState.mapPeek]);
   syncEvacRepeat();
   if (key === popupKey) return;
   popupKey = key;
