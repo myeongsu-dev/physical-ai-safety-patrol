@@ -59,6 +59,7 @@ class Reporter:
         self.connected = False
         self._lock = threading.Lock()
         self._closing = threading.Event()
+        self._wake = threading.Event()   # 보낼 이벤트가 생기거나 다시 붙으면 보내는 스레드를 바로 깨움
         self.outbox = self._load()
         if self.outbox:
             log.info("지난번에 못 보낸 이벤트 %d개", len(self.outbox))
@@ -92,6 +93,7 @@ class Reporter:
         with self._lock:
             self.outbox.append(msg)
             self._save()
+        self._wake.set()
         log.info("이벤트 %s %s", type, {k: v for k, v in fields.items()})
         return name
 
@@ -115,6 +117,7 @@ class Reporter:
 
     def stop(self):
         self._closing.set()
+        self._wake.set()
         if self.client:
             self.client.loop_stop()
             self.client.disconnect()
@@ -128,6 +131,7 @@ class Reporter:
         client.subscribe(protocol.topic(self.robot, "cmd"), qos=1)
         client.subscribe(protocol.MODE_TOPIC, qos=1)
         client.subscribe(protocol.ALIVE_TOPIC, qos=0)
+        self._wake.set()   # 끊긴 동안 쌓인 이벤트를 바로 보냄
         log.info("MQTT 연결됨 %s:%d (구독 %s)", self.host, self.port, protocol.topic(self.robot, "cmd"))
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
@@ -146,6 +150,7 @@ class Reporter:
         elif m.topic == protocol.ALIVE_TOPIC:
             if getattr(m, "retain", False):  # 보관된 신호는 서버가 지금 살아 있다는 뜻이 아님
                 return
+            msg["_rx"] = time.monotonic()   # 받은 시각 (agent step이 늦게 꺼내도 state alive_hold_ms가 정확하게)
             self.inbox.put(("alive", msg))
         elif protocol.parse_topic(m.topic) == (self.robot, "cmd"):
             if getattr(m, "retain", False):  # 브로커에 남아 있던 옛 명령 (다시 붙을 때마다 와서 지난 patrol이 다시 실행됨)
@@ -162,11 +167,12 @@ class Reporter:
     # ---------- 쌓인 이벤트 보내기 ----------
     def _flush_loop(self):
         while not self._closing.is_set():
+            self._wake.clear()   # 확인 전에 지워야 그사이 생긴 이벤트를 놓치지 않음
             if not (self.connected and self.outbox):
-                time.sleep(0.3)
+                self._wake.wait(1.0)   # 이벤트가 생기면 바로 깸 (1초는 혹시 놓친 경우의 예비)
                 continue
             if not self.flush_one():
-                time.sleep(1)
+                self._closing.wait(1)
 
     def flush_one(self, publish=None, upload=None):
         """맨 앞 이벤트 하나 보내기. 성공하면 True (publish·upload는 시험용으로 바꿔 끼움)"""

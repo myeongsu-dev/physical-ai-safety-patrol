@@ -27,8 +27,8 @@
 
 | 토픽 | 방향 · 주기 | 내용 |
 |---|---|---|
-| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `health`(로봇 상태, 아래) |
-| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`, 값, `conf`(신뢰도), `photo`(사진 주소) |
+| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
+| `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`(초), `ts_ms`(밀리초, 지연 측정용), 값, `conf`(신뢰도), `photo`(사진 주소) |
 | `potent/{로봇}/cmd` | 서버 → Pi | `cmd` + 필요한 값 |
 | `potent/mode` | 서버 → 전체 | `{"mode": "normal"}` · `{"mode": "evacuate"}` |
 | `potent/server/alive` | 서버 → 전체, 1초마다 (retain 없음) | `{"ts": 1763343312, "mode": "normal"}`. 서버가 살아 있다는 신호 (`ALIVE_TOPIC`) |
@@ -38,7 +38,14 @@
 
 state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
 
-state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version`) · `thermo`(`ok`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
+state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error` · `ack_ms` · `d_gap_ms`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version` · `ms`) · `thermo`(`ok`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled` · `loop_ms`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
+
+지연 측정 값 (모르면 `null`):
+- `health.board.ack_ms`: 마지막 `F`를 보내고 보드 `ok`를 처리하기까지
+- `health.board.d_gap_ms`: 최근 5초 동안 가장 긴 측정값 `D` 간격 (Pi 받는 스레드에서 잼. `STREAM_MS`보다 많이 크면 보드나 USB가 늦음)
+- `health.model.ms`: 마지막 추론 한 장
+- `health.pi.loop_ms`: 최근 5초 동안 가장 오래 걸린 Pi 반복 한 번 (추론 · 사진 저장이 보드 · 서버 메시지 처리를 막는 정도)
+- `alive_ts_ms` · `alive_hold_ms`: 마지막 서버 신호의 `ts_ms`(없으면 `ts` × 1000)와, Pi가 그것을 받고 이 state를 보내기까지 걸린 시간. 서버는 `state 받은 시각 - alive_ts_ms - alive_hold_ms`로 Pi 시계와 상관없이 서버 → Pi → 서버 왕복 지연을 구할 수 있습니다
 
 명령 `cmd`: `patrol`(`role`: `A`·`B`) · `stop` · `resume` · `go`(`zone`) · `wait` · `dock` · `guide`(`arrow`: `left`·`right`·`up`·`down`·`x`)
 
