@@ -39,6 +39,7 @@ class Cam:
     def __init__(self, *a): pass
     line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]  # 위 · 가운데 · 아래 구역 (patrol_cam 0xB0)
     marker = bytes([1, 7, 80, 60, 20, 0, 0])  # ArUco 7번 (patrol_cam 0xB1)
+    rows = bytes(16)  # 매 줄 찾기 (patrol_cam 0xB2). 0이면 예전 펌웨어 (첫 바이트가 0xB2가 아님)
     class iic:  # 레지스터 번호를 쓰고 따로 읽음
         reg = None
         @staticmethod
@@ -47,6 +48,8 @@ class Cam:
         def readfrom(addr, n):
             if Cam.iic.reg == (0x53, bytes([0xB1])) and n == 7:
                 return Cam.marker
+            if Cam.iic.reg == (0x53, bytes([0xB2])) and n == 16:
+                return Cam.rows
             assert Cam.iic.reg == (0x53, bytes([0xB0])) and n == 21, Cam.iic.reg
             return Cam.line[0] + Cam.line[1] + Cam.line[2]
 
@@ -113,7 +116,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -156,7 +159,7 @@ cmd("M", -50, 0, 5000)                                # 뒤로 걷기 · 제자�
 for _ in range(4):
     clock[0] += 100; dt.tick_motion()
 assert moves[-1] == (-50, 0)
-cmd("S"); sonar_cm[0] = 25.0
+cmd("S"); sonar_cm[0] = 100.0  # 앞이 빔 (HIDDEN_CM 안이면 선이 가려진 것으로 봄)
 # 선 따라가기: 선 x=80(가운데)이면 직진
 Cam.line = [bytes(7), bytes([5, 80, 60, 0, 0, 0, 0]), bytes([5, 80, 100, 0, 0, 0, 0])]
 cmd("F", 50, 25, 10000); dt.tick_motion(); assert moves[-1] == (50, 0)
@@ -201,31 +204,123 @@ fresh(); run(80, 80, 80, 10); m = moves[-1]
 assert follow(80, 84, -1)[0] == 50                    # 아래 칸이 잠깐 빠져도 가운데 칸이 이어지면 계속 걸음
 for _ in range(50):                                   # 0.5초 넘게 아래 칸이 없으면 놓친 것 → 0.25초 뒤 제자리 찾기
     m = follow(80, 84, -1)
-assert m == (0, dt.st["side"] * dt.SEARCH_ANGLE), m
+assert m == (dt.SEARCH_STRIDE, dt.st["side"] * dt.SEARCH_ANGLE), m
 fresh(); run(80, 80, 80, 10)
 follow(80, 150, -1); assert dt.st["search"] is not None  # 아래 칸 없이 가운데 칸이 멀리 튀면(옆 줄일 수 있음) 놓친 것
 fresh(); m = moves[-1]; assert follow(80, -1, -1) == m  # 위 칸만 보이면 놓친 것: 잠깐(SEARCH_DELAY_MS)은 하던 대로
 for _ in range(15):
     m = follow(30, -1, -1)
-assert m == (0, dt.SEARCH_ANGLE), m                   # 위 칸 선 쪽으로 걷지 않고 제자리에서 찾음 (side 기본 왼쪽)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m                   # 위 칸 선 쪽으로 걷지 않고 제자리에서 찾음 (side 기본 왼쪽)
 # 놓치면: 마지막으로 꺾던 쪽으로 제자리 돌기, 다시 잡는 선은 아래 · 가운데 칸에 찾는 쪽으로
 fresh(); run(100, 100)
 for _ in range(15):
     m = follow(-1, -1)
-assert m == (0, -dt.SEARCH_ANGLE), m                  # 오른쪽으로 꺾다 놓치면 오른쪽
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m                  # 오른쪽으로 꺾다 놓치면 오른쪽
 fresh(); run(60, 60)
 for _ in range(15):
     m = follow(-1, -1)
-assert m == (0, dt.SEARCH_ANGLE), m                   # 왼쪽이면 왼쪽
-assert follow(40, -1, -1) == (0, dt.SEARCH_ANGLE)      # 위 칸에만 보이는 선은 옆 줄일 수 있어 계속 찾음
-assert follow(-1, 150, 150) == (0, dt.SEARCH_ANGLE)    # 찾는 쪽(왼쪽) 반대 끝에 보이는 선도 이미 지나친 줄
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m                   # 왼쪽이면 왼쪽
+assert follow(40, -1, -1) == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE)      # 위 칸에만 보이는 선은 옆 줄일 수 있어 계속 찾음
+assert follow(-1, 150, 150) == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE)    # 찾는 쪽(왼쪽) 반대 끝에 보이는 선도 이미 지나친 줄
 assert follow(70, 70)[0] == 50                        # 찾는 쪽에 다시 보이면 바로 걷기
 fresh(); run(60, 60)
 dt.gyro["yaw"] = 0.0
 for _ in range(40):
     follow(-1, -1)
-dt.gyro["yaw"] = 95.0; sent.clear(); follow(-1, -1)  # 90° 넘게 돌아도 못 찾으면 멈추고 E lost
+dt.gyro["yaw"] = dt.SEARCH_MAX_DEG + 5.0; sent.clear(); follow(-1, -1)  # SEARCH_MAX_DEG 넘게 돌아도 못 찾으면 멈추고 E lost
 assert dt.st["mode"] is None and moves[-1] == (0, 0) and any("|lost|" in x for x in sent), sent
+# 앞 HIDDEN_CM 안에 무엇이 있어 선이 가려지면 돌며 찾지 않고 서서 기다림, 비키면 그때 찾음 (출발 때 앞 로봇)
+old_sonar = sonar_cm[0]
+fresh(); run(60, 60); sonar_cm[0] = 20.0
+for _ in range(15):
+    m = follow(-1, -1)
+assert m == (0, 0) and dt.st["search"] is None and dt.st["mode"] == "follow", m
+sonar_cm[0] = 100.0
+for _ in range(25):
+    m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
+sonar_cm[0] = old_sonar
+
+
+# 매 줄 찾기 (0xB2, rowscan.h pack과 같은 형식)
+def rows(phi=0.0, a=0.0, n=60, fit=True, seen=True, flat=False, bx=80, top=30.0, branch=0, bd=0.0, bot=16.75):
+    def s16(v):
+        v = int(round(v)) & 0xFFFF
+        return [v & 0xFF, v >> 8]
+    f = (1 if seen else 0) | (2 if fit else 0) | (4 if flat else 0) | (8 if branch < 0 else 0) | (16 if branch > 0 else 0)
+    return bytes([0xB2, f, n, bx] + s16(a * 100) + s16(phi * 10) + s16(0) + [int(top * 4), int(bd * 4), 10, int(bot * 4), 1, 0])
+def rfollow(**k):
+    Cam.rows = rows(**k); clock[0] += 20; dt.tick_motion(); return moves[-1]
+def rrun(n=50, **k):
+    for _ in range(n):
+        m = rfollow(**k)
+    return m
+Cam.rows = rows(phi=-45.6, a=-1.23, branch=1, bd=26.0)
+r = dt.row_scan()
+assert r["fit"] and r["phi"] == -45.6 and r["a"] == -1.23 and r["branch"] == 1 and r["bd"] == 26.0 and r["top"] == 30.0, r
+real_rf = Cam.iic.readfrom
+Cam.iic.readfrom = staticmethod(lambda addr, n: bytes([167]) + rows(phi=12.3)[:15])   # 한 칸 밀림 (#40)
+assert dt.row_scan()["phi"] == 12.3
+Cam.iic.readfrom = real_rf
+Cam.rows = bytes(16); assert dt.row_scan() is None                                   # 예전 펌웨어
+Cam.line = [bytes(7), bytes(7), bytes(7)]                                             # 세 구역은 안 봄
+fresh(); assert rrun() == (50, 0)                                                     # 곧은 선 가운데: 직진
+fresh(); assert rrun(phi=20)[1] < 0 and rrun(a=1.5)[1] < 0                            # 선이 오른쪽으로 감 · 오른쪽에 있음: 오른쪽
+fresh(); assert rrun(phi=-20)[1] > 0
+fresh(40); assert rrun(phi=45) == (30, -40)                                           # 너무 급함: 보폭 30 · 조향 40으로 오른쪽
+# 놓치면 선이 가던 쪽으로 찾음: 오른쪽 곡선을 따라가다 놓치면 오른쪽 (전에는 평균 조향 부호 · 새 F 기본값 왼쪽)
+fresh(40); rrun(phi=25, a=0.5, n=20)
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m
+fresh(40); rrun(phi=-25, a=-0.5, n=20)
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
+# 새로 출발했는데 선이 오른쪽 끝에 몇 줄만 보임(못 맞춤): 기본값 왼쪽이 아니라 오른쪽으로 찾음 (12-02 T자 오른쪽 돌기 뒤)
+fresh(40)
+for _ in range(25):
+    m = rfollow(fit=False, n=3, bx=150)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m
+# 왼쪽으로 꺾이던 선이 U자 꼭대기에서 맞춤이 끊겨도(맨 아래 띠는 가운데보다 조금 오른쪽) 왼쪽으로 찾음 (2026-12-02 실기)
+fresh(40); rrun(phi=-50, a=0.5, n=20)
+for _ in range(25):
+    m = rfollow(fit=False, n=40, bx=82)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
+fresh(40)                                                                             # 다음 시험: 오른쪽으로 찾는 중에서 시작
+for _ in range(25):
+    rfollow(fit=False, n=3, bx=150)
+# 찾는 중: 먼 곳에만 보이는 선(가까이 안 내려옴)이나 비켜남이 화면 밖인 값은 따라가지 않고 계속 같은 쪽으로 (U자 뒤 좌우로 번갈아 돌았음)
+assert rfollow(phi=-40, a=1.0, n=12, bot=26.0)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
+assert rfollow(phi=-40, a=25.0, n=12)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
+# 찾는 중: 비스듬히 지나가는 선(가로지름)은 지나치고, 선 방향에 가까운 선은 반대쪽이어도 받음
+assert rfollow(phi=70, a=-3, n=40)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
+m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] == 50, m
+fresh(40)
+for _ in range(25):
+    rfollow(seen=False, fit=False, n=0, bx=255)
+assert rfollow(flat=True, n=20)[1] == dt.SEARCH_ANGLE                                # 가로지르는 선만: 계속 찾음
+# 앞이 막혀 선이 가려지면(매 줄도) 서서 기다림
+fresh(); rrun(n=10); sonar_cm[0] = 20.0
+for _ in range(15):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (0, 0) and dt.st["search"] is None, m
+sonar_cm[0] = old_sonar
+# 기록 채널: 줄 수 · 방향 · 비켜남 · 가지 (못 맞추면 999, 예전 펌웨어면 rows -1)
+Cam.rows = rows(phi=-12.34, a=0.56, branch=-1); dt.st["rs_t"] = None
+assert dt.CHANNELS["rows"]() == 60 and dt.CHANNELS["phi"]() == -12.3 and dt.CHANNELS["off"]() == 0.6 and dt.CHANNELS["br"]() == -1
+Cam.rows = rows(fit=False); clock[0] += 100
+assert dt.CHANNELS["phi"]() == 999 and dt.CHANNELS["off"]() == 999
+Cam.rows = bytes(16); clock[0] += 100
+assert dt.CHANNELS["rows"]() == -1
+# 스트림이 부르는 길(read: bus를 잡은 채 채널 함수)로도 멈추지 않음 (채널 안에서 bus를 다시 잡으면 스레드가 멈췄음)
+import threading
+got = []
+th = threading.Thread(target=lambda: got.append([dt.read(c) for c in ("rows", "phi", "off", "br")]), daemon=True)
+Cam.rows = rows(phi=7.0, a=-0.5); clock[0] += 100
+th.start(); th.join(2)
+assert got == [[60, 7.0, -0.5, 0]], got
+cmd("S")
 # 조향 표 거꾸로: 도는 속도 → 조향
 assert dt.steer_for(0) == 0 and dt.steer_for(6.2) == 20 and dt.steer_for(-12.7) == -30 and dt.steer_for(99) == 40
 assert dt.interp(dt.SPEED_TABLE, 50) == (4.2 + 6.5) / 2

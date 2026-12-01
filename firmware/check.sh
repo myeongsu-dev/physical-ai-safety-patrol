@@ -11,3 +11,9 @@ python -c "import sys; sys.path.insert(0, 'firmware/vision'); import build; asse
 python -c "import sys; sys.path.insert(0, 'firmware/vision'); import view; view.logs_selftest()"  # 모듈 기록 줄을 영상 사이에서 골라냄
 python firmware/vision/ota.py --selftest  # 통 파일에서 Wi-Fi로 굽는 앱 이미지를 잘라냄
 test -s firmware/vision/patrol_cam.bin  # 팀원이 빌드 없이 굽는 펌웨어
+if command -v g++ >/dev/null; then  # 매 줄 찾기 (비전 모듈 rowscan.h): 합성 화면으로 선 방향 · 비켜남 · 곡선 · 가지 · 가로지르는 선
+  out="$(mktemp -d)"
+  g++ -O2 -o "$out/rowscan_test" firmware/vision/rowscan_test.cpp
+  "$out/rowscan_test"
+  rm -rf "$out"
+fi
