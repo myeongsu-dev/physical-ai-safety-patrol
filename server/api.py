@@ -71,8 +71,8 @@ PHOTO_DIR = Path(__file__).resolve().parent / "photos"
 DB_PATH = Path(__file__).resolve().parent / "events.sqlite3"
 DASHBOARD_DIR = ROOT / "dashboard"
 RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, 이 간격으로
-RESUME_RETRY_S = 10
-PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
+RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
+PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
 
 
@@ -558,7 +558,7 @@ def selfcheck():
                 assert [x["id"] for x in c.get(f"/events?before={e2['id']}").json()] == [e["id"]]
                 assert [x["type"] for x in c.get("/events?type=helmet").json()] == ["helmet"]
                 # 이벤트를 사진 없이 먼저 보내고, 사진은 ts_ms로 나중에 붙임 → 같은 id로 다시 옴
-                ev = protocol.event("helmet", marker=3, conf=0.7)
+                ev = protocol.event("helmet", marker=3, conf=0.7, ts_ms=1_000_001)   # ts_ms를 정해 둠 (빨리 돌면 두 이벤트가 같은 ms가 됨)
                 srv.on_mqtt("potent/A/event", protocol.pack(ev))
                 e1 = ws.receive_json()
                 assert e1["robot"] == "A" and "photo" not in e1
@@ -569,7 +569,7 @@ def selfcheck():
                 assert e1b["id"] == e1["id"] and e1b["photo"] == "/photos/A_1.jpg" and not e1b["checked"]
                 assert [x for x in srv.snapshot() if x.get("id") == e1["id"]][0]["photo"] == "/photos/A_1.jpg"
                 # 사진이 이벤트보다 먼저 오면 기억해 뒀다가 이벤트가 오면 붙여서 한 번에
-                ev2 = protocol.event("helmet", marker=4, conf=0.7)
+                ev2 = protocol.event("helmet", marker=4, conf=0.7, ts_ms=1_000_002)
                 r = c.post("/photos", files={"file": ("A_2.jpg", b"a2", "image/jpeg")},
                            data={"robot": "A", "ts_ms": str(ev2["ts_ms"])}).json()
                 assert r == {"url": "/photos/A_2.jpg", "event": None}

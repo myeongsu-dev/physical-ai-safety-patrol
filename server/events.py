@@ -213,10 +213,10 @@ if __name__ == "__main__":
     _selfcheck_heat()
     now = [1000.0]
     log = EventLog(clock=lambda: now[0])
-    e = log.add("B", protocol.event("obstacle", marker=14, sonar_cm=12, photo=None))
+    e = log.add("B", protocol.event("obstacle", marker=14, sonar_cm=12, photo=None, ts_ms=111))   # ts_ms를 정해 둠 (빨리 돌면 같은 ms)
     assert e["kind"] == "event" and e["id"] == 1 and e["robot"] == "B" and e["type"] == "obstacle" and not e["checked"]
     assert e["received_ms"] == 1_000_000 and log.open_events()[0]["received_ms"] == 1_000_000   # 받은 시각 (ms)
-    log.add("C", protocol.event("helmet", marker=3, conf=0.8))
+    log.add("C", protocol.event("helmet", marker=3, conf=0.8, ts_ms=222))
     assert [x["id"] for x in log.open_events()] == [1, 2]
     assert log.open_events()[0]["false_alarm"] is None
     c = log.check(1)
