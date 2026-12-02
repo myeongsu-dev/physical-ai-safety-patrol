@@ -249,6 +249,11 @@ def check_agent(spool):
     ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="left")))
     run(ag, clock, 0.2)
     assert ag.status == "guide" and dog.sent[-1] == ("L", "arrow", "left")
+    assert ("A", config.VOICE_EVAC, config.VOICE_VOLUME) in dog.sent, "대피 안내 음성"
+    n = dog.sent.count(("A", config.VOICE_EVAC, config.VOICE_VOLUME))
+    ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="right")))
+    run(ag, clock, 0.2)
+    assert dog.sent.count(("A", config.VOICE_EVAC, config.VOICE_VOLUME)) == n and dog.sent[-1] == ("L", "arrow", "right"), "안내 중 화살표만 바뀌면 음성은 다시 안 틂"
     ag.reporter.inbox.put(("mode", {"mode": "normal"}))
     run(ag, clock, 0.2)
     assert ag.status == "idle" and dog.sent[-1] == ("L", "char", config.ROBOT_ID)

@@ -620,9 +620,12 @@ class Agent:
             self.hold = "wait"
             self.dog.send("P")
         elif cmd == "guide":
+            first = self.status != "guide"
             self._halt("guide")
             self.hold = "guide"
             arrow = msg.get("arrow", "x")
+            if first:  # 대피 안내를 처음 받을 때 한 번만 (서버가 화살표만 바꿔 다시 보내도 되풀이하지 않음)
+                self.dog.send("A", config.VOICE_EVAC, config.VOICE_VOLUME)
             if self.dog.send("L", "arrow", arrow):
                 self.led_shown = ("arrow", arrow)
 
