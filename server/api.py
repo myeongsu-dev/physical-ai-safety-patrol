@@ -124,6 +124,8 @@ class Server:
         self.linked = {}    # 로봇 → 지난번에 본 연결 상태 (끊김·다시 붙음을 화면에 알리려고)
         self.alerts = {}    # 로봇 → 사람 호출 경보 (CALL_HUMAN_SEC 넘게 끊김)
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
+        self.marker_seen = {}     # 로봇 → (마지막 마커, 그 마커를 처음 본 시각 또는 걷기 시작한 시각)
+        self.no_marker = set()    # 마커를 못 읽어 서버가 세운 로봇 (새 마커나 걷기 멈춤으로 풀림)
         self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
         self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
@@ -193,6 +195,7 @@ class Server:
                     self.need_human.add(robot)
                 self.fleet.update_state(robot, msg)
                 self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
+                self.note_marker(robot, msg)
                 self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
@@ -218,6 +221,31 @@ class Server:
                     log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
                     self.start_evac(self.fires)         # 불이 번짐: 그 자리도 피해서 다시 안내
 
+    WALKING = ("patrol", "go", "dock")
+
+    def note_marker(self, robot, msg):
+        """걷는 중 새 마커를 읽으면 시계를 다시 맞춤. 걷기를 멈추면 지움"""
+        m, walking = msg.get("marker"), msg.get("status") in self.WALKING and msg.get("hold") is None
+        old = self.marker_seen.get(robot)
+        if not walking:
+            self.marker_seen.pop(robot, None)
+            self.no_marker.discard(robot)
+        elif old is None or old[0] != m:
+            self.marker_seen[robot] = (m, self.clock())
+            self.no_marker.discard(robot)
+
+    def check_no_marker(self, robot):
+        """걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop하고 대시보드에 알림"""
+        seen = self.marker_seen.get(robot)
+        if seen is None or robot in self.no_marker or not self.fleet.online(robot):
+            return
+        quiet = self.clock() - seen[1]
+        if quiet > map_config.NO_MARKER_STOP_S:
+            self.no_marker.add(robot)
+            log.warning("%s %.0f초 동안 새 마커 없음 (마지막 %s) → stop", robot, quiet, seen[0])
+            self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
+            self.hub.push({"kind": "marker_alert", "robot": robot, "marker": seen[0], "quiet_s": round(quiet)})
+
     def tick(self):
         """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
         self.send_alive()
@@ -227,6 +255,7 @@ class Server:
                 log.warning("%s 연결 끊김 (%d초 넘게 state 없음)", robot, ONLINE_SEC)
                 self.hub.push(self.state_msg(robot))
             self.update_alert(robot)
+            self.check_no_marker(robot)
         with self.lock:
             if self.mode == "normal":
                 self.rejoin()
@@ -914,6 +943,17 @@ def selfcheck():
             assert c.post("/events/1/check").status_code == 401
             assert c.post("/events/1/check", headers=ok).status_code == 200
             assert c.get("/events").status_code == 200 and c.get("/status").status_code == 200   # 보기는 잠그지 않음
+    # 걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop (12/02 실기: 마커를 못 읽고 벽까지 직진)
+    now = [5000.0]
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    def stb(m, status="patrol", hold=None):
+        srv.on_mqtt("potent/B/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
+    stb(15); now[0] += 5; stb(12); now[0] += map_config.NO_MARKER_STOP_S - 1; stb(12); srv.tick()
+    assert not [m for t, m in srv.sent if m.get("cmd") == "stop"]
+    now[0] += 2; stb(12); srv.tick(); now[0] += 5; stb(12); srv.tick()
+    assert len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1, srv.sent        # 한 번만
+    stb(12, "idle", "stop"); stb(11); now[0] += 3; srv.tick()
+    assert "B" not in srv.no_marker and len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1
     print("api ok")
 
 
