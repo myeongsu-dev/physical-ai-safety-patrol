@@ -243,6 +243,7 @@ export const HOLD_TEXT = {
   line: "안전 정지: 선을 놓침",
   not_ready: "출발 못 함: 보드·센서 준비 안 됨",
   exit: "Pi 프로그램 꺼짐",
+  lap_done: "순찰 완료: 정한 바퀴를 돌고 충전 스테이션에 도착",
 };
 export function robotStop(msg) {
   if (!msg || msg.status !== "idle") return null;
