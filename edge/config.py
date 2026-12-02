@@ -88,6 +88,7 @@ TURN_MS = _get("TURN_MS", 8000, _int)                    # M 한 번 길이. lin
 VOICE_VOLUME = _get("VOICE_VOLUME", 20, _int)
 VOICE_OBSTACLE = _get("VOICE_OBSTACLE", 1, _int)         # MP3/0001.mp3 "통로의 물건을 치워 주세요"
 VOICE_HELMET = _get("VOICE_HELMET", 2, _int)             # MP3/0002.mp3 "안전모를 착용해 주세요"
+VOICE_EVAC = _get("VOICE_EVAC", 3, _int)                 # MP3/0003.mp3 "화재가 발생했습니다. 화살표 방향으로 대피해 주세요" (대피 안내 시작 때 한 번)
 
 # ---------- 판단 ----------
 HEAT_SUSPECT_C = _get("HEAT_SUSPECT_C", 45.0, float)     # F-05 과열 의심
