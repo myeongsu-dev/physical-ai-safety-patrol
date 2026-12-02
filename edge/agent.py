@@ -120,6 +120,7 @@ class Agent:
         self.last_t_cmd = -1e9
         self.next_thermo = 0.0
         self.next_state = 0.0
+        self.led_shown = None
         self.health = Health(self)
 
     # ---------- 시작 · 끝 ----------
@@ -151,6 +152,7 @@ class Agent:
         self.dog.send("T", config.STREAM_MS, config.STREAM_CHANS)
         self.dog.send("V")
         self.last_t_cmd = self.clock()
+        self.led_shown = None
 
     def run(self, hz=20, until=None):
         """until(threading.Event)가 켜질 때까지 (없으면 계속)"""
@@ -184,6 +186,7 @@ class Agent:
         self._thermo(now)
         self._vision(now)
         self._keepalive(now)
+        self._sync_led(now)
         if now >= self.next_state:
             self.next_state = now + 1.0
             self.reporter.publish_state(self.state())
@@ -305,6 +308,8 @@ class Agent:
         """보드 연결 감시. 서버 연결과 달리 보드가 끊기면 멈추고, 다시 붙어도 저절로 걷지 않음"""
         mark = self._link_now()
         changed, self.link_mark = mark != self.link_mark, mark
+        if changed:
+            self.led_shown = None
         if self.status not in WATCHED or self.hold:
             return
         if not self.dog.connected or changed:  # 끊김, 또는 다시 붙음·감시 끊김 (그사이 보드가 멈췄을 수 있음)
@@ -515,7 +520,9 @@ class Agent:
         elif cmd == "guide":
             self._halt("guide")
             self.hold = "guide"
-            self.dog.send("L", "arrow", msg.get("arrow", "x"))
+            arrow = msg.get("arrow", "x")
+            if self.dog.send("L", "arrow", arrow):
+                self.led_shown = ("arrow", arrow)
 
     def _start(self, status, target):
         """서버가 걷게 할 때 (patrol·resume·go·dock): 보드·측정값·선을 확인하고 F. 안 되면 멈춘 채 idle"""
@@ -627,8 +634,31 @@ class Agent:
         log.info("모드 %s", mode)
         self.mode = mode
         if mode == "normal" and self.status == "guide":
-            self.dog.send("L", "clear")
             self.status = "idle"
+            self._sync_led(self.clock())
+
+    def _modules_ready(self, now):
+        """보드·바닥 비전·머리 카메라·온도 센서·AI 모델이 모두 정상인지 (LED 로봇 이름 표시 기준)"""
+        if not self.dog.connected or now - self.last_d > config.BOARD_OK_S:
+            return False
+        if "line" not in self.board.chans:
+            return False
+        frame = self.cam.latest(max_age=1e9) if hasattr(self.cam, "latest") else None
+        if frame is None or now - frame.ts > config.CAM_OK_S:
+            return False
+        if getattr(self.thermo, "last", None) is None:
+            return False
+        return self.model is None or self.model.ready
+
+    def _sync_led(self, now):
+        """대피 안내 중이 아닐 때 모듈이 모두 정상이면 로봇 이름(ROBOT_ID), 아니면 끔"""
+        if not self.dog.connected or self.status == "guide":
+            return
+        want = ("char", config.ROBOT_ID) if self._modules_ready(now) else ("clear",)
+        if want == ("clear",) and self.led_shown is None:
+            return
+        if want != self.led_shown and self.dog.send("L", *want):
+            self.led_shown = want
 
     # ---------- 온도 (F-05) ----------
     def _thermo(self, now):
