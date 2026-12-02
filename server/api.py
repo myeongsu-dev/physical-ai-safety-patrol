@@ -943,6 +943,17 @@ def selfcheck():
             assert c.post("/events/1/check").status_code == 401
             assert c.post("/events/1/check", headers=ok).status_code == 200
             assert c.get("/events").status_code == 200 and c.get("/status").status_code == 200   # 보기는 잠그지 않음
+    # 걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop (12/02 실기: 마커를 못 읽고 벽까지 직진)
+    now = [5000.0]
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    def stb(m, status="patrol", hold=None):
+        srv.on_mqtt("potent/B/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
+    stb(15); now[0] += 5; stb(12); now[0] += map_config.NO_MARKER_STOP_S - 1; stb(12); srv.tick()
+    assert not [m for t, m in srv.sent if m.get("cmd") == "stop"]
+    now[0] += 2; stb(12); srv.tick(); now[0] += 5; stb(12); srv.tick()
+    assert len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1, srv.sent        # 한 번만
+    stb(12, "idle", "stop"); stb(11); now[0] += 3; srv.tick()
+    assert "B" not in srv.no_marker and len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1
     print("api ok")
 
 
