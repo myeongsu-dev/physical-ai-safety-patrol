@@ -69,7 +69,7 @@ class Tube:
 class MP3:
     def __init__(self, *a): pass
     def volume(self, v): sent.append(f"vol {v}")
-    def playTrack(self, n): sent.append(f"track {n}")
+    def play(self, n): sent.append(f"track {n}")
 
 
 mod("Hiwonder", Battery_power=lambda: 8520, Digitaltube=Tube, startMain=lambda f: None)
