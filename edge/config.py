@@ -40,6 +40,8 @@ CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는
 I2C_BUS = _get("I2C_BUS", 1, _int)              # Pi 5 GPIO 2·3 = I2C 1번
 THERMO_ADDR = _get("THERMO_ADDR", 0x5A, _int)   # GY-906(MLX90614) 기본 주소
 DOCK_MARKER = _get("DOCK_MARKER", 16, _int)     # 충전 스테이션 마커. 서버 dock에 zone이 없으면 여기까지 감 (새 맵 12-15-16)
+START_MARKER = _get("START_MARKER", 0, _int)    # 0이 아니면 이 마커를 처음 인식하기 전까지 갈림길 꺾기 없이 선만 따라감
+PATROL_LAPS = _get("PATROL_LAPS", 0, _int)      # 0이 아니면 지정한 바퀴 수 완료 시 충전 스테이션(DOCK_MARKER)으로 복귀
 
 # ---------- 서버 ----------
 MQTT_HOST = _get("MQTT_HOST", "localhost")
@@ -59,7 +61,8 @@ MOVE_MS = _get("MOVE_MS", 10000, _int)                   # 보드 최대 15초 �
 ACK_TIMEOUT_S = _get("ACK_TIMEOUT_S", 1.5, float)        # F를 보낸 뒤 보드 ok·!를 기다리는 시간. 없으면 멈춤
 SENSOR_STALE_S = _get("SENSOR_STALE_S", 1.0, float)     # 걷는 중 측정값(D)이 이만큼 안 오면 Pi가 멈춤 (보드 끊김·재시작)
 LINE_GUARD = _get("LINE_GUARD", 1, _int)                 # 선을 못 찾으면(line=-1) Pi가 멈춤 (보드 F는 선을 놓치면 직진함)
-LINE_LOST_S = _get("LINE_LOST_S", 10.0, float)           # 선이 이만큼 계속 안 보이면 멈춤 (보드가 먼저 0.6초 걸으며 꺾고 최대 8초 제자리 돌며 찾은 뒤 E lost를 보냄, 이건 그 뒤 예비)
+LINE_LOST_S = _get("LINE_LOST_S", 15.0, float)           # 선이 이만큼 계속 안 보이면 멈춤 (보드가 먼저 최대 12초 · 120° 돌며 찾은 뒤 E lost를 보냄, 이건 그 뒤 예비)
+LINE_HIDDEN_CM = _get("LINE_HIDDEN_CM", 30.0, float)    # 앞이 이 안이면 선이 가려진 것: 선 안 보임 시간을 세지 않음 (보드 HIDDEN_CM과 같게, 앞 로봇이 비키길 기다림)
 ALIVE_TIMEOUT_S = _get("ALIVE_TIMEOUT_S", 5.0, float)    # 서버 신호(potent/server/alive)가 이만큼 안 오면 단독 모드: 다음 마커에서 멈춤 (0이면 끔)
 SERVER_STOP_MAX_S = _get("SERVER_STOP_MAX_S", 20.0, float)  # 단독 모드에서 다음 마커가 이만큼 안 나오면 그 자리에서 멈춤
 BATTERY_STOP_PCT = _get("BATTERY_STOP_PCT", 15, _int)   # 배터리(BATTERY_AVG_S 평균)가 이 % 이하면 그 자리에서 멈춤 (map_config BATTERY_EMERGENCY)
@@ -71,10 +74,17 @@ SONAR_RESUME_CM = _get("SONAR_RESUME_CM", 18.0, float)
 TURN_BRANCH_BD = _get("TURN_BRANCH_BD", 18.0, float)    # 도는 쪽 가지 거리(cm)가 이 안으로 들어오면 돌기 시작
 TURN_APPROACH_MIN_S = _get("TURN_APPROACH_MIN_S", 0.5, float)  # 마커 직후 오인식 방지용 최소 대기
 TURN_APPROACH_S = _get("TURN_APPROACH_S", 3.0, float)    # 가지를 못 잡았을 때 최대 대기 시간(fallback)
-TURN_STRIDE = _get("TURN_STRIDE", 30, _int)              # 도는 동안 M 보폭 · 조향. 30 · 40은 초당 약 16° (firmware PIVOT, 2026-11-27 실측)
+TURN_STRIDE = _get("TURN_STRIDE", 30, _int)              # 도는 동안 M 보폭 · 조향. 30 · 40은 초당 약 16° (firmware PIVOT, 2026-11-27 실측. 로봇 C는 2026-12-02 바닥에서 약 7~10°)
 TURN_ANGLE = _get("TURN_ANGLE", 40, _int)
-TURN_DEG = _get("TURN_DEG", 80.0, float)                 # yaw로 이만큼 돌면 F로 새 길을 따라감 (남은 각도는 보드 F가 맞춤)
-TURN_MS = _get("TURN_MS", 8000, _int)                    # yaw가 안 오면(IMU 없음) 이 시간만 돌고 보드 done → F
+TURN_CORNER = _get("TURN_CORNER", 1, _int)               # 모서리(갈래 하나, route follow)에서도 경로가 좌우로 꺾이면 갈림길처럼 돌기 (0이면 보드 F에 맡김)
+# 돌기 끝 (line을 받을 때): 그 방향으로만 돌다가 원래 선이 반대쪽 화면 끝으로 빠진 뒤 가운데에 머무는 선을 잡으면 F
+TURN_EDGE = _get("TURN_EDGE", 20.0, float)               # 원래 선이 빠졌다고 보는 화면 끝 (오른쪽으로 돌면 x ≤ 이 값, 왼쪽이면 x ≥ 160 - 이 값, 또는 -1)
+TURN_LINE_HALF = _get("TURN_LINE_HALF", 30.0, float)     # 새 선을 잡았다고 보는 범위: 가운데 80 ± 이 값
+TURN_LINE_HOLD_S = _get("TURN_LINE_HOLD_S", 0.3, float)  # 새 선이 가운데에 이만큼 머물면 잡음
+TURN_MAX_DEG = _get("TURN_MAX_DEG", 140.0, float)        # 이만큼 돌아도 못 잡으면 안전 정지 (hold line)
+TURN_MAX_S = _get("TURN_MAX_S", 30.0, float)             # 이만큼 돌아도 못 잡으면 안전 정지 (yaw가 없을 때 대비)
+TURN_DEG = _get("TURN_DEG", 80.0, float)                 # line을 안 받을 때만: yaw로 이만큼 돌면 F (남은 각도는 보드 F가 맞춤)
+TURN_MS = _get("TURN_MS", 8000, _int)                    # M 한 번 길이. line을 받으면 끝나도 같은 방향 M을 다시, 안 받으면 보드 done → F
 VOICE_VOLUME = _get("VOICE_VOLUME", 20, _int)
 VOICE_OBSTACLE = _get("VOICE_OBSTACLE", 1, _int)         # MP3/0001.mp3 "통로의 물건을 치워 주세요"
 VOICE_HELMET = _get("VOICE_HELMET", 2, _int)             # MP3/0002.mp3 "안전모를 착용해 주세요"

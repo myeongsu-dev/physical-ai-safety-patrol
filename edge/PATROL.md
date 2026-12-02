@@ -14,10 +14,16 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 
 마커를 새로 읽으면 Pi가 `server/route.turn_at(역할, 지난 마커, 지금 마커, 하는 일)`로 방향을 정합니다. 동선은 `server/map_config.py`의 `ROUTES`만 보고 계산합니다.
 
-- `straight` · `follow`: 하던 `F` 그대로
-- `left` · `right`: `TURN_APPROACH_S`만큼 더 선을 따라간 뒤 `M|TURN_STRIDE|±TURN_ANGLE|TURN_MS`로 제자리 돌기(+ 왼쪽). 보드 `yaw`가 `TURN_DEG`만큼 돌면 `F`로 새 길을 따라갑니다. `yaw`가 안 오면 `TURN_MS` 뒤 보드 `done`으로 `F`
+- `straight`: 하던 `F` 그대로
+- `follow`(갈래가 하나인 모서리, 예: B 경로의 1 · 4): 경로가 좌우로 꺾이면 `left` · `right`처럼 돕니다 (`TURN_CORNER=1`). 꺾이지 않거나 `TURN_CORNER=0`이면 `F` 그대로
+- `left` · `right`: `TURN_APPROACH_S`만큼 더 선을 따라간 뒤(그 전에 도는 쪽 가지가 `TURN_BRANCH_BD` 안에 보이면 바로) `M|TURN_STRIDE|±TURN_ANGLE|TURN_MS`로 제자리 돌기(+ 왼쪽)
+  - **돌기 끝 (`line`을 받을 때)**: 그 방향으로만 돕니다. 원래 따라오던 선이 반대쪽 화면 끝으로 빠지면(왼쪽으로 돌면 `x ≥ 160 - TURN_EDGE`, 오른쪽이면 `x ≤ TURN_EDGE`, 또는 `-1`), 그 뒤 처음으로 가운데(`80 ± TURN_LINE_HALF`)에 `TURN_LINE_HOLD_S` 머무는 선을 잡아 `F`로 따라갑니다. 새 선이 보이는 각도는 갈림길마다 달라서 각도로 정하지 않습니다 (로봇 C 실측: B 마커 6 좌회전은 10~36°, 마커 5 · 1 · 2 우회전은 73~93°)
+  - 보드 `M`이 `TURN_MS`로 끝나도(`done`) 선을 못 잡았으면 반대쪽을 찾지 않고 같은 방향 `M`을 다시 보냅니다
+  - `TURN_MAX_DEG`(140°) 또는 `TURN_MAX_S`(30초) 넘게 돌아도 못 잡으면 안전 정지 (`line`). 도는 동안은 선 유실 정지(`LINE_LOST_S`)를 쉽니다
+  - `line`을 안 받으면(비전 모듈 없는 보드) 예전처럼 `yaw`가 `TURN_DEG`만큼 돌면 `F`, `yaw`도 없으면 `TURN_MS` 뒤 보드 `done`으로 `F`
 - 역할은 서버 `patrol`의 `role`, 없으면 `ROBOT_ID`. 복귀(`dock`)와 출동(`go`)은 목표까지의 최단 길로 정합니다
 - 지난 마커를 모르면(켜고 첫 마커) 방향을 정하지 않고 선을 따라갑니다. 도는 중에 막힘 · 정지 · 안전 정지가 오면 돌기를 버립니다
+- 서 있을 때 읽은 마커(사람이 마커 위에 로봇을 놓은 경우)는 출발(`patrol` · `resume` · `go` · `dock`)할 때 그 마커에서 방향을 정합니다
 
 ## 명령이 하는 일
 
@@ -62,8 +68,12 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |
 | `PATROL_STRIDE` · `PATROL_ANGLE` · `MOVE_MS` | `50` · `25` · `10000` | 순찰 F 값. 처음 실기에서는 보폭을 낮춰 시작 (예 `30`) |
-| `TURN_APPROACH_S` · `TURN_DEG` | `3.0` · `80` | 갈림길: 마커를 읽고 더 걷는 시간 · 돌 각도. 실제 맵에서 맞춤 |
-| `TURN_STRIDE` · `TURN_ANGLE` · `TURN_MS` | `30` · `40` · `8000` | 갈림길 돌기 M 값 (초당 약 16°) · yaw가 없을 때 도는 시간 |
+| `TURN_APPROACH_S` · `TURN_BRANCH_BD` | `3.0` · `18` | 갈림길: 마커를 읽고 더 걷는 최대 시간 · 도는 쪽 가지가 이 거리(cm) 안이면 바로 돌기 |
+| `TURN_STRIDE` · `TURN_ANGLE` · `TURN_MS` | `30` · `40` · `8000` | 갈림길 돌기 M 값 (초당 약 16°, 로봇 C 바닥 실측 약 7~10°) · M 한 번 길이 |
+| `TURN_CORNER` | `1` | 모서리(갈래 하나)에서도 경로가 꺾이면 돌기 |
+| `TURN_EDGE` · `TURN_LINE_HALF` · `TURN_LINE_HOLD_S` | `20` · `30` · `0.3` | 돌기 끝: 원래 선이 빠졌다고 보는 화면 끝 · 새 선 가운데 범위(80 ± 이 값) · 머무는 시간 |
+| `TURN_MAX_DEG` · `TURN_MAX_S` | `140` · `30` | 이만큼 돌아도 새 선을 못 잡으면 안전 정지 |
+| `TURN_DEG` | `80` | `line`을 안 받을 때만: yaw로 이만큼 돌면 `F` |
 
 ## Pi 5 준비 (처음 한 번)
 
