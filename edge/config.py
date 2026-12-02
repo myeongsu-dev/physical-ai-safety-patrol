@@ -49,7 +49,7 @@ SPOOL_DIR = Path(_get("EDGE_SPOOL", str(Path.home() / "potent-spool")))  # 못 �
 
 # ---------- 보드 명령 ----------
 STREAM_MS = _get("STREAM_MS", 200, _int)                 # T 측정값 주기
-STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. color는 이벤트 채널(바뀔 때만 옴)
+STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. br·bd: 갈림길 가지 방향·거리(cm). color는 이벤트 채널(바뀔 때만 옴)
 HEARTBEAT_S = _get("HEARTBEAT_S", 0.8, float)            # 보드 2초 감시보다 짧게
 HEARTBEAT_CMD = _get("HEARTBEAT_CMD", "V")               # 확인 필요: 전용 명령이 생기면 바꿈
 BOARD_QUIET_S = _get("BOARD_QUIET_S", 2.0, float)        # 보드 감시 시간 (firmware/dog/main.py QUIET_MS). 넘게 못 보냈으면 보드가 멈췄다고 봄
@@ -67,8 +67,10 @@ BATTERY_AVG_S = _get("BATTERY_AVG_S", 3.0, float)        # state battery·15% �
 PI_GUARD = _get("PI_GUARD", 1, _int)                     # F(선 따라가기) 중 Pi도 초음파로 멈춤(보조)
 SONAR_STOP_CM = _get("SONAR_STOP_CM", 14.0, float)
 SONAR_RESUME_CM = _get("SONAR_RESUME_CM", 18.0, float)
-# 갈림길 돌기 (server/route.turn_at이 left·right를 줄 때). 숫자는 짐작값이라 실제 맵에서 맞춤
-TURN_APPROACH_S = _get("TURN_APPROACH_S", 3.0, float)    # 마커를 읽고 이만큼 더 선을 따라간 뒤 돎 (몸 가운데가 갈림길에 올 때까지)
+# 갈림길 돌기 (server/route.turn_at이 left·right를 줄 때). 가지 거리(bd)로 돌고 못 잡으면 TURN_APPROACH_S 뒤 돌기
+TURN_BRANCH_BD = _get("TURN_BRANCH_BD", 18.0, float)    # 도는 쪽 가지 거리(cm)가 이 안으로 들어오면 돌기 시작
+TURN_APPROACH_MIN_S = _get("TURN_APPROACH_MIN_S", 0.5, float)  # 마커 직후 오인식 방지용 최소 대기
+TURN_APPROACH_S = _get("TURN_APPROACH_S", 3.0, float)    # 가지를 못 잡았을 때 최대 대기 시간(fallback)
 TURN_STRIDE = _get("TURN_STRIDE", 30, _int)              # 도는 동안 M 보폭 · 조향. 30 · 40은 초당 약 16° (firmware PIVOT, 2026-11-27 실측)
 TURN_ANGLE = _get("TURN_ANGLE", 40, _int)
 TURN_DEG = _get("TURN_DEG", 80.0, float)                 # yaw로 이만큼 돌면 F로 새 길을 따라감 (남은 각도는 보드 F가 맞춤)

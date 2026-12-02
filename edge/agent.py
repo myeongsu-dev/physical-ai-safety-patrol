@@ -241,8 +241,10 @@ class Agent:
         way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
         log.info("마커 %s (전 %s, 역할 %s, %s) → %s", cur, prev, role, self.status, way)
         if way in ("left", "right"):
+            now = self.clock()
             self.turn = {"name": way, "dir": 1 if way == "left" else -1,
-                         "at": self.clock() + config.TURN_APPROACH_S, "yaw0": None}
+                         "want_br": -1 if way == "left" else 1,
+                         "t0": now, "at": now + config.TURN_APPROACH_S, "yaw0": None}
 
     def _turn_tick(self, now):
         """예약한 돌기: 때가 되면 M(제자리 돌기), yaw가 TURN_DEG만큼 돌면 F. yaw가 안 오면 TURN_MS 뒤 보드 done → F"""
@@ -254,13 +256,20 @@ class Agent:
             return
         yaw = self.board.values.get("yaw")
         if t["yaw0"] is None:
-            if now < t["at"]:
+            br = self.board.values.get("br")
+            bd = self.board.values.get("bd")
+            by_branch = (now - t["t0"] >= config.TURN_APPROACH_MIN_S
+                         and br == t["want_br"]
+                         and isinstance(bd, (int, float))
+                         and 0 < bd <= config.TURN_BRANCH_BD)
+            if not by_branch and now < t["at"]:
                 return
             if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
                 self._safe_halt("send")
                 return
             t["yaw0"] = yaw if isinstance(yaw, float) else 0.0
-            log.info("갈림길 %s 돌기 시작", t["name"])
+            reason = f"가지 bd={bd:.1f}cm" if by_branch else f"시간 {config.TURN_APPROACH_S}s"
+            log.info("갈림길 %s 돌기 시작 (%s)", t["name"], reason)
         elif isinstance(yaw, float) and t["dir"] * (yaw - t["yaw0"]) >= config.TURN_DEG:
             log.info("갈림길 %s 돌기 끝 (%.0f°) → 선 따라가기", t["name"], abs(yaw - t["yaw0"]))
             self.turn = None
