@@ -859,6 +859,48 @@ def check_turn(spool):
         run(ag, clock, 0.3)
     assert ag.turn["name"] == "left" and ag.status == "dock"
 
+    # 시작 마커(16) 대기 후 B코스 1바퀴 순찰 뒤 충전 스테이션(16) 자동 복귀
+    ag2, dog2, _, clock2, _, _ = make(spool / "lap")
+    ag2.start_marker = 16
+    ag2.patrol_laps = 1
+    run(ag2, clock2, 0.5)
+    ag2.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+    run(ag2, clock2, 0.3)
+    assert ag2.wait_start and ag2.status == "patrol"
+    # 16번 마커 인식 전에는 다른 마커를 봐도 갈림길 회전 없이 선만 따라감
+    dog2.inject("E", 1, "color", 12)
+    run(ag2, clock2, 0.3)
+    assert ag2.wait_start and ag2.turn is None
+    # 16번 마커 인식 → B코스 순찰 시작, 한 바퀴(8 → 7)까지 patrol 유지
+    for m in (16, 15, 12, 7, 6, 5, 1, 2, 6, 7, 8, 3, 4, 9, 8):
+        dog2.inject("E", 1, "color", m)
+        run(ag2, clock2, 0.3)
+        assert ag2.status == "patrol" and not ag2.wait_start
+    # 8 → 7에서 1바퀴 완료 → dock 전환 + 도크 방향 left 회전
+    dog2.inject("E", 1, "color", 7)
+    run(ag2, clock2, 0.3)
+    assert ag2.status == "dock" and ag2.target == 16 and ag2.turn["name"] == "left"
+    # 12 → 15 → 16 도착 시 충전 스테이션에서 정지
+    for m in (12, 15):
+        dog2.inject("E", 1, "color", m)
+        run(ag2, clock2, 0.3)
+        assert ag2.status == "dock"
+    dog2.inject("E", 1, "color", 16)
+    run(ag2, clock2, 0.3)
+    assert ag2.status == "idle" and ag2.target is None and ag2.hold == "lap_done"
+
+    # 앞 장애물(LINE_HIDDEN_CM 안)에 선이 가려진 동안은 선 유실 정지 안 함
+    ag3, dog3, _, clock3, _, _ = make(spool / "hidden")
+    run(ag3, clock3, 0.5)
+    ag3.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+    run(ag3, clock3, 0.3)
+    dog3.line, dog3.sonar = -1, config.LINE_HIDDEN_CM - 5.0
+    run(ag3, clock3, config.LINE_LOST_S + 1.0)
+    assert ag3.status == "patrol" and ag3.line_lost_since is None
+    dog3.sonar = 60.0
+    run(ag3, clock3, config.LINE_LOST_S + 0.5)
+    assert ag3.status == "idle" and ag3.hold == "line"
+
 
 def check_logs(d):
     """기록 설정: 루트 WARNING · edge INFO, 남의 INFO는 안 남음, 파일에 날짜 · 밀리초 · 파일:줄, 크기 차면 돌려 씀"""

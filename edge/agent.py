@@ -114,6 +114,10 @@ class Agent:
         self.turn = None          # 갈림길에서 돌기: {"name", "dir": +1 왼쪽·-1 오른쪽, "at": 돌기 시작 시각, "yaw0": 돌기 시작 yaw,
                                   #  "ts": M 보낸 시각, "gone": 원래 선이 빠졌는지, "cs": 선이 가운데 들어온 시각}
         self.target = None        # go·dock 목표 구역(마커)
+        self.start_marker = config.START_MARKER or None  # 코스 시작 전 대기 마커 (None이면 바로 코스 주행)
+        self.patrol_laps = config.PATROL_LAPS            # 순찰 바퀴 수 (0이면 무한)
+        self.wait_start = bool(self.start_marker)        # True면 start_marker 인식 전까지 선만 따라감
+        self.laps_done = 0
         self.resume_to = None     # 막힘·과열·정지가 끝나면 돌아갈 상태
         self.temp_c = None
         self.alive_at = None      # 서버 신호를 마지막으로 받은 시각 (None: 아직 한 번도 못 받음 → 감시 안 함)
@@ -251,6 +255,21 @@ class Agent:
                 return
             self.last_move = now
             self.await_ack = now
+
+    def _check_lap_done(self, prev_id, cur_id):
+        """RETURN_POINT를 정방향으로 지나면 1바퀴 완료로 치고, 목표 바퀴 수에 도달하면 dock으로 전환"""
+        role = self.role or config.ROBOT_ID
+        rp = route.map_config.RETURN_POINT.get(role)
+        if not rp or prev_id not in route.map_config.MARKERS or cur_id != rp["marker"]:
+            return
+        if route.compass(prev_id, cur_id) != rp["heading"]:
+            return
+        self.laps_done += 1
+        log.info("%s코스 %d/%d바퀴 완료 (마커 %s)", role, self.laps_done, self.patrol_laps, cur_id)
+        if self.laps_done >= self.patrol_laps:
+            self.status = "dock"
+            self.target = config.DOCK_MARKER
+            log.info("순찰 완료 → 충전 스테이션(%s) 복귀 시작", self.target)
 
     def _decide_turn(self, prev, cur):
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
@@ -451,8 +470,8 @@ class Agent:
         if not config.LINE_GUARD or "line" not in self.board.chans or self.status not in MOVING or turning:
             self.line_lost_since = None
             return
-        x, now = self.board.line, self.clock()
-        if x is not None and x >= 0:
+        x, now, d = self.board.line, self.clock(), self.board.sonar_cm
+        if (x is not None and x >= 0) or (d is not None and 0 <= d < config.LINE_HIDDEN_CM):  # 보이거나 앞에 가려짐
             self.line_lost_since = None
         elif self.line_lost_since is None:
             self.line_lost_since = now
@@ -478,10 +497,22 @@ class Agent:
                 log.info("목표 %s 도착", self.target)
                 self.target = None
                 self._halt("idle")
+                if self.patrol_laps > 0 and self.laps_done >= self.patrol_laps:
+                    self.hold = "lap_done"
             elif self.solo and self.status in MOVING and not _same(val, self.solo["from"]):
                 self._solo_stop("다음 마커 %s" % val)
             elif new and self.status in MOVING and not self.hold:
-                self._decide_turn(_marker_id(self.prev_marker), _marker_id(val))
+                cur_id = _marker_id(val)
+                if self.status == "patrol" and self.wait_start:
+                    if cur_id == self.start_marker:
+                        self.wait_start = False
+                        self.prev_marker = None
+                        log.info("시작 마커 %s 인식 → %s코스 순찰 시작", cur_id, self.role or config.ROBOT_ID)
+                        self._decide_turn(None, cur_id)
+                else:
+                    if self.status == "patrol" and self.patrol_laps > 0:
+                        self._check_lap_done(_marker_id(self.prev_marker), cur_id)
+                    self._decide_turn(_marker_id(self.prev_marker), cur_id)
         elif ch == "done":
             t = self.turn
             if t and t["yaw0"] is not None and self._line_turn() and self.status in MOVING and not self.hold:
@@ -569,6 +600,8 @@ class Agent:
         if cmd == "patrol":
             if role is not None:  # 역할 없이 온 patrol은 지난 역할을 이어 감
                 self.role = role
+            self.laps_done = 0
+            self.wait_start = bool(self.start_marker)
             self._start("patrol", target=None)
         elif cmd == "stop":
             if self.status in MOVING:
@@ -855,6 +888,10 @@ def main(argv=None):
                     help="통신·주행만: 머리 카메라·온도·AI 없이 (가짜 카메라·온도, 장면 없음). 보드는 --fake-dog가 없으면 실제")
     ap.add_argument("--patrol", action="store_true", help="서버 명령 없이 바로 순찰")
     ap.add_argument("--role", choices=protocol.ROLES, help="--patrol 때 순찰 역할")
+    ap.add_argument("--start-marker", type=int, default=config.START_MARKER,
+                    help="이 마커를 인식하기 전까지 선만 따라감 (0이면 바로 코스 주행)")
+    ap.add_argument("--laps", type=int, default=config.PATROL_LAPS,
+                    help="순찰 바퀴 수 후 충전 스테이션 복귀 (0이면 무한)")
     ap.add_argument("--web", type=int, default=config.WEB_PORT, metavar="PORT",
                     help="디버그 웹 화면 포트 (0이면 끔, 기본 %(default)s)")
     ap.add_argument("-v", "--verbose", action="store_true", help="edge 기록을 DEBUG까지")
@@ -890,6 +927,9 @@ def main(argv=None):
         thermo = Thermo()
 
     agent = Agent(dog, cam, thermo, Reporter(), model=None if a.drive else Detector(SAFETY))
+    agent.start_marker = a.start_marker or None
+    agent.patrol_laps = a.laps
+    agent.wait_start = bool(agent.start_marker)
 
     def _on_term(*_):  # systemctl stop·kill도 Ctrl-C처럼 → finally에서 보드 정지
         raise KeyboardInterrupt

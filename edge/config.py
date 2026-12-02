@@ -40,6 +40,8 @@ CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는
 I2C_BUS = _get("I2C_BUS", 1, _int)              # Pi 5 GPIO 2·3 = I2C 1번
 THERMO_ADDR = _get("THERMO_ADDR", 0x5A, _int)   # GY-906(MLX90614) 기본 주소
 DOCK_MARKER = _get("DOCK_MARKER", 16, _int)     # 충전 스테이션 마커. 서버 dock에 zone이 없으면 여기까지 감 (새 맵 12-15-16)
+START_MARKER = _get("START_MARKER", 0, _int)    # 0이 아니면 이 마커를 처음 인식하기 전까지 갈림길 꺾기 없이 선만 따라감
+PATROL_LAPS = _get("PATROL_LAPS", 0, _int)      # 0이 아니면 지정한 바퀴 수 완료 시 충전 스테이션(DOCK_MARKER)으로 복귀
 
 # ---------- 서버 ----------
 MQTT_HOST = _get("MQTT_HOST", "localhost")
@@ -59,7 +61,8 @@ MOVE_MS = _get("MOVE_MS", 10000, _int)                   # 보드 최대 15초 �
 ACK_TIMEOUT_S = _get("ACK_TIMEOUT_S", 1.5, float)        # F를 보낸 뒤 보드 ok·!를 기다리는 시간. 없으면 멈춤
 SENSOR_STALE_S = _get("SENSOR_STALE_S", 1.0, float)     # 걷는 중 측정값(D)이 이만큼 안 오면 Pi가 멈춤 (보드 끊김·재시작)
 LINE_GUARD = _get("LINE_GUARD", 1, _int)                 # 선을 못 찾으면(line=-1) Pi가 멈춤 (보드 F는 선을 놓치면 직진함)
-LINE_LOST_S = _get("LINE_LOST_S", 10.0, float)           # 선이 이만큼 계속 안 보이면 멈춤 (보드가 먼저 0.6초 걸으며 꺾고 최대 8초 제자리 돌며 찾은 뒤 E lost를 보냄, 이건 그 뒤 예비)
+LINE_LOST_S = _get("LINE_LOST_S", 15.0, float)           # 선이 이만큼 계속 안 보이면 멈춤 (보드가 먼저 최대 12초 · 120° 돌며 찾은 뒤 E lost를 보냄, 이건 그 뒤 예비)
+LINE_HIDDEN_CM = _get("LINE_HIDDEN_CM", 30.0, float)    # 앞이 이 안이면 선이 가려진 것: 선 안 보임 시간을 세지 않음 (보드 HIDDEN_CM과 같게, 앞 로봇이 비키길 기다림)
 ALIVE_TIMEOUT_S = _get("ALIVE_TIMEOUT_S", 5.0, float)    # 서버 신호(potent/server/alive)가 이만큼 안 오면 단독 모드: 다음 마커에서 멈춤 (0이면 끔)
 SERVER_STOP_MAX_S = _get("SERVER_STOP_MAX_S", 20.0, float)  # 단독 모드에서 다음 마커가 이만큼 안 나오면 그 자리에서 멈춤
 BATTERY_STOP_PCT = _get("BATTERY_STOP_PCT", 15, _int)   # 배터리(BATTERY_AVG_S 평균)가 이 % 이하면 그 자리에서 멈춤 (map_config BATTERY_EMERGENCY)
