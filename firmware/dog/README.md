@@ -19,6 +19,7 @@ MechDog 제어 보드(ESP32 · MicroPython)에 올리는 프로그램입니다. 
   - 다 올린 뒤 `main.py`가 `V`에 답하는 것까지 확인합니다.
   - 보드를 재시작하지 않고 `main.py`를 바꿔 그 자리에서 다시 실행합니다. 이전 파일은 보드에 `main_prev.py`로 남습니다.
   - 보드가 재시작되면 서보 힘이 빠져 로봇이 주저앉습니다(배 쪽 배터리에 충격). `mpremote`는 포트를 열 때 CH340 보드를 재시작시키고 올린 뒤 `reset`도 하므로 쓰지 않습니다.
+  - dog-1.26.0부터 `main.py`가 커서 그 자리에서 다시 실행하다 `MemoryError`가 날 수 있습니다(2026-12-02 4대 모두). 파일은 이미 바뀌어 있으니 로봇을 눕히고 `python firmware/dog/upload.py --reset`으로 다시 하면 소프트 재시작(Ctrl-D)으로 새 `main.py`를 켜고 `V`까지 확인합니다. `--reset`이 없으면 재시작하지 않고 안내만 하고 끝납니다.
 - 처음 올릴 때(공장 앱이나 시험 도구가 돌고 있을 때)만 `mpremote`를 씁니다. 그 프로그램들은 시리얼을 스레드에서 읽어서 `upload.py`의 Ctrl-C로 멈추지 않습니다. 로봇을 눕힌 채 합니다:
   ```
   mpremote connect <포트> resume exec "import os; os.rename('main.py','main_off.py')"

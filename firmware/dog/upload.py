@@ -1,6 +1,7 @@
 """MechDog 보드에 main.py를 재시작 없이 올리고 그 자리에서 다시 실행한다 (PC·Pi 같음).
 
   python firmware/dog/upload.py [포트]             포트를 안 주면 .env의 DOG_PORT, 그것도 없으면 알아서 찾음 (edge/ports.py)
+  python firmware/dog/upload.py [포트] --reset     그 자리에서 실행이 MemoryError면 소프트 재시작(Ctrl-D)으로 켬 (로봇을 눕히고)
 
 보드가 재시작되면 서보 힘이 빠져 로봇이 주저앉는다. mpremote는 포트를 열 때 DTR·RTS를 바꿔서(CH340 보드는 재시작)
 올린 뒤 reset도 하므로 쓰지 않는다. 여기서는 재시작되지 않게 열고, Ctrl-C로 main을 멈춘 뒤(로봇은 선 채 정지)
@@ -58,7 +59,7 @@ def busy(port):
         return False
 
 
-def main(port):
+def main(port, soft_reset=False):
     import serial
 
     if sys.platform != "win32" and busy(port):  # 같이 열면 두 프로그램이 보드 답을 나눠 읽음
@@ -95,27 +96,47 @@ def main(port):
         s.write(b"exec(open('main.py').read())\x04")  # 재시작 없이 다시 실행. 끝을 기다리지 않음
         read_until(s, b"OK")
         # main이 명령에 답할 때까지 확인 (Pi에서 올린 뒤 main이 답하지 않은 적이 한 번 있음)
-        buf, limit = b"", time.time() + 10
-        while b"CMD|V|" not in buf and time.time() < limit:
-            s.write(b"CMD|V|$\n")
-            time.sleep(0.5)
-            buf += s.read(s.in_waiting)
+        buf = wait_v(s, 10)
+        how = "다시 실행"
+        if b"CMD|V|" not in buf and b"MemoryError" in buf:
+            # dog-1.26.0부터 main.py가 커서 전역을 비워도 그 자리에서 못 띄우는 보드가 있음 (2026-12-02 4대 모두).
+            # 파일은 이미 바뀌었으므로 소프트 재시작(Ctrl-D)이면 새 main.py로 켜짐. 자세가 풀릴 수 있어 --reset일 때만
+            if not soft_reset:
+                raise SystemExit("main.py %d바이트는 올렸지만 메모리가 모자라 그 자리에서 실행하지 못함 (MemoryError).\n"
+                                 "로봇을 눕히고 --reset을 붙여 다시 하면 소프트 재시작으로 새 main.py를 켭니다" % size)
+            s.write(b"\x02")  # raw REPL에서 나와
+            time.sleep(0.3)
+            s.write(b"\x04")  # 소프트 재시작 → boot.py, main.py
+            buf = wait_v(s, 20)
+            how = "소프트 재시작"
         if b"CMD|V|" not in buf:
             raise RuntimeError("main.py는 올렸지만 V에 답하지 않음: %r" % buf[-200:])
         ver = buf.split(b"CMD|V|")[1].split(b"|")[0].decode(errors="replace")
         if not ver.endswith("+" + want):
             raise RuntimeError("V 응답의 버전 %s가 올린 코드(+%s)와 다름" % (ver, want))
-        print("올림: main.py %d바이트, 다시 실행해 V 응답 확인 (버전 %s)" % (size, ver))
+        print("올림: main.py %d바이트, %s해 V 응답 확인 (버전 %s)" % (size, how, ver))
     finally:
         s.close()
 
 
+def wait_v(s, secs):
+    """main이 V에 답하거나 secs가 지날 때까지 V를 보내며 받은 것을 모음"""
+    buf, limit = b"", time.time() + secs
+    while b"CMD|V|" not in buf and time.time() < limit:
+        s.write(b"CMD|V|$\n")
+        time.sleep(0.5)
+        buf += s.read(s.in_waiting)
+    return buf
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
+    soft_reset = "--reset" in args
+    args = [a for a in args if a != "--reset"]
     if len(args) > 1 or args[:1] in (["-h"], ["--help"]):
         sys.exit(__doc__)
     if args:
-        main(args[0])
+        main(args[0], soft_reset)
     else:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from edge import config, ports
@@ -123,4 +144,4 @@ if __name__ == "__main__":
         port = ports.resolve(config.DOG_PORT, "dog")
         if not port:
             sys.exit("보드 포트를 못 찾음 (CMD|V|에 답하는 CH340 없음). 포트를 직접 주세요 (python -m edge.hwcheck ports)")
-        main(port)
+        main(port, soft_reset)
