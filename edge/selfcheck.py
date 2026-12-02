@@ -245,13 +245,13 @@ def check_agent(spool):
     run(ag, clock, config.HEAT_HOLD_S + 1)
     assert ag.status == "patrol" and ag.heat is None
 
-    # 서버 명령: guide → 정지 + LED 화살표, normal 모드 → 끔
+    # 서버 명령: guide → 정지 + LED 화살표, normal 모드 → 모듈 정상이면 로봇 이름으로 복귀
     ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="left")))
     run(ag, clock, 0.2)
     assert ag.status == "guide" and dog.sent[-1] == ("L", "arrow", "left")
     ag.reporter.inbox.put(("mode", {"mode": "normal"}))
     run(ag, clock, 0.2)
-    assert ag.status == "idle" and dog.sent[-1] == ("L", "clear")
+    assert ag.status == "idle" and dog.sent[-1] == ("L", "char", config.ROBOT_ID)
 
     # go: 목표 마커에 닿으면 멈춤
     ag.reporter.inbox.put(("cmd", protocol.command("go", zone=7)))
@@ -906,6 +906,41 @@ def check_latency(spool):
     assert not th_.is_alive()
 
 
+def check_led_id(spool):
+    # 모듈이 모두 붙으면 LED에 로봇 이름(ROBOT_ID)을 한 번만 띄움
+    ag, dog, th, clock, _, _ = make(spool)
+    run(ag, clock, 0.5)
+    leds = [c for c in dog.sent if c[0] == "L"]
+    assert leds == [("L", "char", config.ROBOT_ID)], leds
+
+    # 모듈(온도 센서)이 빠지면 끄고, 돌아오면 다시 띄움
+    dog.sent.clear()
+    th.value = None
+    run(ag, clock, config.THERMO_PERIOD_S + 0.2)
+    assert [c for c in dog.sent if c[0] == "L"] == [("L", "clear")], dog.sent
+
+    # 모듈 미준비 상태에서 guide → normal이면 끔
+    dog.sent.clear()
+    ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="right")))
+    run(ag, clock, 0.2)
+    assert dog.sent[-1] == ("L", "arrow", "right")
+    ag.reporter.inbox.put(("mode", {"mode": "normal"}))
+    run(ag, clock, 0.2)
+    assert dog.sent[-1] == ("L", "clear")
+
+    # 온도 센서 복구 → 다시 로봇 이름
+    dog.sent.clear()
+    th.value = 25.0
+    run(ag, clock, config.THERMO_PERIOD_S + 0.2)
+    assert [c for c in dog.sent if c[0] == "L"] == [("L", "char", config.ROBOT_ID)], dog.sent
+
+    # 보드 재연결 시 LED를 다시 보냄
+    dog.sent.clear()
+    dog.opens += 1
+    run(ag, clock, 0.2)
+    assert [c for c in dog.sent if c[0] == "L"] == [("L", "char", config.ROBOT_ID)], dog.sent
+
+
 if __name__ == "__main__":
     import logging
 
@@ -915,6 +950,7 @@ if __name__ == "__main__":
         check_reporter(Path(d) / "r")
         check_messages(Path(d) / "m")
         check_agent(Path(d) / "a")
+        check_led_id(Path(d) / "led")
         check_patrol(Path(d) / "p")
         check_turn(Path(d) / "t")
         check_server(Path(d) / "s")
