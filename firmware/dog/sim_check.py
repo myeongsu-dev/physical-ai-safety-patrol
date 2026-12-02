@@ -116,7 +116,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,bd,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)

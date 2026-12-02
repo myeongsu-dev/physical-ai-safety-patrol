@@ -43,7 +43,7 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
-      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None}
+      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
@@ -164,7 +164,10 @@ def ev_color():
     k = 0 if c[0] in MK_IDS else 1
     if c[k] not in MK_IDS or c[k + 1] >= 50:  # DICT_4X4_50
         raise ValueError("I2C 자리 안 맞음: %s" % list(c[:3]))
-    return str(c[k + 1]) if c[k] else "-"
+    if c[k]:
+        st["marker_t"] = now()
+        return str(c[k + 1])
+    return "-"
 
 
 CHANNELS = {
@@ -184,6 +187,7 @@ if cam:
     CHANNELS["phi"] = lambda: ch_rows("phi")
     CHANNELS["off"] = lambda: ch_rows("a")
     CHANNELS["br"] = lambda: ch_rows("branch", 0)
+    CHANNELS["bd"] = lambda: ch_rows("bd")
 CHANNELS["steer"] = lambda: st["steer"]  # 마지막으로 dog.move에 보낸 조향 각도 (+ 왼쪽)
 
 
@@ -265,6 +269,7 @@ def stop():
     dog.move(0, 0)
     st["until"] = st["mode"] = st["guard"] = None
     st["steer"] = 0
+    st["marker_t"] = None
 
 
 def run_for(ms, mode, args):
@@ -286,7 +291,7 @@ def c_follow(stride, angle, ms):
         raise ValueError("비전 모듈 없음")
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
         gyro["yaw"] = 0.0  # 출발 방향 = 0
-        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None)
+        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None, marker_t=None)
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
@@ -508,6 +513,8 @@ SEARCH_MS = 12000
 # 선이 안 보일 때 앞 HIDDEN_CM 안에 무엇이 있으면 가려진 것으로 보고 돌지 않고 서서 기다림 (2026-12-01 출발 때 바로 앞 로봇에 가려
 # 선을 찾느라 헤맴). 비키면 그 자리에서 다시 따라감
 HIDDEN_CM = 30.0
+# 마커가 선 위에 붙어 있어 마커를 읽은 직후 선이 가려질 때는 회전 탐색(search) 대신 직진으로 마커를 통과함
+MARKER_PASS_MS = 2000
 # 매 줄 찾기(0xB2)가 있으면: 맞춘 선 방향 phi · 비켜남 a로 도는 속도를 구하고(need_rate와 같은 식, 기울기 = tan phi),
 # 찾는 쪽은 보이는 선의 가장 먼 끝이 몸 가운데에서 어느 쪽인지로 정함 (평균 조향의 부호는 곧은 길 쏠림 · 새 F 기본값 왼쪽에 끌려
 # 오른쪽 모서리에서 반대로 찾았음, 2026-12-01 미션맵 · 12-02 T자). 찾는 중에는 반대쪽 선도 받되, ROWS_REACQ_DEG보다 비스듬히
@@ -653,6 +660,10 @@ def tick_follow(stride, amax):
         if 0 <= st["sonar"] < HIDDEN_CM:
             st["search"], st["steer"] = None, 0
             dog.move(0, 0)
+            return
+        if st["marker_t"] is not None and time.ticks_diff(t, st["marker_t"]) < MARKER_PASS_MS:
+            st["search"], st["steer"] = None, 0
+            dog.move(stride, 0)
             return
         if st["search"] is None:
             st["search"] = (t, gyro["yaw"])
