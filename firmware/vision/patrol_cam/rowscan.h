@@ -28,6 +28,12 @@ static const float FIT_MIN_SPAN = 3.0f;    // 맞추는 줄이 앞뒤로 이만�
 static const float FLAT_CM = 7.0f;     // 한 줄 폭이 이보다 넓으면(테이프 약 2 cm) 가로지르는 선의 줄
 static const int BRANCH_MIN_W = 10;    // 가지로 볼 띠의 최소 폭 (칸)
 static const int BRANCH_MIN_ROWS = 4;  // 가지로 볼 최소 줄 수
+// 모서리: 따라 올라온 선이 테이프 폭보다 넓은 줄(가로 막대)에 닿으면, 막대가 선 가운데에서 멀리 뻗은 쪽으로
+// 꺾이는 것 (CORNER_*). 막대 위로 선이 안 이어지고 화면에 막대 위가 CORNER_TOP_ROWS줄 넘게 보이면 L자로 확정 (이어지는 선이 화면 밖일 수 있어서)
+static const float CORNER_W = 1.6f;    // 막대 줄: 폭이 테이프 폭(tw)의 이 배 넘음 (화면 폭이 아래에서 약 4.4 cm라 막대는 몇 cm만 보임)
+static const float CORNER_EXT = 1.3f;  // 막대가 선 가운데에서 tw의 이 배 넘게 뻗은 쪽 (보통 선은 0.5배)
+static const int CORNER_ROWS = 2;     // 막대로 볼 최소 줄 수
+static const int CORNER_TOP_ROWS = 6;
 
 struct Geom {
   float pitch = 20.0f;   // 수평에서 아래로 꺾인 각 (°), view.py 각도 맞추기 기준
@@ -72,6 +78,10 @@ struct Result {
   float botD = 0;        // 이어진 띠의 가장 가까운 앞 거리 cm (먼 곳에만 보이는 선은 크게 나옴)
   float branchD = 0;     // 가지가 보이는 가장 가까운 앞 거리 cm
   uint8_t branchRows = 0;
+  int8_t corner = 0;      // 모서리 막대가 뻗은 쪽: -1 왼쪽, +1 오른쪽, 2 양쪽(T · 십자), 0 없음
+  bool cornerL = false;   // 한쪽으로만 꺾이고 막대 위로 선이 안 이어지는 L자 (보드가 스스로 돎)
+  float cornerD = 0;      // 막대의 가장 가까운 앞 거리 cm
+  uint8_t cy0 = 255, cy1 = 255, cx = 0, cxl = 255, cxr = 255;  // 그리기용: 막대 줄 범위(아래 · 위), 선 가운데 x, 왼쪽 · 오른쪽 끝 x
   uint8_t ra[SH], rb[SH];  // 줄마다 따라간 구간 (없으면 ra = 255), 영상에 그리기용
 };
 
@@ -262,6 +272,45 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
       r.rms = (float)sqrt(e / n);
     }
   }
+  // 모서리: 아래에서 올라오며 보통 폭 줄로 선 가운데 · 기울기(칸/줄)를 이어 가다가 막대 줄에서 양옆으로 뻗은 길이를 잼
+  {
+    int lastY = -1, nNorm = 0, b0 = -1, b1 = -1, above = 0, contN = 0;
+    float lastC = 0, slope = 0, L = 0, R = 0, lcBar = 0;
+    for (int y = SH - 1; y >= 0; y--) {
+      if (r.ra[y] == 255 || tb.d[y] <= 0) continue;
+      float w = (r.rb[y] - r.ra[y] + 1) * tb.k[y], c = (r.ra[y] + r.rb[y]) * 0.5f;
+      bool eL = r.ra[y] <= 1, eR = r.rb[y] >= SW - 2;
+      if (w < 0.5f * tw) continue;   // 테이프보다 한참 좁은 조각(얼룩 · 잡음)은 선 가운데를 끌지 않게
+      if (w <= CORNER_W * tw) {
+        if (b0 >= 0) {   // 막대 위 보통 줄 3줄: 선 가운데(테이프 폭 0.7배 안)에 2줄 넘으면 선이 이어짐. 막대 안 한 줄 흠은 넘김
+          if (fabsf(c - (lastC + slope * (lastY - y))) * tb.k[y] < 0.7f * tw) contN++;
+          if (++above >= 3) break;
+          continue;
+        }
+        if (!eL && !eR) {
+          if (lastY >= 0 && lastY - y <= 4) slope = 0.7f * slope + 0.3f * (c - lastC) / (lastY - y);
+          lastC = c; lastY = y; nNorm++;
+        }
+        continue;
+      }
+      if (nNorm < 3) break;   // 막대 아래로 따라온 선이 없음 (막대 위에 서 있거나 가로지르는 선만)
+      float lc = lastC + slope * (lastY - y);
+      if (b0 < 0) { b0 = y; lcBar = lc; }
+      b1 = y; above = contN = 0;
+      float l = (lc - r.ra[y]) * tb.k[y], rr = (r.rb[y] - lc) * tb.k[y];
+      if (l > L) { L = l; r.cxl = r.ra[y]; }
+      if (rr > R) { R = rr; r.cxr = r.rb[y]; }
+    }
+    bool lf = L > CORNER_EXT * tw, rt = R > CORNER_EXT * tw;
+    if (b0 >= 0 && b0 - b1 + 1 >= CORNER_ROWS && (lf || rt)) {
+      r.corner = lf && rt ? 2 : lf ? -1 : 1;
+      r.cornerL = r.corner != 2 && contN < 2 && b1 >= CORNER_TOP_ROWS;
+      r.cornerD = tb.d[b0];
+      r.cy0 = b0; r.cy1 = b1; r.cx = (uint8_t)(lcBar < 0 ? 0 : lcBar > SW - 1 ? SW - 1 : lcBar);
+      if (!lf) r.cxl = 255;
+      if (!rt) r.cxr = 255;
+    } else r.cxl = r.cxr = 255;
+  }
   // 가지 (따로 떨어진 띠): 따라가는 띠와 겹치지 않고 화면 옆 끝에 닿는 넓은 띠 (마커 종이가 사이를 가를 때)
   for (int y = 0; y < SH; y++) {
     if (tb.d[y] <= 0) continue;
@@ -284,7 +333,8 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
 // I2C 레지스터 0xB2 16바이트 (작은 바이트 먼저). 첫 바이트는 0xB2: 보드가 한 칸 밀림(#40)을 알아챔
 //  0 0xB2 | 1 flags(1 seen · 2 fit · 4 flat · 8 가지 왼쪽 · 16 가지 오른쪽) | 2 줄 수 | 3 맨 아래 x(255 없음)
 //  4-5 a 0.01 cm | 6-7 phi 0.1° | 8-9 kappa 0.0001/cm | 10 topD 0.25 cm | 11 branchD 0.25 cm | 12 가지 줄 수
-//  13 botD 0.25 cm (따라간 띠의 가장 가까운 앞 거리. 먼 곳에만 보이면 비켜남 a는 멀리서 늘린 값이라 믿지 않음) | 14-15 장 번호
+//  13 botD 0.25 cm (따라간 띠의 가장 가까운 앞 거리. 먼 곳에만 보이면 비켜남 a는 멀리서 늘린 값이라 믿지 않음) | 14 장 번호(아래 바이트)
+//  15 모서리 cornerD 0.25 cm. flags 32 모서리 왼쪽 · 64 모서리 오른쪽(둘 다면 T · 십자) · 128 L자 확정
 static const uint8_t REG = 0xB2, MAGIC = 0xB2, LEN = 16;
 
 static inline int16_t clip16(float v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)lroundf(v); }
@@ -293,7 +343,8 @@ static inline uint8_t clip8(float v) { return v > 255 ? 255 : v < 0 ? 0 : (uint8
 static inline void pack(const Result &r, uint16_t seq, uint8_t out[LEN]) {
   int16_t a = clip16(r.a * 100), p = clip16(r.phi * 10), k = clip16(r.kappa * 10000);
   out[0] = MAGIC;
-  out[1] = (r.seen ? 1 : 0) | (r.fit ? 2 : 0) | (r.flat ? 4 : 0) | (r.branch < 0 ? 8 : 0) | (r.branch > 0 ? 16 : 0);
+  out[1] = (r.seen ? 1 : 0) | (r.fit ? 2 : 0) | (r.flat ? 4 : 0) | (r.branch < 0 ? 8 : 0) | (r.branch > 0 ? 16 : 0)
+           | (r.corner == -1 || r.corner == 2 ? 32 : 0) | (r.corner == 1 || r.corner == 2 ? 64 : 0) | (r.cornerL ? 128 : 0);
   out[2] = r.rows;
   out[3] = r.bottomX;
   out[4] = a & 0xFF; out[5] = (a >> 8) & 0xFF;
@@ -303,7 +354,7 @@ static inline void pack(const Result &r, uint16_t seq, uint8_t out[LEN]) {
   out[11] = clip8(r.branchD * 4);
   out[12] = r.branchRows;
   out[13] = clip8(r.botD * 4);
-  out[14] = seq & 0xFF; out[15] = seq >> 8;
+  out[14] = seq & 0xFF; out[15] = clip8(r.cornerD * 4);
 }
 
 }  // namespace rowscan

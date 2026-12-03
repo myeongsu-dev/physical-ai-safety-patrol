@@ -296,8 +296,16 @@ static void detectTask(void *) {
         if (a8[0]) rect(shot, a8[3], a8[4], a8[5], a8[6], GREEN);
         if (a9[0]) rect(shot, a9[3], a9[4], a9[5], a9[6], GREEN);
         if (aa[0]) rect(shot, aa[3], aa[4], aa[5], aa[6], GREEN);
-        for (int y = 0; y < SH; y++)  // 매 줄 찾기로 따라간 띠 가운데
-          if (rres.ra[y] != 255) { int x = rres.ra[y] + rres.rb[y]; shot[y * 2 * W + x] = RED; shot[y * 2 * W + x + 1] = RED; }
+        for (int y = 0; y < SH; y++)  // 매 줄 찾기로 따라간 띠 가운데 (모서리 막대 줄은 빼고 아래에서 옆으로 꺾어 그림)
+          if (rres.ra[y] != 255 && (rres.cy0 == 255 || y > rres.cy0 || y < rres.cy1)) {
+            int x = rres.ra[y] + rres.rb[y]; shot[y * 2 * W + x] = RED; shot[y * 2 * W + x + 1] = RED;
+          }
+        if (rres.cy0 != 255) {
+          int yy = (rres.cy0 + rres.cy1);  // 막대 가운데 줄 (320 기준)
+          for (int y = rres.cy0 * 2; y >= yy; y--) { shot[y * W + rres.cx * 2] = RED; shot[y * W + rres.cx * 2 + 1] = RED; }
+          if (rres.cxl != 255) for (int x = rres.cxl * 2; x <= rres.cx * 2; x++) { shot[yy * W + x] = RED; shot[(yy + 1) * W + x] = RED; }
+          if (rres.cxr != 255) for (int x = rres.cx * 2; x <= rres.cxr * 2 + 1; x++) { shot[yy * W + x] = RED; shot[(yy + 1) * W + x] = RED; }
+        }
       }
       xSemaphoreGive(shotReady);
     }
