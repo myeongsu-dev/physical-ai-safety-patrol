@@ -35,6 +35,11 @@ export function createStore() {
     // 사람 호출 (이슈 #39): 로봇 이름 → 서버가 보낸 link_alert (active인 것만).
     // 로봇이 서버와 끊겨 단독 모드로 stop_marker에서 멈추면, 사람이 가서 확인하라고 서버가 보낸다
     linkAlerts: {},
+    // 마커 못 읽음 정지 (server #111 NO_MARKER_STOP_S): 로봇 이름 → { marker, quiet_s, since, held }.
+    // 서버가 그 로봇에 stop을 보내고 marker_alert를 한 번 보낸다. 로봇 hold가 풀리면 지운다
+    markerAlerts: {},
+    // 다시 붙은 뒤 첫 묶음 맞추기 (startResync · finishResync). null이면 맞추는 중 아님
+    resync: null,
   };
 }
 
@@ -51,6 +56,10 @@ export const DROPPED_TYPES = ["heat"];
 export function apply(store, msg, now = Date.now()) {
   if (msg.kind === "state") {
     store.robots[msg.robot] = msg;
+    // 마커 못 읽음 정지: hold가 온 뒤 풀리면(다시 출발) 이유도 끝
+    const ma = store.markerAlerts[msg.robot];
+    if (ma && msg.hold) ma.held = true;
+    else if (ma?.held && msg.online !== false) delete store.markerAlerts[msg.robot];
     // 사람 호출 띠는 active:false로 내리지만, 대시보드가 끊긴 사이에 풀렸거나 서버가 다시 켜지면
     // 그 메시지를 못 받는다. state의 call_human이 false면 띠도 내린다 (칸이 없으면 그대로 둠)
     if (msg.call_human === false) delete store.linkAlerts[msg.robot];
@@ -80,17 +89,48 @@ export function apply(store, msg, now = Date.now()) {
       exits: Array.isArray(msg.exits) ? msg.exits : [],
       arrows: Array.isArray(msg.arrows) ? msg.arrows : [],
     };
+  } else if (msg.kind === "marker_alert") {
+    // {"kind": "marker_alert", robot, marker(마지막으로 읽은 마커), quiet_s(못 읽은 초)}
+    if (!msg.robot) return;
+    store.markerAlerts[msg.robot] = { marker: msg.marker ?? null, quiet_s: msg.quiet_s ?? null, since: now, held: !!store.robots[msg.robot]?.hold };
   } else if (msg.kind === "link_alert") {
     // {"kind": "link_alert", robot, marker, stop_marker, online, active}. active가 false면 내린다
     if (!msg.robot) return;
+    store.resync?.links.add(msg.robot);
     if (msg.active) store.linkAlerts[msg.robot] = { ...msg, since: store.linkAlerts[msg.robot]?.since ?? now };
     else delete store.linkAlerts[msg.robot];
   } else if (msg.kind === "event") {
     if (DROPPED_TYPES.includes(msg.type)) return;
+    store.resync?.events.add(msg.id);
     if (msg.checked) store.events.delete(msg.id);
     else store.events.set(msg.id, msg);
     remember(store, msg);
   }
+}
+
+// 서버에 다시 붙으면 서버가 지금 열린 경보 · 사람 호출을 처음부터 다시 보낸다 (server api.snapshot).
+// 끊긴 사이에 해제된 경보는 해제 메시지를 못 받았으니, 다시 받은 묶음에 없으면 지운다.
+// 붙자마자 지우지 않는 이유: 묶음이 오기 전 잠깐 경보가 사라져 떠 있던 팝업이 닫힘
+export function startResync(store) {
+  store.resync = { events: new Set(), links: new Set() };
+}
+// 맞추는 중에 다시 끊기면 그만둔다 (받은 것이 덜 와서 열린 경보를 지울 수 있음)
+export function cancelResync(store) {
+  store.resync = null;
+}
+export function finishResync(store) {
+  const r = store.resync;
+  if (!r) return;
+  store.resync = null;
+  for (const id of [...store.events.keys()]) if (!r.events.has(id)) store.events.delete(id);
+  for (const robot of Object.keys(store.linkAlerts)) if (!r.links.has(robot)) delete store.linkAlerts[robot];
+}
+
+// 마커 못 읽음 정지 이유 (카드). 로봇이 hold로 멈췄을 때만 쓴다
+export function markerAlertText(a) {
+  const secs = Number.isFinite(a.quiet_s) ? `${a.quiet_s}초 동안 ` : "";
+  const last = a.marker != null ? ` (마지막 마커 ${a.marker})` : "";
+  return `마커를 ${secs}못 읽어 서버가 정지${last}`;
 }
 
 export const HISTORY_MAX = 2000; // 화면이 들고 있는 경보 이력 최대 건수 (넘으면 오래된 것부터 뺌)

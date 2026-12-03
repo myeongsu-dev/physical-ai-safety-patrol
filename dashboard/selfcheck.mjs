@@ -447,11 +447,13 @@ async function bootApp(search, tag, { login } = {}) {
   const timers = [];
   let onClick = null;
   const onPointer = [];
+  const onPointerUp = [];
   globalThis.document = {
     getElementById: el,
     addEventListener: (type, fn) => {
       if (type === "click") onClick = fn;
       if (type === "pointerdown") onPointer.push(fn);
+      if (type === "pointerup") onPointerUp.push(fn);
     },
   };
   globalThis.location = { search, protocol: "http:", host: "localhost" };
@@ -472,7 +474,8 @@ async function bootApp(search, tag, { login } = {}) {
     },
     hasClick: () => onClick !== null,
     // 화면을 한 번 누름 (브라우저가 소리를 허락하는 때)
-    pointer: () => onPointer.forEach((fn) => fn({})),
+    pointer: (ev = {}) => onPointer.forEach((fn) => fn(ev)),
+    pointerUp: () => onPointerUp.forEach((fn) => fn({})),
     stop: () => {
       fakeServer.stop();
       timers.forEach(clearInterval);
@@ -684,7 +687,9 @@ async function bootApp(search, tag, { login } = {}) {
   await app.click({ popupClose: "1" });
 
   // 지도에 로봇 위치 (화면 이름으로)
-  assert.equal((el("map .robots").innerHTML.match(/class="robot"/g) || []).length, 4);
+  // 대기 로봇 C, D는 충전 고리 줄 자리에 (가짜 서버도 dock_phase queue · dock_pos를 보냄)
+  assert.equal((el("map .robots").innerHTML.match(/class="robot( robot-dock)?"/g) || []).length, 4);
+  assert.equal((el("map .robots").innerHTML.match(/robot-dock/g) || []).length, 2);
   assert.ok(el("map .robots").innerHTML.includes(">MD-1</text>"));
   app.stop();
 }
@@ -1425,6 +1430,130 @@ class FakeAudioContext {
   assert.equal(stopRequestView(1000, moving, 1000 + STOP_WAIT_MS), "late");
   assert.equal(stopRequestView(1000, { status: "idle", marker: 7, hold: "stop" }, 1000 + STOP_WAIT_MS), null, "실제로 멈춤");
   assert.equal(stopRequestView(1000, { status: "idle", marker: 7, hold: "wait" }, 1001), "sent", "서버 대기는 정지가 아님");
+}
+
+// ---------- 마커 못 읽음 정지 (server #111 marker_alert): 카드에 "관리자 정지" 대신 그 이유, 다시 출발하면 끝 ----------
+{
+  const { createStore, apply, markerAlertText } = await import("./js/store.js");
+  const st = createStore();
+  apply(st, { kind: "state", robot: "A", marker: 6, status: "patrol", hold: null, online: true });
+  apply(st, { kind: "marker_alert", robot: "A", marker: 6, quiet_s: 21 });
+  apply(st, { kind: "state", robot: "A", marker: 6, status: "patrol", hold: null, online: true });
+  assert.ok(st.markerAlerts.A, "stop이 닿기 전 state(hold 없음)로는 안 지움");
+  apply(st, { kind: "state", robot: "A", marker: 6, status: "idle", hold: "stop", online: true });
+  apply(st, { kind: "state", robot: "A", marker: 6, status: "patrol", hold: null, online: true });
+  assert.equal(st.markerAlerts.A, undefined, "hold가 풀리면 끝");
+  assert.equal(markerAlertText({ marker: 6, quiet_s: 21 }), "마커를 21초 동안 못 읽어 서버가 정지 (마지막 마커 6)");
+  assert.equal(markerAlertText({ marker: null, quiet_s: null }), "마커를 못 읽어 서버가 정지");
+
+  const app = await bootApp("?fake&admin", "marker-alert");
+  const { el, fake } = app;
+  const card = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  fake.robots.A.marker = 6;
+  fake.noMarker("A", 21);
+  await tickWait();
+  assert.match(card(), /<span class="state">멈춤<\/span>/);
+  assert.match(card(), /마커를 21초 동안 못 읽어 서버가 정지 \(마지막 마커 6\)/);
+  assert.ok(!card().includes("관리자 정지"));
+  await app.click({ resume: "A" });
+  await tickWait();
+  fake.halt("A", "stop"); // 그 뒤 관리자가 세우면 다시 "관리자 정지"
+  await tickWait();
+  assert.match(card(), /관리자 정지/);
+  app.stop();
+}
+
+// ---------- 다시 붙으면 끊긴 사이 해제된 경보 · 사람 호출을 지움 (첫 묶음에 없으면) ----------
+{
+  const { createStore, apply, startResync, finishResync, cancelResync } = await import("./js/store.js");
+  const st = createStore();
+  apply(st, { kind: "event", id: 1, type: "obstacle", checked: false });
+  apply(st, { kind: "event", id: 2, type: "obstacle", checked: false });
+  apply(st, { kind: "link_alert", robot: "B", active: true });
+  startResync(st);
+  apply(st, { kind: "event", id: 2, type: "obstacle", checked: false }); // 서버가 다시 보낸 열린 경보
+  apply(st, { kind: "event", id: 3, type: "flame", checked: false });    // 끊긴 사이 새로 생긴 경보
+  assert.deepEqual([...st.events.keys()].sort(), [1, 2, 3], "묶음을 다 받기 전에는 지우지 않음");
+  finishResync(st);
+  assert.deepEqual([...st.events.keys()].sort(), [2, 3]);
+  assert.deepEqual(st.linkAlerts, {});
+  // 맞추는 중 다시 끊기면 그만둠: 그 뒤 finishResync가 불려도 아무것도 안 지움
+  startResync(st);
+  cancelResync(st);
+  finishResync(st);
+  assert.deepEqual([...st.events.keys()].sort(), [2, 3]);
+
+  const app = await bootApp("?fake&admin", "resync");
+  const { el, fake } = app;
+  const ob = fake.emit("obstacle", "A");
+  const fl = fake.emit("floor_object", "B");
+  await tickWait();
+  await app.click({ popupClose: "1" });
+  fake.drop();
+  await tickWait();
+  fake.events.find((e) => e.id === ob.id).checked = true; // 다른 화면에서 해제됨 (이 화면은 못 받음)
+  await tickWait(2100 + 1600); // 다시 붙고(2초) 첫 묶음 맞추기(1.5초)
+  const list = el("alerts").innerHTML;
+  assert.ok(!list.includes(`data-alert="${ob.id}"`), "끊긴 사이 해제된 경보는 지움");
+  assert.ok(list.includes(`data-alert="${fl.id}"`), "열린 경보는 그대로");
+  app.stop();
+}
+
+// ---------- 로봇 카드: 같은 내용이면 다시 넣지 않고, 카드를 누르고 있는 동안은 미룸 (버튼 클릭이 안 빠지게) ----------
+{
+  const app = await bootApp("?fake&admin", "card-press");
+  const { el, fake } = app;
+  fake.robots.A.marker = 6;
+  fake.halt("A", "stop"); // 세워 둬야 tick에 배터리가 줄지 않아 시험 값이 그대로
+  await tickWait();
+  const before = el("robot-list").innerHTML;
+  app.pointer({ target: { closest: (sel) => (sel === "#robot-list" ? {} : null) } });
+  fake.robots.A.battery = 12; // 카드 내용이 바뀌는 state
+  fake.tick();
+  await tickWait();
+  assert.equal(el("robot-list").innerHTML, before, "누르는 동안은 그대로");
+  app.pointerUp();
+  await tickWait(5);
+  assert.notEqual(el("robot-list").innerHTML, before, "손을 떼면 그림");
+  assert.match(el("robot-list").innerHTML, /배터리 12%/);
+  // pointerup이 안 와도(창 밖에서 손을 뗌) 1.5초가 지나면 다시 그림
+  app.pointer({ target: { closest: (sel) => (sel === "#robot-list" ? {} : null) } });
+  fake.robots.A.battery = 11;
+  fake.tick();
+  await tickWait();
+  assert.match(el("robot-list").innerHTML, /배터리 12%/, "누른 직후는 미룸");
+  await tickWait(1600);
+  fake.tick();
+  await tickWait();
+  assert.match(el("robot-list").innerHTML, /배터리 11%/, "1.5초 지나면 pointerup 없이도 그림");
+  app.stop();
+}
+
+// ---------- 맵 v5: 가짜 로봇 4대의 충전 고리 단계 (out · in · queue)와 줄 순서 ----------
+{
+  const app = await bootApp("?fake&admin", "dock-v5");
+  const { el, fake } = app;
+  const card = (n) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>MD-${n}<`));
+  assert.match(card(3), /충전 스테이션 1번째/);
+  assert.match(card(4), /충전 스테이션 2번째/);
+  fake.dock("A", "out");
+  fake.dock("B", "in");
+  await tickWait();
+  assert.match(card(1), /충전 스테이션에서 나가는 중/);
+  assert.match(card(2), /충전 스테이션으로 들어가는 중/);
+  // 들어온 B는 줄 맨 뒤 (3번째). 지도에서는 줄 자리 3번 (990, 1539)
+  fake.dock("B", "queue");
+  await tickWait();
+  assert.match(card(2), /충전 스테이션 3번째/);
+  const svg = el("map .robots").innerHTML;
+  assert.equal((svg.match(/robot-dock/g) || []).length, 3);
+  assert.ok(svg.includes('x="990" y="1548"') && svg.indexOf(">MD-2<") > svg.indexOf(">MD-4<"), "줄 순서대로 자리");
+  // 맨 앞 C가 나가면 D가 1번째, B가 2번째
+  fake.dock("C", "out");
+  await tickWait();
+  assert.match(card(4), /충전 스테이션 1번째/);
+  assert.match(card(2), /충전 스테이션 2번째/);
+  app.stop();
 }
 
 // ---------- 안전모 미착용 기록 (관리자 화면 따로 칸, 사진 없음) ----------
