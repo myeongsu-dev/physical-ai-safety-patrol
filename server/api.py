@@ -130,6 +130,7 @@ class Server:
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
         self.marker_seen = {}     # 로봇 → (마지막 마커, 그 마커를 처음 본 시각 또는 걷기 시작한 시각)
         self.no_marker = set()    # 마커를 못 읽어 서버가 세운 로봇 (새 마커나 걷기 멈춤으로 풀림)
+        self.marker_alerts = {}   # 로봇 → 아직 안 풀린 marker_alert (새로 연 대시보드도 정지 이유를 알게 snapshot에 넣음)
         self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
         self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
@@ -242,12 +243,13 @@ class Server:
         """걷는 중 새 마커를 읽으면 시계를 다시 맞춤. 걷기를 멈추면 지움"""
         m, walking = msg.get("marker"), msg.get("status") in self.WALKING and msg.get("hold") is None
         old = self.marker_seen.get(robot)
-        if not walking:
+        if not walking:                       # 멈춰 있는 동안 marker_alert는 남겨 둠 (새로 연 대시보드에도 정지 이유)
             self.marker_seen.pop(robot, None)
             self.no_marker.discard(robot)
-        elif old is None or old[0] != m:
+        elif old is None or old[0] != m:      # 다시 걷기 시작했거나 새 마커: 정지 이유가 풀림
             self.marker_seen[robot] = (m, self.clock())
             self.no_marker.discard(robot)
+            self.marker_alerts.pop(robot, None)
 
     def check_no_marker(self, robot):
         """걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop하고 대시보드에 알림"""
@@ -262,7 +264,8 @@ class Server:
             self.no_marker.add(robot)
             log.warning("%s %.0f초 동안 새 마커 없음 (마지막 %s) → stop", robot, quiet, seen[0])
             self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
-            self.hub.push({"kind": "marker_alert", "robot": robot, "marker": seen[0], "quiet_s": round(quiet)})
+            self.marker_alerts[robot] = {"kind": "marker_alert", "robot": robot, "marker": seen[0], "quiet_s": round(quiet)}
+            self.hub.push(self.marker_alerts[robot])
 
     def tick(self):
         """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
@@ -455,6 +458,7 @@ class Server:
                 + [{"kind": "mode", "mode": self.mode}, {"kind": "halt", "on": self.halted}]
                 + ([self.evac] if self.evac else [])
                 + list(self.alerts.values())
+                + list(self.marker_alerts.values())
                 + self.events.open_events())
 
     def send_all(self, pairs):
@@ -1133,6 +1137,16 @@ def selfcheck():
     assert len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1, srv.sent        # 한 번만
     stb(12, "idle", "stop"); stb(11); now[0] += 3; srv.tick()
     assert "B" not in srv.no_marker and len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1
+    # marker_alert는 로봇이 멈춰 있는 동안 snapshot에 남고(새로 연 대시보드), 다시 걸으면 빠짐
+    srv2 = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    def stc(m, status="patrol", hold=None):
+        srv2.on_mqtt("potent/C/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
+    stc(12); now[0] += map_config.NO_MARKER_STOP_S + 1; stc(12); srv2.tick()
+    alerts = lambda: [x for x in srv2.snapshot() if x.get("kind") == "marker_alert"]
+    assert [a["robot"] for a in alerts()] == ["C"], srv2.snapshot()
+    stc(12, "idle", "stop"); srv2.tick()
+    assert [a["robot"] for a in alerts()] == ["C"]                                  # 멈춰 있는 동안 남음
+    stc(12, "patrol"); assert alerts() == []                                        # 다시 걸으면 빠짐
     # 12/03 검수 시연 전 필수: 이벤트 서버 값 · 이상한 MQTT · 배터리 None · 출발 규칙 · 전체 정지 · 대피 안내 못 받은 로봇
     now = [9000.0]
     srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
