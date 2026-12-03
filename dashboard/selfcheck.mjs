@@ -1377,7 +1377,54 @@ class FakeAudioContext {
   await tickWait();
   fake.robots.C = realC;
   assert.match(el("robot-list").innerHTML, /다시 출발을 보내지 못했습니다 \(서버 응답 404\)/);
+  fake.resume("C");
+  fake.resume("B");
+  await tickWait();
+
+  // 정지: 멈추지 않은 로봇 카드에 버튼. 요청 보냄(서버가 받음)과 실제 정지(state의 hold)를 나눠 보인다
+  assert.match(card(), /data-stop="A">정지<\/button>/);
+  assert.ok(!cardD().includes("data-resume") && cardD().includes('data-stop="D"'), "충전 스테이션 대기 로봇도 세울 수 있음");
+  fake.stopLag = true; // 서버는 받았지만 로봇은 아직 안 멈춤
+  await app.click({ stop: "A" });
+  await tickWait();
+  assert.match(card(), /정지 요청 보냄: 로봇이 멈추기를 기다리는 중/);
+  assert.match(card(), /data-stop="A">정지 다시 보내기<\/button>/);
+  assert.ok(!/멈춤/.test(card()), "요청만으로는 멈춤이 아님");
+  fake.halt("A", "stop"); // 로봇 state에 hold가 옴
+  await tickWait();
+  assert.match(card(), /<span class="state">멈춤<\/span>/);
+  assert.match(card(), /관리자 정지/);
+  assert.ok(!/정지 요청 보냄|data-stop/.test(card()), "실제로 멈추면 요청 표시 · 정지 버튼 대신 다시 출발");
+  assert.match(card(), /data-resume="A"/);
+  fake.stopLag = false;
+  fake.resume("A");
+  await tickWait();
+  // 가짜 서버가 바로 멈추면 요청 표시 없이 멈춤
+  await app.click({ stop: "A" });
+  await tickWait();
+  assert.match(card(), /관리자 정지/);
+  assert.ok(!/정지 요청 보냄/.test(card()));
+  fake.resume("A");
+  await tickWait();
+  // 못 보내면 카드에 알림
+  const realA = fake.robots.A;
+  delete fake.robots.A;
+  await app.click({ stop: "A" });
+  await tickWait();
+  fake.robots.A = realA;
+  assert.match(card(), /정지를 보내지 못했습니다 \(서버 응답 404\)/);
   app.stop();
+}
+
+// ---------- 정지 요청 상태: 보냄 → (STOP_WAIT_MS 지나면) 늦음, 실제로 멈추면 끝 ----------
+{
+  const { stopRequestView, STOP_WAIT_MS } = await import("./js/store.js");
+  const moving = { status: "patrol", marker: 7 };
+  assert.equal(stopRequestView(undefined, moving, 1000), null, "보낸 요청 없음");
+  assert.equal(stopRequestView(1000, moving, 1000 + STOP_WAIT_MS - 1), "sent");
+  assert.equal(stopRequestView(1000, moving, 1000 + STOP_WAIT_MS), "late");
+  assert.equal(stopRequestView(1000, { status: "idle", marker: 7, hold: "stop" }, 1000 + STOP_WAIT_MS), null, "실제로 멈춤");
+  assert.equal(stopRequestView(1000, { status: "idle", marker: 7, hold: "wait" }, 1001), "sent", "서버 대기는 정지가 아님");
 }
 
 // ---------- 안전모 미착용 기록 (관리자 화면 따로 칸, 사진 없음) ----------

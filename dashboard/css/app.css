@@ -660,6 +660,25 @@ ul { list-style: none; margin: 0; padding: 0; }
 .resume-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .robot-cards .error { margin: 4px 0 0; }
 
+/* ---------- 움직이는 로봇: 정지 (관리자 화면). 요청 보냄과 실제 정지를 나눠 보인다 ---------- */
+.stop-btn {
+  margin-top: 6px;
+  padding: 3px 12px;
+  border: 1px solid var(--bad);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--bad);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stop-btn:hover { background: var(--bad-bg); }
+.stop-btn:disabled { opacity: 0.6; cursor: default; }
+.stop-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.robot-cards .stop-sent { margin-top: 6px; font-size: 13px; color: var(--muted); }
+.robot-cards .stop-sent.late { color: var(--warn); font-weight: 600; }
+
 /* ---------- 안전모 미착용 기록: 줄을 누르면 사진 팝업 ---------- */
 .helmet-hint { margin: 4px 0 2px; }
 .helmet-list { margin: 0; padding: 0; list-style: none; }

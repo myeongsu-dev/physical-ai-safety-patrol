@@ -2,7 +2,7 @@
 // 지도: 바탕(구역, 통로, 마커, 비상구, 충전 스테이션) 위에 화재 위치, 대피 화살표, (관리자 화면) 로봇 위치를 얹는다.
 
 import {
-  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, helmetLog, linkAlertList, linkAlertText,
+  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, helmetLog, linkAlertList, linkAlertText,
 } from "./store.js";
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
@@ -190,7 +190,7 @@ function pickKpi(type, btn) {
   }
   const el = document.getElementById("kpi-pick");
   el.innerHTML = `<p class="kpi-pick-title">${esc(ALERT_TEXT[type][0])} ${list.length}건, 볼 경보를 고르세요</p>
-    <ul>${list.map((e) => `<li><button type="button" data-pick="${e.id}">
+    <ul>${list.map((e) => `<li><button type="button" data-pick="${esc(e.id)}">
       <span>${e.ts ? clock(e.ts * 1000) : "-"}</span><span>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</span>
       <span class="muted">${esc(robotLabel(e.robot))}</span></button></li>`).join("")}</ul>`;
   // 누른 칸 바로 아래. 화면 오른쪽 끝을 넘지 않게
@@ -282,6 +282,9 @@ function renderRobots(s, serverOpen, now) {
       // 오른쪽 위: 연결돼 있으면 상태, 아니면 끊김·확인 불가. 길 중간에 멈췄으면 "멈춤"
       let state = msg ? ROBOT_STATUS_TEXT[msg.status] ?? msg.status ?? "-" : "-";
       const stop = r.online ? robotStop(msg) : null;
+      // 정지 요청: 로봇이 실제로 멈추면(state의 hold) 요청 표시는 끝
+      if (stop || !r.online) stopReq.sentAt.delete(r.name);
+      const stopView = r.online ? stopRequestView(stopReq.sentAt.get(r.name), msg, now) : null;
       if (stop) {
         state = "멈춤";
         cls += " stopped";
@@ -317,6 +320,7 @@ function renderRobots(s, serverOpen, now) {
         ${store.linkAlerts[r.name] || msg?.call_human ? `<div class="call-human">사람 호출 중</div>` : ""}
         ${stop ? `<div class="stop-reason">${esc(stop.reason ?? "현장 확인 필요")}</div>${resumeHtml(r.name, stop)}` : ""}
         ${waiting ? `<div class="wait-reason muted">${esc(HOLD_TEXT.wait)}</div>` : ""}
+        ${r.online && !stop ? stopHtml(r.name, stopView) : ""}
         <div class="meta">${meta.join(" · ")}</div>
         ${diag ? `<button type="button" class="diag-btn" data-diag="${esc(r.name)}" aria-expanded="${open}">진단 정보 ${open ? "접기" : "보기"}</button>
         <div class="diag"${open ? "" : " hidden"}>${diag}</div>` : ""}
@@ -357,6 +361,46 @@ async function resumeRobot(robot) {
     resume.error = { robot, text: `다시 출발을 보내지 못했습니다 (${err.message})` };
   } finally {
     resume.pending.delete(robot);
+    render();
+  }
+}
+
+// ---------- 정지 (관리자 화면) ----------
+// 움직이는 · 대기 중인 로봇을 관리자가 세운다. POST /robots/{로봇}/cmd {"cmd": "stop"} (다시 출발과 같은 관리자 요청)
+// 서버가 받았다고 로봇이 멈춘 것은 아니라서 둘을 나눠 보인다
+//   - 요청 보냄: 서버가 받음, 로봇 state에 아직 hold가 없음 ("정지 요청 보냄")
+//   - 실제 정지: state에 hold가 옴 → 카드가 "멈춤"과 이유(관리자 정지), 다시 출발 버튼으로 바뀜
+//   - STOP_WAIT_MS가 지나도 안 멈추면 다시 보내기 · 현장 확인 안내
+const stopReq = { pending: new Set(), sentAt: new Map(), error: null }; // sentAt: 로봇 → 보낸 시각(ms), error: { robot, text }
+
+function stopHtml(robot, view) {
+  const err = stopReq.error?.robot === robot ? `<p class="error">${esc(stopReq.error.text)}</p>` : "";
+  if (stopReq.pending.has(robot)) return `<button type="button" class="stop-btn" disabled>보내는 중</button>${err}`;
+  const note = view === "sent" ? `<div class="stop-sent">정지 요청 보냄: 로봇이 멈추기를 기다리는 중</div>`
+    : view === "late" ? `<div class="stop-sent late">정지 요청을 보낸 지 ${STOP_WAIT_MS / 1000}초가 지나도 멈추지 않음. 다시 보내거나 현장을 확인하세요</div>`
+    : "";
+  return `${note}<button type="button" class="stop-btn" data-stop="${esc(robot)}">${view ? "정지 다시 보내기" : "정지"}</button>${err}`;
+}
+
+async function stopRobot(robot) {
+  if (stopReq.pending.has(robot)) return;
+  stopReq.pending.add(robot);
+  stopReq.error = null;
+  render();
+  try {
+    const res = await adminRequest(`/robots/${encodeURIComponent(robot)}/cmd`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd: "stop" }),
+    });
+    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    // 실제로 멈췄는지는 다음 state(hold)로 보인다. 그 사이 응답보다 state가 먼저 왔으면 이미 멈춘 것
+    if (!robotStop(store.robots[robot])) stopReq.sentAt.set(robot, Date.now());
+  } catch (err) {
+    console.error("정지 실패", robot, err);
+    stopReq.error = { robot, text: `정지를 보내지 못했습니다 (${err.message})` };
+  } finally {
+    stopReq.pending.delete(robot);
     render();
   }
 }
@@ -532,7 +576,7 @@ function renderHelmet(now) {
   el.innerHTML = `<p class="helmet-count"><b>오늘 ${h.today}건</b> <span class="muted">받아 온 기록 ${h.total}건</span></p>
     ${top ? `<p class="helmet-where"><span class="muted">자주 나온 위치</span> ${top}</p>` : ""}
     <p class="helmet-hint muted">최근 것부터. 누르면 사진과 위치</p>
-    <ul class="helmet-list">${h.recent.slice(helmetPage * PER_PAGE, (helmetPage + 1) * PER_PAGE).map((e) => `<li><button type="button" class="helmet-btn" data-alert="${e.id}">
+    <ul class="helmet-list">${h.recent.slice(helmetPage * PER_PAGE, (helmetPage + 1) * PER_PAGE).map((e) => `<li><button type="button" class="helmet-btn" data-alert="${esc(e.id)}">
       <span>${e.ts ? whenText(e.ts) : "-"}</span><span>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</span>
       <span class="muted">${esc(robotLabel(e.robot))}</span><span class="helmet-photo${e.photo ? "" : " none"}">${e.photo ? "사진" : "사진 없음"}</span>
     </button></li>`).join("")}</ul>
@@ -557,7 +601,7 @@ function historyRow(h) {
     ? `<span>${closedText(e)}</span>` + (typeof e.checked_at === "number" ? ` <span>${whenText(e.checked_at)}</span>` : "")
     : "해제 전";
   return `<tr>
-    <td><button type="button" class="row-btn" data-alert="${e.id}">${e.ts ? whenText(e.ts) : "-"}</button></td>
+    <td><button type="button" class="row-btn" data-alert="${esc(e.id)}">${e.ts ? whenText(e.ts) : "-"}</button></td>
     <td class="type ${cls}">${esc(label)}</td>
     <td>${esc(robotLabel(e.robot))}</td>
     <td>${h.role ? `${esc(h.role)} 경로` : "-"}</td>
@@ -729,7 +773,7 @@ async function releaseFlames() {
 function alertItem(e) {
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
   const where = [e.marker != null ? `마커 ${esc(e.marker)}` : "", esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
-  return `<li><button type="button" class="alert-btn" data-alert="${e.id}">
+  return `<li><button type="button" class="alert-btn" data-alert="${esc(e.id)}">
     <span class="type ${cls}">${esc(label)}</span>
     <span class="at">${e.ts ? clock(e.ts * 1000) : ""}</span>
     <span class="where">${where}</span></button></li>`;
@@ -756,11 +800,11 @@ function fireHtml(e) {
   if (fireConfirm.asking === e.id) {
     return `<div class="fire-row asking">
       <p class="fire-ask">사진이나 현장에서 불을 확인했나요? 화재로 확정하면 대피 모드가 되어 모든 화면에 대피 안내가 나가고, 로봇이 대피 안내를 합니다.</p>
-      <button type="button" class="fire-btn" data-fire="${e.id}" data-sure="1">대피 모드 시작</button>
+      <button type="button" class="fire-btn" data-fire="${esc(e.id)}" data-sure="1">대피 모드 시작</button>
       <button type="button" class="fire-cancel" data-fire-cancel="1">취소</button>
     </div>${err}`;
   }
-  return `<div class="fire-row"><button type="button" class="fire-btn" data-fire="${e.id}">화재 확정 (대피 모드)</button></div>${err}`;
+  return `<div class="fire-row"><button type="button" class="fire-btn" data-fire="${esc(e.id)}">화재 확정 (대피 모드)</button></div>${err}`;
 }
 
 async function confirmFire(id, sure) {
@@ -817,20 +861,20 @@ function actionHtml(e) {
     <p class="fire-ask">${others
       ? `불꽃이 아니었나요? 오탐으로 해제합니다. 다른 불꽃 감지 경보 ${others}건이 남아 있어 대피 모드는 유지됩니다.`
       : "불꽃이 아니었나요? 오탐으로 해제하면 대피 모드도 해제되어 평상시로 돌아갑니다."}</p>
-    <button type="button" class="check" data-check="${e.id}" data-false-alarm="1" data-sure="1">오탐으로 해제 (대피 해제)</button>
+    <button type="button" class="check" data-check="${esc(e.id)}" data-false-alarm="1" data-sure="1">오탐으로 해제 (대피 해제)</button>
     <button type="button" class="check false-alarm" data-check-cancel="1">취소</button>
   </div>`;
     }
     // 불이 맞으면: 대피 경로 확인 (팝업을 닫고 실시간 관제 지도로. 기록 탭에서 열었어도 지도로 옮김)
     return `<div class="check-row">
     <button type="button" class="check" data-popup-close="1" data-evac-view="1">대피 경로 확인</button>
-    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
+    <button type="button" class="check false-alarm" data-check="${esc(e.id)}" data-false-alarm="1">오탐</button>
   </div>
   <p class="muted">불이 아니면 오탐을 누르세요 (대피 모드도 같이 해제됩니다)</p>`;
   }
   return `<div class="check-row">
-    <button type="button" class="check" data-check="${e.id}">경보 해제</button>
-    <button type="button" class="check false-alarm" data-check="${e.id}" data-false-alarm="1">오탐</button>
+    <button type="button" class="check" data-check="${esc(e.id)}">경보 해제</button>
+    <button type="button" class="check false-alarm" data-check="${esc(e.id)}" data-false-alarm="1">오탐</button>
   </div>`;
 }
 
@@ -1212,7 +1256,7 @@ function closeViewer(returnFocus = true) {
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
+    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-stop], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
   if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
@@ -1234,6 +1278,8 @@ function onClick(ev) {
     render();
   } else if (t.dataset.resume) {
     resumeRobot(t.dataset.resume);
+  } else if (t.dataset.stop) {
+    stopRobot(t.dataset.stop);
   } else if (t.dataset.photo) {
     ev.preventDefault?.(); // 링크로 다른 페이지를 열지 않는다
     openViewer(t.dataset.photo);
