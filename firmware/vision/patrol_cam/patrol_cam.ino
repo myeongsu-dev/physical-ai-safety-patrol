@@ -169,6 +169,15 @@ static inline uint8_t luma(uint16_t c) {
   return (r * 77 + g * 150 + b * 29) >> 8;
 }
 
+// 선 찾기용 밝기: 세 색 중 가장 밝은 값. 검정 테이프만 세 색이 다 어둡고, 색 있는 것은 한 색이라도 밝아 바닥 쪽으로 감.
+// 초록(G가 R · B보다 GREEN_GAP 넘게 밝음)은 아예 바닥으로 봄 (12/03 실기: 바닥 비상구 초록 표시를 검정 선으로 잡음)
+#define GREEN_GAP 24
+static inline uint8_t lineVal(uint16_t c) {
+  uint8_t r = (c >> 11) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
+  if (g > r + GREEN_GAP && g > b + GREEN_GAP) return 255;
+  return max(r, max(g, b));
+}
+
 // 구역 하나에서 가장 굵은 검정 띠를 찾아 out[7]에 채움 (못 찾으면 0)
 // 검정 기준은 구역의 가장 어두운·밝은 밝기의 중간 (thr는 상한). 조명이 바뀌면 고정값으로는 바닥까지 검정이 됨
 // (2026-11-26 해 질 녘: 테이프 없는 바닥을 폭 전체로 잡아 x=79로 직진). 차이가 CONTRAST_MIN보다 작으면 바닥뿐 → 못 찾음
@@ -179,7 +188,7 @@ static void findLine(const uint8_t *buf, int band, int rx1, int rx2, int gapMax,
   uint8_t lo = 255, hi = 0;
   for (int x = 0; x < SW; x++)
     for (int y = y0; y < y1; y++) {
-      uint8_t v = luma(px(buf, x * 2, y * 2));
+      uint8_t v = lineVal(px(buf, x * 2, y * 2));
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
@@ -190,7 +199,7 @@ static void findLine(const uint8_t *buf, int band, int rx1, int rx2, int gapMax,
   for (int x = 0; x < SW; x++) {
     cnt[x] = 0; top[x] = 255; bot[x] = 0; sv[x] = 0;
     for (int y = y0; y < y1; y++) {
-      uint8_t v = luma(px(buf, x * 2, y * 2));
+      uint8_t v = lineVal(px(buf, x * 2, y * 2));
       if (v < t) {
         cnt[x]++;
         sv[x] += v;
@@ -255,7 +264,7 @@ static void detectTask(void *) {
     if (!fb) { delay(10); continue; }
     flipRows(fb->buf);  // 이제 화면 위 = 로봇에서 먼 쪽 (0xA8 = 먼 구역)
     for (int y = 0; y < SH; y++)
-      for (int x = 0; x < SW; x++) gray160[y * SW + x] = luma(px(fb->buf, x * 2, y * 2));
+      for (int x = 0; x < SW; x++) gray160[y * SW + x] = lineVal(px(fb->buf, x * 2, y * 2));
     rowscan::scan(gray160, rtab, rstate, rres);
     uint8_t rr[rowscan::LEN];
     rowscan::pack(rres, rstate.seq, rr);
