@@ -277,6 +277,14 @@ class Agent:
     def _decide_turn(self, prev, cur):
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
         self.turn = None
+        way = config.TEST_TURNS.get(str(cur))
+        if way is not None:
+            log.info("마커 %s → %s (TEST_TURNS)", cur, way)
+            if way in ("left", "right"):
+                now = self.clock()
+                self.turn = {"name": way, "dir": 1 if way == "left" else -1, "want_br": -1 if way == "left" else 1,
+                             "t0": now, "at": now + config.TURN_APPROACH_S, "yaw0": None}
+            return
         role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
         zone = None
         if cur is not None and cur == route.map_config.DOCK_MARKER:
