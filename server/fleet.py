@@ -77,7 +77,10 @@ class Fleet:
         status = self.robots[robot].get("status")
         waiting = status == "idle" and self.clock() - self.started.get(robot, -1e9) < START_GRACE_S
         held = status == "idle" and self.robots[robot].get("hold") in STOPPED   # 서버가 세운 것 · 연결이 끊겨 선 것
-        return status in ON_DUTY or waiting or held   # Pi는 보드가 F에 답하기 전까지 idle로 보낸다
+        # 현장에 나가 있는 로봇(대피 안내 · 막힘 · 정지 · 기다림 · 출동)은 역할을 계속 가짐. 충전 복귀(dock) 중이면 놓음
+        # (12/03 검수 ③: 일시 정지한 로봇의 역할을 비었다고 봐 도크 로봇이 같은 코스로 나감)
+        field = self.in_field(robot) and status != "dock"
+        return status in ON_DUTY or waiting or held or field   # Pi는 보드가 F에 답하기 전까지 idle로 보낸다
 
     def at_dock(self, robot):
         """도크에 있다고 볼 수 있나. 켜고 아직 마커를 못 읽었으면(None, 한 번도 본 적 없음) 도크로 본다
@@ -133,6 +136,11 @@ class Fleet:
         self.started[robot] = self.clock()
         return [(protocol.topic(robot, "cmd"), protocol.command("patrol", role=role))]
 
+    def battery(self, robot):
+        """로봇이 보낸 배터리(%). 숫자가 아니면(None · 문자열 · bool) None (출발 · 비교 대상에서 뺌)"""
+        b = self.robots.get(robot, {}).get("battery")
+        return b if type(b) in (int, float) else None
+
     def auto_assign(self, auto=False, exclude=(), limit=None):
         """비어 있는 역할을 쉬는 로봇에게 나눠 주고 출발시킨다. 배터리가 많은 로봇부터 A, B 순서로.
         둘 다 hold(정지 이유)가 없는 로봇만. hold는 patrol · resume을 직접 보내야 풀린다 (POST /robots/…)
@@ -151,15 +159,18 @@ class Fleet:
                 return False
             if "hold" not in s or s["hold"] is not None:   # 정지 이유가 있거나 알 수 없음
                 return False
+            b = self.battery(n)
+            if b is None:          # 배터리를 모르는 로봇은 내보내지 않음 (12/03 검수: None 하나로 /fleet/start 500)
+                return False
             if auto:
                 return (s.get("status") in ("idle", "dock") and self.at_dock(n)
-                        and s.get("battery", 0) >= map_config.BATTERY_START)
-            return s.get("battery", 0) > map_config.BATTERY_RETURN
+                        and b >= map_config.BATTERY_START)
+            return b > map_config.BATTERY_RETURN
         if auto:
             line = self.dock_line()
             ready = line[:1] if line and ready(line[0]) else []
         else:
-            ready = sorted(filter(ready, self.robots), key=lambda n: (-self.robots[n].get("battery", 0), n))
+            ready = sorted(filter(ready, self.robots), key=lambda n: (-self.battery(n), n))
         out = []
         for role, robot in list(zip(free_roles, ready))[:limit]:
             out += self.assign(robot, role)
