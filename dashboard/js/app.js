@@ -2,7 +2,7 @@
 // 지도: 바탕(구역, 통로, 마커, 비상구, 충전 스테이션) 위에 화재 위치, 대피 화살표, (관리자 화면) 로봇 위치를 얹는다.
 
 import {
-  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, helmetLog, linkAlertList, linkAlertText,
+  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, startResync, finishResync, markerAlertText, helmetLog, linkAlertList, linkAlertText,
 } from "./store.js";
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
@@ -62,6 +62,8 @@ function playAlarm(type) {
 const FIRE_REPEAT_MS = 3000;
 // 화면을 연 직후 서버가 보내는 첫 묶음(이미 있던 경보)은 새 경보로 치지 않는다
 const SNAPSHOT_MS = 500;
+// 다시 붙은 뒤 이만큼 받은 경보를 첫 묶음으로 본다 (서버는 붙자마자 한꺼번에 보냄)
+const RESYNC_MS = 1500;
 
 // 배터리: 25% 이하면 충전 스테이션으로 복귀, 15% 이하면 그 자리에 멈춤 (server/map_config.py)
 const BATTERY_RETURN = 25;
@@ -264,13 +266,26 @@ function healthHtml(h) {
     links.length ? `<div class="health-links">${links.join("")}</div>` : ""}`;
 }
 
+// 멈춘 이유. 서버가 마커 못 읽음으로 세웠으면(marker_alert) "관리자 정지" 대신 그 이유
+function stopReason(robot, stop) {
+  const ma = store.markerAlerts[robot];
+  if (ma && stop.hold === "stop") return markerAlertText(ma);
+  return stop.reason ?? "현장 확인 필요";
+}
+
 // 로봇 현황 카드
+// 카드는 1초마다 · state마다 다시 그린다. 누르는 도중(pointerdown ~ click)에 버튼이 새 것으로 바뀌면
+// 브라우저가 click을 내지 않아 버튼이 안 먹는다. 그래서
+//   - 내용이 같으면 다시 넣지 않고
+//   - 카드 위를 누르고 있는 동안은 미뤘다가 손을 떼면 그린다
+let robotsHtml = "";
+const press = { robots: false };
 // 진단 정보(버전, Pi 값, 아직 없는 장치, 디버그 링크)를 펼쳐 둔 로봇. 카드를 다시 그려도 유지한다
 const diagOpen = new Set();
 
 function renderRobots(s, serverOpen, now) {
   document.getElementById("robot-count").textContent = `(${s.total}대)`;
-  document.getElementById("robot-list").innerHTML = s.robots
+  const html = s.robots
     .map((r) => {
       const msg = store.robots[r.name];
       let cls = "", connText = "확인 불가";
@@ -318,7 +333,7 @@ function renderRobots(s, serverOpen, now) {
           <span class="state">${esc(state)}</span></div>
         <div class="place">${esc(robotPlace(msg))}</div>${health ? health.problems.map((p) => `<div class="health-problem">${esc(p)}</div>`).join("") : ""}
         ${store.linkAlerts[r.name] || msg?.call_human ? `<div class="call-human">사람 호출 중</div>` : ""}
-        ${stop ? `<div class="stop-reason">${esc(stop.reason ?? "현장 확인 필요")}</div>${resumeHtml(r.name, stop)}` : ""}
+        ${stop ? `<div class="stop-reason">${esc(stopReason(r.name, stop))}</div>${resumeHtml(r.name, stop)}` : ""}
         ${waiting ? `<div class="wait-reason muted">${esc(HOLD_TEXT.wait)}</div>` : ""}
         ${r.online && !stop ? stopHtml(r.name, stopView) : ""}
         <div class="meta">${meta.join(" · ")}</div>
@@ -327,6 +342,9 @@ function renderRobots(s, serverOpen, now) {
       </li>`;
     })
     .join("");
+  if (html === robotsHtml || press.robots) return;
+  robotsHtml = html;
+  document.getElementById("robot-list").innerHTML = html;
 }
 
 // ---------- 다시 출발 (관리자 화면) ----------
@@ -1498,7 +1516,20 @@ onResize();
 // 누르기 · Esc는 두 화면 모두 (기본 화면에는 경보 해제 · 대피 해제 버튼이 없어서 누를 수 있는 것은 경보 보기뿐)
 document.addEventListener("click", onClick);
 // 불꽃 감지 · 대피 소리는 경보음을 꺼 둬도 나야 하므로, 화면을 누르거나 키를 칠 때마다 소리 장치를 깨워 둔다
-document.addEventListener("pointerdown", () => alarm.unlock());
+document.addEventListener("pointerdown", (ev) => {
+  alarm.unlock();
+  if (ev?.target?.closest?.("#robot-list")) press.robots = true;
+});
+// 손을 떼면(click보다 먼저) 미뤄 둔 카드를 그린다. click은 그 뒤 같은 버튼 자리에서 나므로, 바로 그리지 않고 한 번 미룬다
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    if (!press.robots) return;
+    setTimeout(() => {
+      press.robots = false;
+      render();
+    }, 0);
+  });
+}
 document.addEventListener("keydown", () => alarm.unlock());
 document.addEventListener("keydown", trapTab);
 document.addEventListener("keydown", (ev) => {
@@ -1523,6 +1554,14 @@ const conn = connect({
   },
   onStatus: (status) => {
     setServer(store, status);
+    // 다시 붙으면 서버가 보내는 첫 묶음으로 열린 경보 · 사람 호출을 맞춘다 (끊긴 사이 해제된 것 지움)
+    if (status === "open") {
+      startResync(store);
+      setTimeout(() => {
+        finishResync(store);
+        render();
+      }, RESYNC_MS);
+    }
     if (status === "open" && alertState.openedAt == null) alertState.openedAt = Date.now();
     // 관리자 화면: 서버에 붙을 때마다(다시 붙을 때도) 지난 경보 첫 쪽을 다시 받아 끊긴 동안 해제된 것까지 맞춘다
     if (status === "open" && admin && past.status !== "none") loadPast();

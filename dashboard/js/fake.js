@@ -18,6 +18,10 @@
 //                            이미 대피 중이면 불이 번진 것: 그 자리를 더해 evac을 다시 보냄 (server #89)
 //   - fake.halt(로봇, 이유): 길 중간에 멈춤 (state status idle). 이유(hold)를 주면 state에 hold로 실음
 //                            (진짜 엣지는 아직 안 보냄, 이슈 #22). fake.resume(로봇)으로 다시 순찰
+//   - fake.noMarker(로봇)  : 마커 못 읽음 정지 (server #111). 서버처럼 stop을 걸고 marker_alert를 보냄
+//   - fake.dock(로봇, 단계): 충전 고리 단계로 옮김. queue(줄에 섬) · out(줄에서 나가는 중) · in(줄로 들어가는 중)
+//                            줄 순서(dock_pos)는 줄에 선 차례. 처음에는 대기 로봇 C, D가 줄 1, 2번째
+//   - fake.drop()          : 연결이 끊긴 것처럼 소켓을 모두 닫음 (화면은 2초 뒤 다시 붙음)
 //
 // 대피 모드가 되면 진짜 서버(server/api.py start_evac)처럼 mode 메시지 뒤에 evac 메시지를 보낸다.
 // 대피 경로는 server/dispatch.py plan()을 옮긴 evacPlan()으로, 위험 구역은 danger_zone()을 옮긴 dangerZone()으로 센다.
@@ -165,6 +169,7 @@ class FakeRobot {
     this.before = null;     // 대피 모드 전 상태
     this.sonar = 120;
     this.hold = null;       // 멈춘 이유 (stop · wait · line ...), 없으면 null
+    this.dockPhase = role ? "out" : "queue"; // 충전 고리 단계 (edge dock_phase): queue · out · in, 고리 밖이면 null
     this.fault = {};        // 로봇 상태 시험용 고장: { board, cam, undervolt } (fake.healthBad)
   }
 
@@ -191,6 +196,7 @@ class FakeRobot {
       sonar_cm: Math.round(this.sonar * 10) / 10,
       version: "fake",
       hold: this.hold, // 멈춘 이유, 없으면 null (server/fake_robots.py · edge/agent.py와 같게)
+      dock_phase: this.dockPhase,
       health: this.health(),
     };
   }
@@ -240,6 +246,7 @@ class FakeRobot {
     if (this.path.length === 0) {
       if (this.status === "dock") {
         this.status = "idle";
+        this.dockPhase = "queue";
         return;
       }
       const route = ROUTES[this.role];
@@ -251,6 +258,7 @@ class FakeRobot {
       }
     }
     this.marker = this.path.shift();
+    this.dockPhase = this.marker === DOCK_MARKER && this.status === "dock" ? "in" : null;
     this.battery = Math.max(0, this.battery - DRAIN_PER_MARKER);
   }
 
@@ -336,6 +344,7 @@ export class FakeServer {
       D: new FakeRobot("D", { battery: 40, role: null, rng: this.rng }),
     };
     this.linkAlerts = {}; // 로봇 이름 → active인 link_alert
+    this.dockLine = ["C", "D"]; // 충전 고리 줄 (앞부터). 서버 fleet의 dock_line처럼 dock_pos를 센다
     if (past > 0) this._seedPast(past);
   }
 
@@ -472,6 +481,33 @@ export class FakeServer {
     return msg;
   }
 
+  // 마커 못 읽음 정지 (server api.check_no_marker): stop을 걸고 marker_alert. 로봇 state(hold stop)는 그 뒤에
+  noMarker(name, quietS = 21) {
+    const r = this.robots[name] || this._pickRobot();
+    const msg = { kind: "marker_alert", robot: r.name, marker: r.marker, quiet_s: quietS };
+    this._push(msg);
+    r.halt("stop");
+    this._push(this._stateMsg(r));
+    return msg;
+  }
+
+  dock(name, phase) {
+    const r = this.robots[name];
+    if (!r) return;
+    r.marker = DOCK_MARKER;
+    r.hold = null;
+    r.dockPhase = phase;
+    if (phase === "queue") { r.status = "idle"; r.path = []; }
+    else if (phase === "out") { r.status = "patrol"; r.path = r.role ? ROUTES[r.role].entry.filter((m) => m !== DOCK_MARKER) : [12]; }
+    else if (phase === "in") { r.status = "dock"; r.path = []; }
+    // 줄이 바뀌면 다른 로봇의 dock_pos도 바뀐다 (진짜 서버는 다음 state마다 새 순서를 실음)
+    for (const x of Object.values(this.robots)) this._push(this._stateMsg(x));
+  }
+
+  drop() {
+    for (const s of [...this.sockets]) s._closed(1006, "fake drop");
+  }
+
   linkBack(name) {
     const r = this.robots[name];
     if (!r) return;
@@ -592,9 +628,18 @@ export class FakeServer {
     return this.events.filter((e) => !e.checked).map((e) => ({ ...e }));
   }
 
+  // 줄에 선 로봇만 줄에 남기고, 새로 선 로봇은 맨 뒤로
+  _syncDock() {
+    const on = (n) => this.robots[n]?.dockPhase === "queue";
+    this.dockLine = this.dockLine.filter(on);
+    for (const n of Object.keys(this.robots)) if (on(n) && !this.dockLine.includes(n)) this.dockLine.push(n);
+  }
+
   _stateMsg(r) {
+    this._syncDock();
+    const pos = this.dockLine.indexOf(r.name);
     // rtt_ms: 서버가 계산해 붙이는 왕복 시간 (공통 약속). fake.healthBad(로봇, "slow")면 느리게
-    return { kind: "state", robot: r.name, ...r.state(), call_human: !!r.callHuman, online: true, rtt_ms: r.fault.slow ? 650 : 120 };
+    return { kind: "state", robot: r.name, ...r.state(), ...(pos >= 0 ? { dock_pos: pos + 1 } : {}), call_human: !!r.callHuman, online: true, rtt_ms: r.fault.slow ? 650 : 120 };
   }
 
   _addEvent(r, type, extra = {}) {
