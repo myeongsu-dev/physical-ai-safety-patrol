@@ -39,7 +39,7 @@ state는 1초마다, 그리고 새 마커를 읽은 순간과 멈춘 순간에 �
 
 state의 `status`: `idle`(대기) · `patrol`(순찰) · `blocked`(막힘 정지) · `go`(출동) · `guide`(대피 안내) · `dock`(복귀)
 
-state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입 시간 초과) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
+state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send` · `route`(안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입 시간 초과) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
 
 ## 실행
 

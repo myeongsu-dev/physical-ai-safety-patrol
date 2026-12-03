@@ -102,7 +102,7 @@ class Agent:
         self.status = "idle"
         self.mode = "normal"
         self.role = None          # 서버가 patrol로 정해 준 순찰 역할 A·B (ROBOT_ID와 별개)
-        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock (patrol·resume으로만 풀림)
+        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock·route (patrol·resume으로만 풀림)
         self.acked = False        # 지금 이동(F)을 보드가 ok 했는지
         self.await_ack = None     # 보드 답을 기다리는 F를 보낸 시각
         self.line_lost_since = None
@@ -291,6 +291,11 @@ class Agent:
             return
         else:
             zone = _marker_id(self.target) if self.status == "go" else None
+            if (config.OFF_ROUTE_STOP and self.status == "patrol" and prev in route.map_config.MARKERS
+                    and route.next_marker(role, prev, cur) is None):
+                log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
+                self._safe_halt("route")
+                return
             way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
         if way == "follow" and config.TURN_CORNER:
             way = _corner_way(role, prev, cur, self.status, zone) or way
@@ -350,9 +355,14 @@ class Agent:
             t["tl"] = now
             log.debug("  돌기 %s %.1fs: %s°, 선 x=%s, 빠짐=%s", t["name"], now - t["ts"], deg, x, t["gone"])
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
-        if not t["gone"] and (x < 0 or edge):
+        # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
+        lx = t.get("lx")
+        jump = config.TURN_JUMP > 0 and lx is not None and x >= 0 and -t["dir"] * (x - lx) >= config.TURN_JUMP
+        if x >= 0:
+            t["lx"] = x
+        if not t["gone"] and (x < 0 or edge or jump):
             t["gone"] = True
-            log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f, %s°)", t["name"], x, deg)
+            log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
         if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF:
             if t["cs"] is None:
                 t["cs"] = now
@@ -520,6 +530,7 @@ class Agent:
                     self.hold = "lap_done"
             elif self.solo and self.status in MOVING and not _same(val, self.solo["from"]):
                 self._solo_stop("다음 마커 %s" % val)
+                self.marker_idle = new   # 방향을 안 정하고 섬: 다시 출발할 때 이 마커에서 정함 (12/03 실기: 12에서 서고 직진)
             elif new and self.status in MOVING and not self.hold:
                 cur_id = _marker_id(val)
                 if self.status == "patrol" and self.wait_start:
