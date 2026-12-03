@@ -578,6 +578,8 @@ class Agent:
             log.warning("보드가 선을 못 찾음 (%s° 돌아 봄)", val)
             if self.status in MOVING:
                 self._safe_halt("line")
+        elif ch in ("corner", "search", "turn"):
+            log.info("보드 이벤트 %s=%s (yaw=%s, line=%s)", ch, val, self.board.values.get("yaw"), self.board.line)
 
     def _pi_guard(self):
         """F(선 따라가기)는 보드가 초음파로 멈추지 않을 수 있어 Pi도 봄: 14cm 안 3번 연속 → 정지, 18cm 밖 → 재개"""

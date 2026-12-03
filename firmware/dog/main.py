@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.32.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.33.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -566,13 +566,14 @@ TURN_MAX_DEG = 120.0
 TURN_PHI_OK = 20.0
 TURN_OFF_OUT = 2.5
 
-# 마커 없는 L자 모서리 (비전 모듈 0xB2 모서리, rowscan.h CORNER_*): 지나친 뒤 찾지 않고 미리 돎. 한쪽으로만 꺾이고 막대 위로 선이 안
-# 이어지는 모서리가 앞 CORNER_D cm 안에 새 장 CORNER_FRAMES장 연속 같은 쪽으로 보이면, 모서리가 PIVOT 회전 반지름만큼 앞에 올 때까지
-# 하던 대로 걷다가 그쪽으로 PIVOT으로 돎. TURN_MIN_DEG 넘게 돌고 새 선이 잡히면(R과 같은 조건) 선 따라가기로. 마커를 읽은 뒤
-# CORNER_MARKER_MS 안이면 Pi가 돌기를 정하므로 안 함. 곧은 길 먼 끝 부호로 찾는 쪽을 정하면 직각에서 반대로 돌았음 (12/04 실기)
+# 마커 없는 L자 모서리 (비전 모듈 0xB2 모서리, rowscan.h CORNER_*): 선이 보일 때 강제로 돌지 않고 방향만 기억해 둠
+# (1.32.0 선제 강제 회전은 판 끝 테이프 벌어짐을 L자로 오판해 직선 중 121° 돌았음, 12/04 실기).
+# 한쪽으로만 꺾이고 막대 위로 선이 안 이어지는 모서리가 앞 CORNER_D cm 안에 새 장 CORNER_FRAMES장 연속 같은 쪽으로 보이면
+# 그 방향을 CORNER_MEM_MS 동안 기억해 두고, 실제로 선이 끊겼을 때(search) 그쪽으로 돌며 찾음. 마커 직후(CORNER_MARKER_MS)는 안 함
 CORNER_D = 21.0       # 실측으로 맞춤
 CORNER_FRAMES = 3
 CORNER_MARKER_MS = 4000
+CORNER_MEM_MS = 2500
 
 
 def interp(table, x):
@@ -643,7 +644,7 @@ def rows_rate(rs, v):
     k = clamp(rs["kappa"], ROWS_KAPPA_MAX)
     L = max(0.0, rs["top"] - ROWS_D0)
     yt = rs["a"] + tn * L + k / 2 * L * L  # 보이는 선 먼 끝의 옆 위치 (곡률 포함)
-    if abs(yt) > ROWS_SIDE_CM and not rs["branch"]:
+    if abs(yt) > ROWS_SIDE_CM and not rs["branch"] and st["corner"] is None:
         st["side"] = 1 if yt < 0 else -1
         st["geo"] = True
     return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0) + k))
@@ -660,9 +661,12 @@ def rows_integral(rs, dt):
     return -ROWS_KI * st["ia"]
 
 
-def corner_watch(rs, t, v):
-    """새 장마다 L자 모서리를 세어, 같은 쪽이 CORNER_FRAMES장 이어지면 돌기를 예약 (st corner: side + 왼쪽, go 시각, y0)"""
-    if st["corner"] is not None or rs is None or rs["seq"] == st["cseq"]:
+def corner_watch(rs, t):
+    """새 장마다 L자 모서리를 세어, 같은 쪽이 CORNER_FRAMES장 이어지면 찾는 방향(side)만 기억 (st corner: (side, 시각)).
+    선이 보이는 동안에는 강제로 돌지 않고, CORNER_MEM_MS 동안 선이 이어지면 기억을 지움"""
+    if st["corner"] is not None and time.ticks_diff(t, st["corner"][1]) > CORNER_MEM_MS:
+        st["corner"] = None
+    if st["search"] is not None or rs is None or rs["seq"] == st["cseq"]:
         return
     st["cseq"] = rs["seq"]
     side = -rs["corner"] if rs["cl"] and rs["corner"] in (-1, 1) and 0 < rs["cd"] <= CORNER_D else 0
@@ -672,35 +676,11 @@ def corner_watch(rs, t, v):
         return
     if st["marker_t"] is not None and time.ticks_diff(t, st["marker_t"]) < CORNER_MARKER_MS:
         return
-    r = interp(SPEED_TABLE, PIVOT[0]) / math.radians(interp(TURN_TABLE, PIVOT[1]))  # PIVOT 회전 반지름 cm
-    wait = max(0.0, (rs["cd"] - r) / v) if v > 0 else 0.0
-    st["corner"] = {"side": side, "go": time.ticks_add(t, int(wait * 1000)), "y0": None}
-    st["side"] = side
-    send("E", time.ticks_diff(t, st["t0"]), "corner", side)
-
-
-def tick_corner(rs, t):
-    """예약한 모서리 돌기. 돌고 있으면 True (tick_follow는 여기서 끝)"""
-    c = st["corner"]
-    if c is None or time.ticks_diff(t, c["go"]) < 0:
-        return False
-    if c["y0"] is None:
-        c["y0"] = gyro["yaw"]
-    turned = c["side"] * (gyro["yaw"] - c["y0"])
-    if turned > TURN_MAX_DEG:
-        st["corner"] = None
-        stop()
-        send("E", time.ticks_diff(t, st["t0"]), "lost", r1(gyro["yaw"]))
-        return True
-    if turned >= TURN_MIN_DEG and rs is not None and rows_ok(rs):
-        slid = rs["a"] * c["side"] > TURN_OFF_OUT
-        if slid or (abs(rs["phi"]) <= TURN_PHI_OK and abs(rs["a"]) < TURN_OFF_OUT):
-            st.update(corner=None, cn=0, cs=0, win=[], search=None, pivot=False, ia=0.0, it=None)
-            send("E", time.ticks_diff(t, st["t0"]), "corner", 0)
-            return False
-    st["steer"] = a = c["side"] * PIVOT[1]
-    dog.move(PIVOT[0], a)
-    return True
+    prev = st["corner"][0] if st["corner"] is not None else 0
+    st["corner"] = (side, t)
+    st["side"], st["geo"] = side, True
+    if prev != side:
+        send("E", time.ticks_diff(t, st["t0"]), "corner", side)
 
 
 def tick_follow(stride, amax):
@@ -715,13 +695,11 @@ def tick_follow(stride, amax):
     except Exception as e:
         report("rows", e)
         rs = None
-    corner_watch(rs, t, v)
-    if tick_corner(rs, t):
-        return
+    corner_watch(rs, t)
     if rs is not None:
         r = rows_rate(rs, v)
-        if st["corner"] is not None:  # 돌기 전에 선을 놓치면 모서리 쪽으로 찾음
-            st["side"] = st["corner"]["side"]
+        if st["corner"] is not None:
+            st["side"] = st["corner"][0]
     else:
         try:
             xs = locked(line_xs)
@@ -746,6 +724,8 @@ def tick_follow(stride, amax):
             st["search"] = (t, gyro["yaw"])
             st["win"] = []
             st["mid_x"] = -1
+            st["corner"] = None
+            send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         t0, y0 = st["search"]
         turned, lost_ms = gyro["yaw"] - y0, time.ticks_diff(t, t0)
         if abs(turned) > SEARCH_MAX_DEG or lost_ms > SEARCH_MS:

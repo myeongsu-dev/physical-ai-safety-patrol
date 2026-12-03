@@ -319,28 +319,36 @@ assert rfollow(phi=-40, a=25.0, n=12)[1] == -dt.SEARCH_ANGLE and dt.st["search"]
 # 찾는 중: 비스듬히 지나가는 선(가로지름)은 지나치고, 선 방향에 가까운 선은 반대쪽이어도 받음
 assert rfollow(phi=70, a=-3, n=40)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
 m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] in (50, dt.SLOW_STRIDE), m   # 다시 걸음 (급하면 보폭을 줄임)
-# 마커 없는 L자 모서리 (1.32.0): 왼쪽 모서리가 3장 연속 보이면 예약, 모서리가 회전 반지름만큼 앞에 오면 왼쪽으로 PIVOT,
-# 40° 넘게 돌고 새 선이 잡히면 따라가기로. 2장만 보이거나 막대 위로 선이 이어지면(L자 아님) 그대로 직진
+# 마커 없는 L자 모서리 (1.33.0): 선이 보이는 동안에는 강제로 돌지 않고 방향만 기억했다가,
+# 실제로 선이 끊겼을 때(search) 그쪽으로 돌며 찾음. 2장만 보이거나 L자 아니면 무시, 직선이 오래 이어지면 기억 만료
 fresh(40); rrun(n=10)
 for _ in range(2):
     rfollow(corner=-1, cl=True, cd=20.0)
 assert dt.st["corner"] is None
 rfollow(corner=-1, cl=False, cd=20.0); rfollow(corner=-1, cl=True, cd=20.0); rfollow(corner=-1, cl=True, cd=20.0)
 assert dt.st["corner"] is None                                                         # 중간에 L자 아님이 끼면 다시 셈
-fresh(40); rrun(n=10)
+fresh(40); rrun(n=10); sent.clear()
 for _ in range(3):
     m = rfollow(corner=-1, cl=True, cd=20.0)
-assert dt.st["corner"] is not None and dt.st["corner"]["side"] == 1 and m[0] in (50, dt.SLOW_STRIDE), m   # 아직 앞이라 걸음
-for _ in range(150):
+assert dt.st["corner"] is not None and dt.st["corner"][0] == 1 and m[0] in (50, dt.SLOW_STRIDE), m
+assert any("|corner|1|" in x for x in sent), sent
+# 직선이 계속 보이면 강제로 돌지 않고 그대로 직진, 반대쪽 작은 흔들림에도 기억한 방향 유지
+for _ in range(20):
+    m = rfollow(phi=3, a=0.3)
+assert m[0] in (50, dt.SLOW_STRIDE) and dt.st["side"] == 1 and dt.st["search"] is None, m
+# 실제로 선이 끊기면 기억해 둔 왼쪽(+1)으로 찾고 search 이벤트 기록
+sent.clear()
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE) and any("|search|1|" in x for x in sent), (m, sent)
+# 오탐 뒤 직선이 CORNER_MEM_MS 넘게 이어지면 기억을 지움
+fresh(40); rrun(n=10)
+for _ in range(3):
+    rfollow(corner=-1, cl=True, cd=20.0)
+assert dt.st["corner"] is not None
+for _ in range(140):                                                                   # 2.8초 > CORNER_MEM_MS
     m = rfollow()
-    if m == dt.PIVOT and dt.st["corner"]["y0"] is not None:
-        break
-assert m == (dt.PIVOT[0], dt.PIVOT[1]), m                                              # 때가 되면 왼쪽으로 돎
-dt.gyro["yaw"] = 20.0
-assert rfollow(phi=0) == (dt.PIVOT[0], dt.PIVOT[1])                                     # 40° 전에는 선이 보여도 계속
-dt.gyro["yaw"] = 60.0
-m = rfollow(phi=5, a=0.3)
-assert dt.st["corner"] is None and m[0] in (50, dt.SLOW_STRIDE) and abs(m[1]) < dt.PIVOT[1], m   # 새 선 잡음 → 따라감
+assert dt.st["corner"] is None and m == (50, 0), (dt.st["corner"], m)
 fresh(40); rrun(n=10)
 for _ in range(3):
     rfollow(corner=1, cl=True, cd=30.0)
