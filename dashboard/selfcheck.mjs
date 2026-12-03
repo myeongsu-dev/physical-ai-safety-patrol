@@ -72,7 +72,7 @@ function listen(sock) {
 const a = listen(fake.socket());
 flush();
 assert.ok(a.open);
-assert.deepEqual(a.msgs.map((m) => m.kind), ["state", "state", "state", "state", "mode"]);
+assert.deepEqual(a.msgs.map((m) => m.kind), ["state", "state", "state", "state", "mode", "halt"], "server #121처럼 mode 다음에 halt");
 assert.deepEqual(a.msgs.slice(0, 4).map((m) => m.robot), ["A", "B", "C", "D"]);
 for (const m of a.msgs.slice(0, 4)) {
   for (const k of ["marker", "status", "role", "battery", "sonar_cm", "version", "online"]) {
@@ -1381,7 +1381,7 @@ class FakeAudioContext {
   await app.click({ resume: "C" });
   await tickWait();
   fake.robots.C = realC;
-  assert.match(el("robot-list").innerHTML, /다시 출발을 보내지 못했습니다 \(서버 응답 404\)/);
+  assert.match(el("robot-list").innerHTML, /다시 출발을 보내지 못했습니다 \(서버 응답 404: 모르는 로봇\)/, "서버가 준 까닭(detail)도");
   fake.resume("C");
   fake.resume("B");
   await tickWait();
@@ -1417,7 +1417,7 @@ class FakeAudioContext {
   await app.click({ stop: "A" });
   await tickWait();
   fake.robots.A = realA;
-  assert.match(card(), /정지를 보내지 못했습니다 \(서버 응답 404\)/);
+  assert.match(card(), /정지를 보내지 못했습니다 \(서버 응답 404: 모르는 로봇\)/);
   app.stop();
 }
 
@@ -1554,6 +1554,74 @@ class FakeAudioContext {
   assert.match(card(4), /충전 스테이션 1번째/);
   assert.match(card(2), /충전 스테이션 2번째/);
   app.stop();
+}
+
+// ---------- 전체 정지 (server #121 POST /fleet/stop): 한 번 더 묻고 켜기 · 풀기, 띠, 켜져 있으면 다시 출발 대신 까닭 ----------
+{
+  const { createStore, apply } = await import("./js/store.js");
+  const st = createStore();
+  assert.equal(st.halted, false, "예전 서버는 halt를 안 보냄");
+  apply(st, { kind: "halt", on: true });
+  assert.equal(st.halted, true);
+  apply(st, { kind: "halt", on: false });
+  assert.equal(st.halted, false);
+
+  const app = await bootApp("?fake&admin", "fleet-stop");
+  const { el, fake } = app;
+  const card = (n) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>MD-${n}<`));
+  assert.match(el("fleet-stop").innerHTML, /data-fleet-stop="on">전체 정지<\/button>/);
+  assert.equal(el("halt-banner").hidden, true);
+  // 누르면 먼저 묻는다 (아직 안 보냄)
+  await app.click({ fleetStop: "on" });
+  assert.equal(fake.halted, false);
+  assert.match(el("fleet-stop").innerHTML, /모든 로봇에 정지를 보냅니다/);
+  assert.match(el("fleet-stop").innerHTML, /대피 안내 중인 로봇은 화살표를 계속 띄웁니다/);
+  await app.click({ fleetStopCancel: "1" });
+  assert.ok(!el("fleet-stop").innerHTML.includes("모든 로봇에 정지를 보냅니다"), "취소");
+  assert.equal(fake.halted, false);
+  // 확인하면 켜짐: 띠, 모든 로봇 멈춤, 다시 출발 대신 까닭
+  await app.click({ fleetStop: "on" });
+  await app.click({ fleetStop: "on", sure: "1" });
+  await tickWait();
+  assert.equal(fake.halted, true);
+  assert.equal(el("halt-banner").hidden, false);
+  assert.match(el("fleet-stop").innerHTML, /전체 정지 중.*data-fleet-stop="off">전체 정지 풀기/s);
+  for (const n of [1, 2, 3, 4]) assert.match(card(n), /관리자 정지/);
+  assert.match(card(1), /전체 정지 중이라 다시 출발할 수 없음/);
+  assert.ok(!card(1).includes("data-resume"), "켜져 있는 동안은 다시 출발 버튼 없음 (서버가 409)");
+  // 다시 붙어도 서버 첫 묶음의 halt로 그대로
+  fake.drop();
+  await tickWait(2100);
+  assert.equal(el("halt-banner").hidden, false);
+  // 풀기도 한 번 더 묻고, 풀어도 로봇은 그대로 서 있음 (서버가 스스로 안 내보냄)
+  await app.click({ fleetStop: "off" });
+  assert.match(el("fleet-stop").innerHTML, /로봇은 스스로 출발하지 않으니/);
+  await app.click({ fleetStop: "off", sure: "1" });
+  await tickWait();
+  assert.equal(fake.halted, false);
+  assert.equal(el("halt-banner").hidden, true);
+  assert.match(card(1), /data-resume="A">다시 출발/);
+  // 못 보내면 까닭 (가짜 서버 잠금: 비밀번호가 틀린 것처럼 401)
+  fake.adminPassword = "nope";
+  await app.click({ fleetStop: "on", sure: "1" });
+  await tickWait();
+  fake.adminPassword = null;
+  assert.match(el("fleet-stop").innerHTML, /전체 정지를 보내지 못했습니다/);
+  app.stop();
+}
+
+// 가짜 서버: 대피 안내 중인 로봇에는 stop을 보내지 않음, 켜져 있으면 resume 409 + 까닭
+{
+  const f = new FakeServer({ seed: 3, defer: (fn) => fn() });
+  f.setMode("evacuate");
+  const guided = Object.values(f.robots).filter((r) => r.status === "guide").map((r) => r.name);
+  const res = await f.fetch("/fleet/stop", { method: "POST", body: JSON.stringify({ on: true }) });
+  assert.deepEqual(await res.json(), { halted: true });
+  for (const n of guided) assert.equal(f.robots[n].status, "guide", "대피 안내는 그대로");
+  const r409 = await f.fetch("/robots/A/cmd", { method: "POST", body: JSON.stringify({ cmd: "resume" }) });
+  assert.equal(r409.status, 409);
+  assert.match((await r409.json()).detail, /^전체 정지 중/);
+  assert.equal((await f.fetch("/fleet/stop", { method: "POST", body: JSON.stringify({ on: "yes" }) })).status, 400);
 }
 
 // ---------- 안전모 미착용 기록 (관리자 화면 따로 칸, 사진 없음) ----------

@@ -47,6 +47,8 @@ try { if (localStorage.getItem("dash-theme") === "dark") document.documentElemen
 <main class="main">
 <!-- 사람 호출 (이슈 #39): 서버와 끊겨 멈춘 로봇에 사람이 가 보라는 경보. 두 화면 모두 -->
 <div class="link-alerts" id="link-alerts" role="alert" hidden></div>
+<!-- 전체 정지 중 (관리자 화면만, server #121). 풀 때까지 어떤 로봇도 출발하지 않음 -->
+<div class="halt-banner" id="halt-banner" role="status" hidden><strong>전체 정지 중</strong> 풀 때까지 어떤 로봇도 출발하지 않습니다. 푸는 버튼은 로봇 현황에 있습니다</div>
 <div class="notice" id="notice" hidden></div>
 
 <div class="layout">
@@ -84,6 +86,7 @@ try { if (localStorage.getItem("dash-theme") === "dark") document.documentElemen
 
     <section class="panel" id="robot-panel" aria-label="로봇 현황" hidden>
       <h2>로봇 현황 <span class="sub" id="robot-count"></span></h2>
+      <div class="fleet-stop" id="fleet-stop"></div>
       <ul class="robot-cards" id="robot-list"></ul>
     </section>
 

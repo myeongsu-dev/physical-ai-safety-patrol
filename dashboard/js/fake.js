@@ -22,6 +22,7 @@
 //   - fake.dock(로봇, 단계): 충전 고리 단계로 옮김. queue(줄에 섬) · out(줄에서 나가는 중) · in(줄로 들어가는 중)
 //                            줄 순서(dock_pos)는 줄에 선 차례. 처음에는 대기 로봇 C, D가 줄 1, 2번째
 //   - fake.drop()          : 연결이 끊긴 것처럼 소켓을 모두 닫음 (화면은 2초 뒤 다시 붙음)
+// 전체 정지 POST /fleet/stop {"on"} (server #121): 켜면 대피 안내 중이 아닌 로봇에 stop, halt 메시지, 풀 때까지 resume은 409
 //
 // 대피 모드가 되면 진짜 서버(server/api.py start_evac)처럼 mode 메시지 뒤에 evac 메시지를 보낸다.
 // 대피 경로는 server/dispatch.py plan()을 옮긴 evacPlan()으로, 위험 구역은 danger_zone()을 옮긴 dangerZone()으로 센다.
@@ -344,6 +345,7 @@ export class FakeServer {
       D: new FakeRobot("D", { battery: 40, role: null, rng: this.rng }),
     };
     this.linkAlerts = {}; // 로봇 이름 → active인 link_alert
+    this.halted = false;    // 전체 정지 (POST /fleet/stop)
     this.dockLine = ["C", "D"]; // 충전 고리 줄 (앞부터). 서버 fleet의 dock_line처럼 dock_pos를 센다
     if (past > 0) this._seedPast(past);
   }
@@ -383,7 +385,7 @@ export class FakeServer {
     const method = (opts.method || "GET").toUpperCase();
     const body = opts.body ? JSON.parse(opts.body) : {};
     const admin = !this.adminPassword || (opts.headers ?? {})["X-Admin-Password"] === this.adminPassword;
-    const locked = method === "POST" && /^\/(events\/\d+\/check|mode|fleet\/start|robots\/)/.test(path);
+    const locked = method === "POST" && /^\/(events\/\d+\/check|mode|fleet\/start|fleet\/stop|robots\/)/.test(path);
     if (path === "/admin/check" && method === "GET") {
       return admin ? jsonResponse(200, { ok: true }) : jsonResponse(401, { detail: "관리자 비밀번호가 틀림" });
     }
@@ -419,11 +421,26 @@ export class FakeServer {
     if (m && method === "POST") {
       const r = this.robots[m[1]];
       if (!r) return jsonResponse(404, { detail: "모르는 로봇" });
+      if (body.cmd === "resume" && this.halted) return jsonResponse(409, { detail: "전체 정지 중 (POST /fleet/stop {\"on\": false}로 풀어야 출발)" });
       if (body.cmd === "stop") { if (!this.stopLag) r.halt("stop"); } // stopLag: 서버는 받았지만 로봇이 아직 안 멈춘 때를 흉내
       else if (body.cmd === "resume") r.resume();
       else return jsonResponse(400, { detail: "가짜 서버는 stop · resume만" });
       this._push(this._stateMsg(r));
       return jsonResponse(200, { sent: [{ topic: `potent/${r.name}/cmd`, msg: { cmd: body.cmd } }] });
+    }
+    if (path === "/fleet/stop" && method === "POST") {
+      if (typeof body.on !== "boolean") return jsonResponse(400, { detail: "on은 true · false" });
+      this.halted = body.on;
+      if (this.halted) {
+        // 대피 안내(guide) 중인 로봇은 이미 서 있고 화살표를 띄우므로 stop을 보내지 않는다 (#121 리뷰)
+        for (const r of Object.values(this.robots)) {
+          if (r.status === "guide") continue;
+          r.halt("stop");
+          this._push(this._stateMsg(r));
+        }
+      }
+      this._push({ kind: "halt", on: this.halted });
+      return jsonResponse(200, { halted: this.halted });
     }
     if (path === "/mode" && method === "POST") {
       if (!MODES.includes(body.mode)) return jsonResponse(400, { detail: "모르는 모드: " + body.mode });
@@ -618,6 +635,7 @@ export class FakeServer {
     return [
       ...Object.values(this.robots).map((r) => this._stateMsg(r)),
       { kind: "mode", mode: this.mode },
+      { kind: "halt", on: this.halted },
       ...(this.evac ? [this.evac] : []),
       ...this._openEvents(),
       ...Object.values(this.linkAlerts), // 사람 호출: 붙자마자 active인 것 (서버도 같게 보내 달라고 부탁)

@@ -108,6 +108,7 @@ function render() {
   renderKpis(s, serverOpen, now);
   if (admin) renderTabBadge();
   if (admin) renderRobots(s, serverOpen, now); // 로봇 현황 카드는 관리자 화면에만 (README "화면별 항목")
+  if (admin) renderFleetStop();
   renderAlerts();
   renderFireLayers();
   if (admin) renderRobotLayer(s);
@@ -361,6 +362,8 @@ function renderRobots(s, serverOpen, now) {
 const resume = { pending: new Set(), error: null }; // error: { robot, text }
 
 function resumeHtml(robot, stop) {
+  // 전체 정지 중에는 서버가 어떤 출발도 받지 않는다 (409). 버튼 대신 까닭을 쓴다
+  if (store.halted) return `<p class="halt-note">전체 정지 중이라 다시 출발할 수 없음</p>`;
   // 배터리 부족 정지는 다시 출발을 보내도 Pi가 받지 않는다 (충전이 먼저)
   if (stop.hold === "wait" || stop.hold === "battery") return "";
   const err = resume.error?.robot === robot ? `<p class="error">${esc(resume.error.text)}</p>` : "";
@@ -379,7 +382,7 @@ async function resumeRobot(robot) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmd: "resume" }),
     });
-    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    if (!res.ok) throw new Error(await failText(res));
     // 로봇이 실제로 풀렸는지는 다음 state(hold)로 보인다
   } catch (err) {
     console.error("다시 출발 실패", robot, err);
@@ -418,7 +421,7 @@ async function stopRobot(robot) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cmd: "stop" }),
     });
-    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    if (!res.ok) throw new Error(await failText(res));
     // 실제로 멈췄는지는 다음 state(hold)로 보인다. 그 사이 응답보다 state가 먼저 왔으면 이미 멈춘 것
     if (!robotStop(store.robots[robot])) stopReq.sentAt.set(robot, Date.now());
   } catch (err) {
@@ -426,6 +429,82 @@ async function stopRobot(robot) {
     stopReq.error = { robot, text: `정지를 보내지 못했습니다 (${err.message})` };
   } finally {
     stopReq.pending.delete(robot);
+    render();
+  }
+}
+
+// 서버가 거절한 까닭. FastAPI는 {"detail": "..."}로 준다 (예: 409 "전체 정지 중 ...", "도크 줄 맨 앞 C가 나가는 중")
+async function failText(res) {
+  let detail = null;
+  try {
+    detail = (await res.json())?.detail;
+  } catch {
+    // 본문이 JSON이 아니면 번호만
+  }
+  return typeof detail === "string" && detail ? `서버 응답 ${res.status}: ${detail}` : `서버 응답 ${res.status}`;
+}
+
+// ---------- 전체 정지 (관리자 화면, server #121) ----------
+// POST /fleet/stop {"on": true}: 서버가 모든 로봇에 stop을 보내고, 풀 때까지({"on": false}) 어떤 출발도 받지 않는다.
+// 풀어도 서버는 스스로 출발시키지 않는다. 대피 안내(guide) 중인 로봇에는 stop을 보내지 않아 화살표가 그대로다 (#121 리뷰).
+// 켜기 · 풀기 모두 한 번 더 묻는다. 켜졌는지는 서버의 halt 메시지(store.halted)로 보인다
+const fleetStop = { confirming: null, pending: false, error: null }; // confirming: "on" · "off"
+let fleetStopKey = "";
+
+function renderFleetStop() {
+  const halted = store.halted;
+  // 내용이 같으면 다시 넣지 않는다 (로봇 카드처럼, 누르는 도중 버튼이 바뀌어 click이 빠지지 않게)
+  const key = JSON.stringify([halted, fleetStop]);
+  if (key === fleetStopKey) return;
+  fleetStopKey = key;
+  document.getElementById("halt-banner").hidden = !halted;
+  let html;
+  if (fleetStop.pending) {
+    html = `<button type="button" class="fleet-stop-btn" disabled>보내는 중</button>`;
+  } else if (fleetStop.confirming === "on") {
+    html = `<p class="fleet-stop-ask">모든 로봇에 정지를 보냅니다. 풀 때까지 어떤 로봇도 출발하지 않습니다. 대피 안내 중인 로봇은 화살표를 계속 띄웁니다</p>
+      <button type="button" class="fleet-stop-btn sure" data-fleet-stop="on" data-sure="1">전체 정지</button>
+      <button type="button" class="fleet-stop-btn minor" data-fleet-stop-cancel="1">취소</button>`;
+  } else if (fleetStop.confirming === "off") {
+    html = `<p class="fleet-stop-ask">전체 정지를 풉니다. 로봇은 스스로 출발하지 않으니, 멈춘 로봇은 카드의 다시 출발로 내보내 주세요</p>
+      <button type="button" class="fleet-stop-btn sure" data-fleet-stop="off" data-sure="1">전체 정지 풀기</button>
+      <button type="button" class="fleet-stop-btn minor" data-fleet-stop-cancel="1">취소</button>`;
+  } else if (halted) {
+    html = `<span class="fleet-stop-on">전체 정지 중</span><button type="button" class="fleet-stop-btn minor" data-fleet-stop="off">전체 정지 풀기</button>`;
+  } else {
+    html = `<button type="button" class="fleet-stop-btn" data-fleet-stop="on">전체 정지</button>`;
+  }
+  if (fleetStop.error) html += `<p class="error">${esc(fleetStop.error)}</p>`;
+  document.getElementById("fleet-stop").innerHTML = html;
+}
+
+async function sendFleetStop(on, sure) {
+  if (fleetStop.pending) return;
+  if (!sure) {
+    fleetStop.confirming = on ? "on" : "off";
+    fleetStop.error = null;
+    render();
+    return;
+  }
+  fleetStop.confirming = null;
+  fleetStop.pending = true;
+  fleetStop.error = null;
+  render();
+  try {
+    const res = await adminRequest("/fleet/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on }),
+    });
+    if (!res.ok) throw new Error(await failText(res));
+    // 서버가 WebSocket으로도 halt를 보내지만, 받은 답으로 바로 반영한다
+    const body = await res.json().catch(() => ({}));
+    if (typeof body?.halted === "boolean") apply(store, { kind: "halt", on: body.halted });
+  } catch (err) {
+    console.error("전체 정지 실패", on, err);
+    fleetStop.error = `${on ? "전체 정지를" : "전체 정지 풀기를"} 보내지 못했습니다 (${err.message})`;
+  } finally {
+    fleetStop.pending = false;
     render();
   }
 }
@@ -1281,7 +1360,7 @@ function closeViewer(returnFocus = true) {
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-stop], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
+    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-stop], [data-fleet-stop], [data-fleet-stop-cancel], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
   if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
@@ -1305,6 +1384,11 @@ function onClick(ev) {
     resumeRobot(t.dataset.resume);
   } else if (t.dataset.stop) {
     stopRobot(t.dataset.stop);
+  } else if (t.dataset.fleetStop) {
+    sendFleetStop(t.dataset.fleetStop === "on", t.dataset.sure === "1");
+  } else if (t.dataset.fleetStopCancel) {
+    fleetStop.confirming = null;
+    render();
   } else if (t.dataset.photo) {
     ev.preventDefault?.(); // 링크로 다른 페이지를 열지 않는다
     openViewer(t.dataset.photo);
