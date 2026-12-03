@@ -18,6 +18,9 @@ MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보�
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /fleet/auto | {"on": true · false} 자동 출발 켜기 · 끄기 (도크 줄 맨 앞부터 한 대씩). 처음 값은 .env AUTO_START (기본 1) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
+| POST /robots/{로봇}/patrol?role=A&force=true | 주행 테스트: 도크 줄 · 도크 길 · 예약 검사를 넘겨 강제 출발. 교통 정리가 이 로봇을 세우지 않음 (다른 명령을 보내면 풀림) |
+| POST /fleet/forget | 주행 테스트: {"robots": [...]} 또는 전부, 서버의 마커 · 역할 · 예약 기억을 지움 (Pi 기억은 그대로) |
+| POST /fleet/dock_order | 주행 테스트: {"order": ["C", "B"]} 도크 줄 순서를 맨 앞부터 다시 정함 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
 | POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 하나 또는 목록 (관리자 화재 확정, 지도에 없는 마커면 400). 대피 중에 다시 주면 더함, fire 없이 다시 evacuate면 그대로, normal로 돌리면 지움 |
 | GET /status | 지금 상태 (확인용) |
@@ -398,6 +401,43 @@ class Server:
         self.send_traffic(cmds)
         return [{"topic": protocol.topic(r, "cmd"), "msg": m} for r, m in cmds]
 
+    # ---------- 주행 테스트 (서버 규칙을 넘는 명령) ----------
+    def force_depart(self, robot, role):
+        """강제 출발: 도크 줄 · 도크 길 · 다음 마커 예약 검사를 넘기고 patrol을 보냄. 그 역할을 다른 로봇이 맡고 있어도 가져옴.
+        교통 정리는 이 로봇에 wait을 보내지 않고, 다른 로봇이 이 로봇을 피함 (Traffic.free).
+        전체 정지 · 대피 중 · 끊김은 넘기지 않음 (전체 정지는 POST /fleet/stop {"on": false}로 먼저 풂)"""
+        if self.halted:
+            raise ValueError("전체 정지 중 (POST /fleet/stop {\"on\": false}로 풀어야 출발)")
+        if self.mode != "normal":
+            raise ValueError("대피 중에는 출발 안 함")
+        if robot not in self.fleet.robots or not self.fleet.online(robot):
+            raise ValueError(f"{robot} 로봇이 연결돼 있지 않음")
+        role = role or self.fleet.role_of(robot) or self.fleet.robots[robot].get("role")
+        if role is None:
+            raise ValueError("역할이 없음: role=A처럼 역할을 정해 출발")
+        at_dock = not self.fleet.in_field(robot)
+        self.need_human.discard(robot)
+        self.pending = [r for r in self.pending if r != robot]
+        pairs = self.fleet.assign(robot, role, force=True)
+        for topic, msg in pairs:
+            self.publish(topic, msg, own=True)               # own: note_command가 강제 표시를 풀지 않게
+        self.send_traffic(self.traffic.force(robot, at_dock))
+        log.warning("%s 강제 출발 (역할 %s, %s)", robot, role, "도크에서" if at_dock else "현장에서")
+        return [{"topic": t, "msg": m} for t, m in pairs]
+
+    def forget(self, robots=None):
+        """서버의 마커 · 역할 · 예약 · 기다림 · 도크 길 기억을 지움 (서버를 다시 켜는 것과 같은 효과, 대피 · 전체 정지는 그대로).
+        robots가 없으면 전부. 로봇(Pi)의 마커 기억은 지우지 않음"""
+        names = sorted(self.fleet.robots) if not robots else list(robots)
+        for robot in names:
+            self.fleet.forget(robot)
+            self.traffic.forget(robot)
+            self.rejoined.pop(robot, None)
+            self.need_human.discard(robot)
+        self.pending = [r for r in self.pending if r not in names]
+        log.warning("서버 기억 지움: %s", ", ".join(names) or "없음")
+        return names
+
     def resume_pending(self):
         """대피 해제 뒤 기다리는 로봇을 다음 마커가 빌 때 한 대씩 출발 (RESUME_GAP_S 간격)"""
         now = self.clock()
@@ -715,12 +755,36 @@ def create_app(server):
         log.info("자동 출발 %s (줄 %s)", "켬" if on else "끔", server.fleet.dock_line())
         return {"auto_start": on, "dock_line": server.fleet.dock_line()}
 
+    @app.post("/fleet/forget", dependencies=lock)
+    def fleet_forget(body: dict = None):
+        """{"robots": ["B", "C"]} 그 로봇들, 없으면 전부: 서버의 마커 · 역할 · 예약 기억을 지움 (서버를 다시 켜지 않고)"""
+        robots = (body or {}).get("robots")
+        if robots is not None and (not isinstance(robots, list) or not all(isinstance(r, str) for r in robots)):
+            raise HTTPException(400, "robots는 로봇 이름 목록")
+        with server.lock:
+            return {"forgot": server.forget(robots)}
+
+    @app.post("/fleet/dock_order", dependencies=lock)
+    def fleet_dock_order(body: dict):
+        """{"order": ["C", "B", "D"]} 도크 줄 순서를 맨 앞부터 다시 정함 (서버를 다시 켜지 않고)"""
+        order = body.get("order")
+        if not isinstance(order, list) or not order or not all(isinstance(r, str) for r in order):
+            raise HTTPException(400, "order는 맨 앞부터 로봇 이름 목록")
+        with server.lock:
+            server.fleet.set_dock_order(order)
+            line = server.fleet.dock_line()
+        log.warning("도크 줄 순서 다시 정함 %s → 지금 줄 %s", order, line)
+        return {"dock_line": line}
+
     @app.post("/robots/{robot}/patrol", dependencies=lock)
-    def robot_patrol(robot: str, role: str):
+    def robot_patrol(robot: str, role: str, force: bool = False):
+        """force=true: 주행 테스트의 강제 출발 (Server.force_depart)"""
         if role not in protocol.ROLES:
             raise HTTPException(400, "모르는 역할: " + str(role))
         try:
             with server.lock:
+                if force:
+                    return {"sent": server.force_depart(robot, role), "forced": True}
                 holder = server.fleet.roles.get(role)
                 if holder and holder != robot and server.fleet.online(holder) \
                         and server.fleet.robots[holder].get("status") in ON_DUTY:
@@ -763,6 +827,7 @@ def create_app(server):
     @app.get("/status")
     def status():
         return {"mode": server.mode, "halted": server.halted, "roles": server.fleet.roles,
+                "dock_line": server.fleet.dock_line(), "forced": sorted(server.traffic.free),
                 "robots": [server.state_msg(r) for r in sorted(server.fleet.robots)],
                 "open_events": server.events.open_events()}
 
@@ -1232,6 +1297,28 @@ def selfcheck():
     srv.traffic.reserved[12] = {"robot": "C", "at": now[0], "from": 15}
     st("C", 15, "idle", phase="queue")
     assert 12 not in srv.traffic.reserved, srv.traffic.reserved
+    # 주행 테스트 (12/03 저녁: C가 도크 길에 있는데 B를 강제로 출발, 서버를 다시 켜지 않고 기억 지우기 · 줄 순서)
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    c = TestClient(create_app(srv))
+    st("C", 15, "idle"); st("B", 15, "idle"); st("D", 15, "idle")
+    assert c.post("/fleet/dock_order", json={"order": ["C", "B", "D"]}).json()["dock_line"] == ["C", "B", "D"]
+    assert c.post("/robots/C/patrol?role=A").status_code == 200
+    st("C", 15, phase="out", role="A")
+    assert c.post("/robots/B/patrol?role=B").status_code == 409                # 평소 규칙: 도크 길을 C가 씀
+    srv.sent.clear()
+    r = c.post("/robots/B/patrol?role=B&force=true")
+    assert r.status_code == 200 and r.json()["forced"] and ("potent/B/cmd", {"cmd": "patrol", "role": "B"}) in srv.sent
+    assert c.get("/status").json()["forced"] == ["B"]
+    st("C", 12, role="A"); st("B", 15, phase="out", role="B"); st("B", 12, role="B")
+    assert not any(t == "potent/B/cmd" and m.get("cmd") == "wait" for t, m in srv.sent), srv.sent   # B는 안 세움
+    assert c.post("/robots/C/patrol?role=B&force=true").json()["forced"] and srv.fleet.roles["B"] == "C"   # 순찰 중인 역할도 가져옴
+    c.post("/fleet/stop", json={"on": True})
+    assert c.post("/robots/B/patrol?role=B&force=true").status_code == 409       # 전체 정지는 넘기지 않음
+    c.post("/fleet/stop", json={"on": False})
+    assert c.post("/fleet/forget", json={"robots": ["B"]}).json()["forgot"] == ["B"]
+    assert "B" not in srv.traffic.cur and srv.fleet.role_of("B") is None and "C" in srv.traffic.cur
+    assert c.post("/fleet/forget").json()["forgot"] == ["B", "C", "D"] and not srv.fleet.roles and not srv.traffic.reserved
+    assert c.post("/fleet/dock_order", json={"order": "C"}).status_code == 400
     # 검수 15번: 서버를 다시 켜도 대피 · 불 위치 · 전체 정지를 이어 감
     db = Path(tempfile.mkdtemp()) / "ev.sqlite3"
     srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
