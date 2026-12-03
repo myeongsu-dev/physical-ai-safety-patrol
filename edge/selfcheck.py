@@ -994,7 +994,10 @@ def check_turn(spool):
     dog4.line, dog4.near, dog4.far = 85.0, -1.0, 85.0   # 위 구역에만 보임(먼 그림자 · 물건): 새 선으로 안 받음
     run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
     assert ag4.turn is not None and ag4.turn["gone"]
-    dog4.near, dog4.far = None, -1.0
+    dog4.mid = 85.0                      # 가운데에도 같은 x(세로로 곧은 새 선): 받음
+    run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag4.turn is None and ag4.status == "patrol"
+    dog4.near, dog4.mid, dog4.far = None, -1.0, -1.0
     run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
     assert ag4.turn is None and ag4.status == "patrol"
     dog4.yaw = 0.0

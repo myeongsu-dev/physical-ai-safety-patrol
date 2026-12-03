@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.29.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.30.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -185,6 +185,7 @@ if imu:
 if cam:
     CHANNELS["line"] = ch_line
     CHANNELS["far"] = lambda: line_xs()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
+    CHANNELS["mid"] = lambda: line_xs()[1]  # 가운데 구역 선 x
     CHANNELS["near"] = lambda: line_xs()[2]  # 아래 구역(발 바로 앞) 선 x
     # 매 줄 찾기 (0xB2, 새 비전 펌웨어): 이어진 줄 수(예전 펌웨어 -1), 선 방향 °, 비켜남 cm(못 맞추면 999), 가지 (-1 왼쪽 · 0 · 1 오른쪽)
     CHANNELS["rows"] = lambda: ch_rows("rows")

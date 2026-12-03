@@ -54,7 +54,7 @@ SPOOL_DIR = Path(_get("EDGE_SPOOL", str(Path.home() / "potent-spool")))  # 못 �
 
 # ---------- 보드 명령 ----------
 STREAM_MS = _get("STREAM_MS", 200, _int)                 # T 측정값 주기
-STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,near,far,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. br·bd: 갈림길 가지 방향·거리(cm). color는 이벤트 채널(바뀔 때만 옴)
+STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,near,mid,far,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. br·bd: 갈림길 가지 방향·거리(cm). color는 이벤트 채널(바뀔 때만 옴)
 HEARTBEAT_S = _get("HEARTBEAT_S", 0.8, float)            # 보드 2초 감시보다 짧게
 HEARTBEAT_CMD = _get("HEARTBEAT_CMD", "V")               # 확인 필요: 전용 명령이 생기면 바꿈
 BOARD_QUIET_S = _get("BOARD_QUIET_S", 2.0, float)        # 보드 감시 시간 (firmware/dog/main.py QUIET_MS). 넘게 못 보냈으면 보드가 멈췄다고 봄

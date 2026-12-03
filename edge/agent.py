@@ -351,10 +351,12 @@ class Agent:
         x = self.board.line
         turned = t["dir"] * (yaw - t["yaw0"]) if isinstance(yaw, float) else None
         deg = "%.0f" % turned if turned is not None else "?"
-        near, far = self.board.values.get("near"), self.board.values.get("far")
+        near, mid, far = (self.board.values.get(k) for k in ("near", "mid", "far"))
         # line은 아래 → 가운데 → 위 구역 순서로 고른 값. 위 구역에만 보인 것은 먼 그림자 · 물건일 수 있어 새 선으로 안 받음
         # (12/03 영상: B 2 · C 4에서 화면 맨 위 어두운 것을 38° · 74°에 잡고 놓침)
-        far_only = isinstance(near, float) and near < 0 and x >= 0 and x == far
+        # 가운데 구역도 비었는지 봐야 함: 세로로 곧은 새 선은 가운데 · 위 x가 같아 x == far만으로는 버려짐. mid 없는 보드(1.30 전)는 -1이라 예전 판정
+        far_only = (isinstance(near, float) and near < 0 and x >= 0 and x == far
+                    and not (isinstance(mid, float) and mid >= 0))
         if now - t["tl"] >= 0.2:
             t["tl"] = now
             log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
