@@ -280,7 +280,9 @@ class Server:
                 self.resume_pending()
             if self.mode == "normal":
                 self.send_traffic(self.traffic.tick())
-            if self.auto_start and self.mode == "normal" and not self.halted and self.traffic.can_depart():
+            # 대피 해제 뒤 다시 출발할 로봇(pending)이 있는 동안은 자동 출발 안 함: 그 로봇은 아직 guide 상태라
+            # 역할이 빈 것처럼 보여 도크 로봇에게 같은 역할을 줌 (12/03 시뮬레이션: A · C가 같은 A 코스)
+            if self.auto_start and self.mode == "normal" and not self.halted and not self.pending                     and self.traffic.can_depart():
                 # 도크 길은 한 대씩: 길이 비었을 때 한 대만 내보내고, 그 로봇이 고리로 나가면 다음 로봇
                 # 도크 · 출동 지점으로 가는 중인 로봇은 빼고
                 for topic, msg in self.fleet.auto_assign(auto=True, exclude=self.traffic.busy(), limit=1):
@@ -919,9 +921,13 @@ def selfcheck():
             for robot in ("A", "C"):
                 srv.on_mqtt(f"potent/{robot}/state", protocol.pack({"marker": {"A": 5, "C": 12}[robot], "status": "guide",
                                                                      "battery": 80, "hold": "guide"}))
+            srv.on_mqtt("potent/D/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+            srv.fleet.roles.update({"A": "A", "B": "C"})                # 대피 전 순찰하던 역할
+            srv.auto_start = True                                       # 기다리는 동안 도크 로봇(D)에 역할을 주면 안 됨
             srv.tick(); now[0] += RESUME_GAP_S + 0.1; srv.tick()
             resumed = sorted(t.split("/")[1] for t, m in srv.sent if m.get("cmd") == "resume")
             assert resumed == ["A", "C"] and srv.pending == [], srv.sent
+            assert not [t for t, m in srv.sent if m.get("cmd") == "patrol"], srv.sent
             srv.sent.clear()
             c.post("/mode", json={"mode": "normal"})                    # normal → normal은 아무것도 안 함
             assert not [m for _, m in srv.sent if m.get("cmd") == "resume"]

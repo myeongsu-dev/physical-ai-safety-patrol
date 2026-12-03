@@ -77,7 +77,10 @@ class Fleet:
         status = self.robots[robot].get("status")
         waiting = status == "idle" and self.clock() - self.started.get(robot, -1e9) < START_GRACE_S
         held = status == "idle" and self.robots[robot].get("hold") in STOPPED   # 서버가 세운 것 · 연결이 끊겨 선 것
-        return status in ON_DUTY or waiting or held   # Pi는 보드가 F에 답하기 전까지 idle로 보낸다
+        # 현장에 나가 있는 로봇(대피 안내 · 막힘 · 정지 · 기다림 · 출동)은 역할을 계속 가짐. 충전 복귀(dock) 중이면 놓음
+        # (12/03 검수 ③: 일시 정지한 로봇의 역할을 비었다고 봐 도크 로봇이 같은 코스로 나감)
+        field = self.in_field(robot) and status != "dock"
+        return status in ON_DUTY or waiting or held or field   # Pi는 보드가 F에 답하기 전까지 idle로 보낸다
 
     def at_dock(self, robot):
         """도크에 있다고 볼 수 있나. 켜고 아직 마커를 못 읽었으면(None, 한 번도 본 적 없음) 도크로 본다
