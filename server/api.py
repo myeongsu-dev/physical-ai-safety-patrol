@@ -16,6 +16,7 @@ MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보�
 | GET /events?limit=50&before=id&type=heat | 지난 경보 목록 (닫힌 것 포함), 최근 것부터 |
 | GET /admin/check | 관리자 비밀번호 맞는지 (맞으면 200, 틀리면 401) |
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
+| POST /fleet/auto | {"on": true · false} 자동 출발 켜기 · 끄기 (도크 줄 맨 앞부터 한 대씩). 처음 값은 .env AUTO_START (기본 1) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
 | POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 하나 또는 목록 (관리자 화재 확정, 지도에 없는 마커면 400). 대피 중에 다시 주면 더함, fire 없이 다시 evacuate면 그대로, normal로 돌리면 지움 |
@@ -546,6 +547,16 @@ def create_app(server):
         with server.lock:
             return {"sent": server.send_all(server.fleet.auto_assign())}
 
+    @app.post("/fleet/auto", dependencies=lock)
+    def fleet_auto(body: dict):
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on은 true · false")
+        with server.lock:
+            server.auto_start = on
+        log.info("자동 출발 %s (줄 %s)", "켬" if on else "끔", server.fleet.dock_line())
+        return {"auto_start": on, "dock_line": server.fleet.dock_line()}
+
     @app.post("/robots/{robot}/patrol", dependencies=lock)
     def robot_patrol(robot: str, role: str):
         server.need_human.discard(robot)     # 사람이 보고 직접 내보냄 → 사람 호출 해제
@@ -798,6 +809,14 @@ def selfcheck():
             srv.sent.clear()
             srv.tick()
             assert srv.sent[0] == ("potent/A/cmd", {"cmd": "patrol", "role": "A"}), srv.sent   # 줄 맨 앞 A
+        # 자동 출발 켜기 · 끄기 (POST /fleet/auto)
+        srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
+        with TestClient(create_app(srv)) as c:
+            srv.on_mqtt("potent/A/state", protocol.pack({"marker": None, "status": "idle", "battery": 90, "hold": None}))
+            srv.tick(); assert not [m for _, m in srv.sent if m.get("cmd") == "patrol"]
+            assert c.post("/fleet/auto", json={"on": "yes"}).status_code == 400
+            assert c.post("/fleet/auto", json={"on": True}).json()["dock_line"] == ["A"]
+            srv.tick(); assert srv.sent[-1] == ("potent/A/cmd", {"cmd": "patrol", "role": "A"})
         # 교통 정리: 같은 마커(12)를 두 대가 원하면 늦은 쪽 wait, 앞 로봇이 지나가면 resume
         now[0] += 100
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
@@ -982,7 +1001,8 @@ if __name__ == "__main__":
         from server import logsetup
         logsetup.setup("server", a.verbose)
         srv = Server(db_path=DB_PATH, host=os.getenv("MQTT_HOST", "localhost"),
-                     port=int(os.getenv("MQTT_PORT", "1883")), admin_password=os.getenv("ADMIN_PASSWORD"))
+                     port=int(os.getenv("MQTT_PORT", "1883")), admin_password=os.getenv("ADMIN_PASSWORD"),
+                     auto_start=os.getenv("AUTO_START", "1") != "0")
         if not srv.admin_password:
             log.warning("ADMIN_PASSWORD가 없어 관리자 요청을 잠그지 않음 (개발용)")
         log.info("관제 서버 시작: http://0.0.0.0:%s (기록 %s)", a.port, logsetup.LOG_DIR)

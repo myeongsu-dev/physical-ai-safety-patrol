@@ -85,7 +85,7 @@ class Fleet:
             return True
         if phase in ("in", "out"):
             return False                                   # 도크 사각형을 걷는 중
-        if marker is None:
+        if marker not in map_config.MARKERS:       # 아직 못 읽음 · 지도에 없는 마커(잘못 읽음)
             return robot not in self.saw_marker
         return marker == map_config.DOCK_MARKER
 
@@ -247,6 +247,8 @@ if __name__ == "__main__":
     j.update_state("B", {"status": "patrol", "battery": 90, "marker": 6, "hold": None})
     j.update_state("B", {"status": "idle", "battery": 90, "marker": None, "hold": None})
     assert not j.at_dock("B") and j.auto_assign(auto=True) == []
+    j.update_state("C", {"status": "idle", "battery": 90, "marker": 17, "hold": None})   # 지도에 없는 마커 = 못 읽음
+    assert j.at_dock("C")
     # 연결 끊김 (#39): 현장에서 끊긴 로봇의 역할은 비우지 않음. 도크에서 쉬다 끊긴 로봇은 상관없음
     m = Fleet(clock=lambda: now[0])
     m.update_state("A", {"status": "idle", "battery": 90, "marker": 15, "hold": None})

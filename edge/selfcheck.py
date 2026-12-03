@@ -273,6 +273,9 @@ def check_agent(spool):
     dog.inject("E", 7, "color", 12)
     run(ag, clock, 0.2)
     assert ag.status == "dock" and ag.dock_phase is None
+    dog.inject("E", 7, "color", 17)                     # 지도에 없는 마커(잘못 읽음)는 무시
+    run(ag, clock, 0.2)
+    assert int(float(ag.marker)) == 12
     # 15(지난 마커 12): 사각형으로 꺾어 들어감 (in), 멈추지 않음
     dog.inject("E", 8, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)

@@ -499,6 +499,9 @@ class Agent:
         elif ch == "color":
             if val in ("-", ""):
                 return
+            if _marker_id(val) not in route.map_config.MARKERS:
+                log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)
+                return
             new = not _same(val, self.marker)
             if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
