@@ -39,6 +39,11 @@ CAM_PORT = _get("CAM_PORT", "auto")             # XIAO: 시리얼 경로면 JPEG
 CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는 무관
 DOCK_MARKER = _get("DOCK_MARKER", 15, _int)     # 도크 출입구 마커 (server/map_config.DOCK_MARKER와 같게). dock이면 여기서 사각형으로 들어감
 DOCK_TURN = _get("DOCK_TURN", "")               # 15에서 사각형 ↔ 줄기로 꺾는 쪽 left · right. 비우면 server/map_config.DOCK_TURN
+TRACE_D = _get("TRACE_D", 0, _int)                       # 1: 걷는 동안 보드 측정값(D) 한 줄마다 로그 (모서리 · 갈림길 분석용)
+DOCK_CORNER = _get("DOCK_CORNER", "")           # 사각형 모서리에서 꺾는 쪽 left · right · off. 비우면 server/map_config.DOCK_CORNER
+DOCK_CORNER_LOST_S = _get("DOCK_CORNER_LOST_S", 2.0, float)  # 사각형에서 선이 안 보이면 이만큼 곧게 걸으며 마커 · 선을 기다린 뒤 모서리로 보고 DOCK_CORNER로 돎 (0.3은 15 바로 앞에서 돎, 12/03 C)
+DOCK_CORNER_TURN_S = _get("DOCK_CORNER_TURN_S", 1.5, float)  # 모서리로 판단한 뒤 이만큼 더 지나서 돌기 시작 (0.07초는 너무 이름, 12/03 C)
+DOCK_CORNER_DEG = _get("DOCK_CORNER_DEG", "60,110")  # 모서리 돌기에서 새 선을 받는 yaw 범위(°). 넘게 돌면 정지 (133°에 잡아 거꾸로 감, 12/03 C)
 DOCK_APPROACH_S = _get("DOCK_APPROACH_S", 1.0, float)  # 15에서 꺾기 전 더 걷는 시간 (TURN_APPROACH_S 대신. 15가 T자 바로 위라 3초면 지나침, 12/03 실기)
 DOCK_WALK_S = _get("DOCK_WALK_S", 12.0, float)  # 15에서 꺾기를 마친 뒤 사각형을 따라 걷는 최대 시간. 그 전에 앞 로봇에 막히면(초음파) 그 뒤에서 섬
 DOCK_IN_MAX_S = _get("DOCK_IN_MAX_S", 30.0, float)    # 들어갈 때 15 도착부터 줄에 설 때까지 걸은 시간 상한 (꺾기 포함, 막혀 서 있던 시간 제외). 넘으면 안전 정지 hold dock
@@ -107,6 +112,9 @@ EVENT_COOLDOWN_S = _get("EVENT_COOLDOWN_S", 30.0, float)  # 같은 종류 이벤
 BOARD_OK_S = _get("BOARD_OK_S", 1.0, float)            # 보드 측정값(D)이 이 안에 왔으면 board.ok
 CAM_OK_S = _get("CAM_OK_S", 2.0, float)                # 머리 카메라 장이 이 안에 왔으면 cam.ok
 FLOOR_WEB_PORT = _get("FLOOR_WEB_PORT", 8090, _int)    # 바닥 비전 모듈 화면(firmware/vision/view.py). 켜져 있을 때만 floor_web 링크
+# 바닥 카메라 각도 맞추는 중 표시 파일: view.py가 0.5초마다 갱신, agent는 있으면 hold "calib"로 멈추고 없어지면 풂
+FLOOR_CALIB_FLAG = _get("FLOOR_CALIB_FLAG", os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else os.environ.get("TEMP", "/tmp"), "potent-floor-calib"))
+FLOOR_CALIB_STALE_S = _get("FLOOR_CALIB_STALE_S", 3.0, float)   # 표시 파일이 이만큼 안 바뀌면 끝난 것으로 봄 (view.py가 죽어도 풀림)
 
 # ---------- 기록 (edge/logs.py) ----------
 LOG_FILE = _get("LOG_FILE", "")                          # 비우면 화면(stderr)만. SSH로 직접 켤 때 예: ~/edge-agent.log

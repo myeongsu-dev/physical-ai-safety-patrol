@@ -1,6 +1,8 @@
 """edge 셀프 체크. 장치·브로커 없이 PC에서 판단 흐름을 확인. 실행: python -m edge.selfcheck → "edge ok" """
 import json
+import os
 import tempfile
+import time
 from pathlib import Path
 
 from common import protocol
@@ -298,6 +300,38 @@ def check_agent(spool):
     ag.reporter.inbox.put(("cmd", protocol.command("patrol", role="A")))
     run(ag, clock, 0.2)
     assert ag.status == "patrol" and ag.dock_phase == "out" and ag.marker is None
+    # 사각형 모서리 (DOCK_CORNER=left일 때): 앞 로봇에 가려 선이 안 보이면 돌지 않고, 앞이 비었는데 선이 안 보이면 왼쪽으로 돎
+    corner0, config.DOCK_CORNER = config.DOCK_CORNER, "left"
+    dog.line, dog.sonar = -1, 20.0
+    run(ag, clock, 1.0)
+    assert ag.turn is None and ag.status == "patrol"
+    dog.sonar = 100.0
+    run(ag, clock, 0.5)   # 먼저 곧게 걸으며 기다림 (선 위 마커가 가렸을 수 있음)
+    assert ag.turn is None and ag.dock_straight and dog.sent[-1][:3] == ("M", config.PATROL_STRIDE, 0)
+    run(ag, clock, config.DOCK_CORNER_LOST_S)
+    assert ag.turn["name"] == "left" and ag.turn["yaw0"] is None   # 모서리로 봤지만 DOCK_CORNER_TURN_S 뒤에 돎
+    run(ag, clock, config.DOCK_CORNER_TURN_S)
+    assert dog.sent[-1][0] == "M" and dog.sent[-1][2] > 0
+    # 모서리 돌기는 60~110° 사이에 가운데 온 선만 받음: 30°는 지나치고, 110° 넘게 돌면 정지
+    dog.yaw = 30.0; dog.line = 80.0
+    run(ag, clock, 1.0)
+    assert ag.turn is not None and ag.status == "patrol"
+    dog.yaw = 120.0
+    run(ag, clock, 0.3)
+    assert ag.turn is None and ag.status == "idle" and ag.hold == "line"
+    ag.reporter.inbox.put(("cmd", protocol.command("resume")))
+    dog.yaw = 0.0
+    run(ag, clock, 0.3)
+    assert ag.status == "patrol" and ag.dock_phase == "out" and ag.marker is None
+    # 선이 마지막에 오른쪽(반대쪽)에 있다 사라지면 모서리가 아님: 돌지 않음
+    dog.line = 130.0
+    run(ag, clock, 0.3)
+    dog.line = -1
+    run(ag, clock, config.DOCK_CORNER_LOST_S + 0.5)
+    assert ag.turn is None
+    dog.line = 80.0
+    run(ag, clock, 0.2)
+    config.DOCK_CORNER = corner0
     dog.inject("E", 9, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)
     assert ag.turn["name"] == route.map_config.DOCK_TURN and ag.dock_phase == "out"
@@ -491,6 +525,7 @@ def check_patrol(spool):
     assert ag.status == "patrol"
 
     # 선 유실: 잠깐(-1 한두 번)은 괜찮고, LINE_LOST_S 넘게 안 보이면 안전 정지. 선이 없으면 resume 안 됨
+    ag.dock_phase = None   # 고리 위 (마커 없이 출발해 도크에서 나가는 중으로 잡힌 것을 지움: 사각형이면 모서리로 돎)
     dog.line = -1
     run(ag, clock, 0.3)
     dog.line = 75.0
@@ -940,6 +975,7 @@ def check_turn(spool):
     run(ag3, clock3, 0.5)
     ag3.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
     run(ag3, clock3, 0.3)
+    ag3.dock_phase = None   # 고리 위 (사각형이면 모서리로 돎)
     dog3.line, dog3.sonar = -1, config.LINE_HIDDEN_CM - 5.0
     run(ag3, clock3, config.LINE_LOST_S + 1.0)
     assert ag3.status == "patrol" and ag3.line_lost_since is None
@@ -1274,11 +1310,55 @@ def check_stability(spool):
         ports.cam_port = saved_cam
 
 
+def check_calib(spool):
+    """바닥 카메라 각도 맞추는 동안 hold calib로 멈추고 출발을 막음, 끝나면 전 hold로 되돌림"""
+    flag = Path(config.FLOOR_CALIB_FLAG)
+    ag, dog, clock, events, states = make(spool)
+    dog.bat, dog.sonar = 7400, 50.0
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 1.2)
+    assert ag.status == "patrol"
+
+    flag.touch()   # 걷는 중 각도 맞추기 시작 → 섬
+    run(ag, clock, 0.2)
+    assert ag.status == "idle" and ag.hold == "calib" and states[-1]["hold"] == "calib"
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))   # 서버 · 관리자가 출발시켜도 안 걸음
+    run(ag, clock, 0.5)
+    assert ag.status == "idle" and ag.hold == "calib"
+
+    flag.unlink()   # 끝 → 풀림 (전 hold None), 서버가 다시 내보낼 수 있음
+    run(ag, clock, 0.2)
+    assert ag.hold is None and states[-1]["hold"] is None
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 1.2)
+    assert ag.status == "patrol"
+
+    # view.py가 죽어 표시 파일이 안 바뀌면 FLOOR_CALIB_STALE_S 뒤 풀림
+    flag.touch()
+    run(ag, clock, 0.2)
+    assert ag.hold == "calib"
+    old = time.time() - config.FLOOR_CALIB_STALE_S - 1
+    os.utime(flag, (old, old))
+    run(ag, clock, 0.2)
+    assert ag.hold is None
+    flag.unlink()
+
+    # 각도 맞추는 중 관리자 stop → 끝나도 stop은 남음 (사람이 풂)
+    flag.touch()
+    run(ag, clock, 0.2)
+    ag.reporter.inbox.put(("cmd", protocol.command("stop")))
+    run(ag, clock, 0.2)
+    flag.unlink()
+    run(ag, clock, 0.2)
+    assert ag.hold == "stop"
+
+
 if __name__ == "__main__":
     import logging
 
     logging.disable(logging.WARNING)  # 일부러 낸 오류 기록은 숨김 (결과만 "edge ok")
     with tempfile.TemporaryDirectory() as d:
+        config.FLOOR_CALIB_FLAG = str(Path(d) / "floor-calib")   # 이 기기에서 view.py가 각도를 맞추는 중이어도 시험에 안 섞이게
         check_parts()
         check_reporter(Path(d) / "r")
         check_messages(Path(d) / "m")
@@ -1291,6 +1371,7 @@ if __name__ == "__main__":
         check_web(Path(d) / "w")
         check_logs(Path(d) / "l")
         check_latency(Path(d) / "lat")
+        check_calib(Path(d) / "cal")
         logging.disable(logging.ERROR)  # 디스크 실패 · 보내기 스레드 예외 시험은 일부러 ERROR를 냄
         check_stability(Path(d) / "stab")
     print("edge ok")

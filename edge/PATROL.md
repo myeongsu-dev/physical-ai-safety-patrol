@@ -65,6 +65,7 @@ AI 모델 · 머리 카메라 없이 합니다.
 | `DOG_PORT` | 비움 | MechDog 보드. 비우면 알아서 찾음(`hwcheck ports`로 확인), 틀릴 때만 `/dev/serial/by-path/…` 이름 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
 | `DOCK_TURN` · `DOCK_WALK_S` | 비움 · `12` | 도크 출입구(15)에서 사각형 ↔ 줄기로 꺾는 쪽(`left`·`right`, 비우면 `server/map_config.py`) · 사각형에 들어가 걷는 최대 초 (그 전에 앞 로봇에 막히면 거기서 줄에 섬) |
+| `DOCK_CORNER` · `DOCK_CORNER_LOST_S` · `DOCK_CORNER_DEG` | 비움 · `2.0` · `60,110` | 마커 없는 도크 사각형의 모서리에서 꺾는 쪽(`left`·`right`·`off`, 비우면 `server/map_config.py`) · 사각형에서 선이 안 보이면 이만큼(초) 곧게 걸으며 마커(선을 가릴 수 있음)와 선을 기다리고, 그래도 안 보이면 모서리로 보고 그쪽으로 돎(선이 마지막에 반대쪽 화면에 있었으면 돌지 않음). 그쪽 가지가 `TURN_BRANCH_BD` 안에 보여도 돎. 앞 로봇에 가려진 동안(`LINE_HIDDEN_CM`)은 돌지 않음 · 돌면서 새 선을 받는 각도 범위(°), 넘게 돌면 정지 |
 | `STREAM_CHANS` | `bat,sonar,line,yaw,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |
