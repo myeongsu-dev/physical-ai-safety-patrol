@@ -315,6 +315,13 @@ assert rfollow(phi=-40, a=25.0, n=12)[1] == -dt.SEARCH_ANGLE and dt.st["search"]
 # 찾는 중: 비스듬히 지나가는 선(가로지름)은 지나치고, 선 방향에 가까운 선은 반대쪽이어도 받음
 assert rfollow(phi=70, a=-3, n=40)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
 m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] in (50, dt.SLOW_STRIDE), m   # 다시 걸음 (급하면 보폭을 줄임)
+# 직각 모서리: 곧은 길에서 먼 끝이 살짝 오른쪽이어도, 왼쪽에 붙은 가지가 보였으면 왼쪽으로 찾음 (12/04 실기)
+fresh(40); rrun(phi=3, a=0.5, n=20); assert dt.st["side"] == -1
+for _ in range(5):
+    rfollow(flat=True, n=30, branch=-1)
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
 fresh(40)
 for _ in range(25):
     rfollow(seen=False, fit=False, n=0, bx=255)
