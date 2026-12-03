@@ -1,6 +1,35 @@
-# 주행 시험 도구 (Pi에서)
+# 주행 테스트 도구
 
-로봇 Pi에서 MechDog을 직접 움직여 선 따라가기 · 걷는 속도 · 도는 속도를 재고 기록을 남깁니다. edge agent 없이 보드에 바로 명령을 보내니, agent가 켜져 있으면 먼저 끕니다.
+사람이나 스크립트가 흐름을 정하는 시험입니다. 서버 규칙을 넘는 명령도 보냅니다 (`tools/README.md`의 기준). 실행 위치가 두 곳입니다.
+
+| 어디서 | 파일 | 하는 일 |
+|---|---|---|
+| 서버 PC | `fleet_run.py` | 로봇 여러 대를 원하는 순서 · 코스로 내보내고 상태를 봄. 대수는 정해 두지 않음 |
+| 로봇 Pi | 아래 "파일" 표 | edge agent 없이 보드에 바로 명령해 선 따라가기 · 걷는 속도 · 도는 속도를 잼 |
+
+## 서버 PC: 여러 대 내보내기 (`fleet_run.py`)
+
+```
+python tools/drive-test/fleet_run.py C=A B=B                      # C를 A 코스로, C가 도크 길을 빠지면 B를 B 코스로
+python tools/drive-test/fleet_run.py C=A B=B --force              # 서버의 도크 줄 · 도크 길 · 예약 검사를 넘김
+python tools/drive-test/fleet_run.py D=A B=B --forget --restart-pi  # 서버 · Pi의 마커 기억을 지우고 출발
+python tools/drive-test/fleet_run.py C=A B=B --gap 0              # 한꺼번에 (숫자는 앞 로봇 출발 뒤 초)
+python tools/drive-test/fleet_run.py B=B --dock-order B,C,D       # 도크 줄 순서를 실제로 선 순서로 다시 정함
+```
+
+- `로봇=코스`를 보낼 순서대로 몇 개든 줍니다. 안 주면 서버에 붙은 로봇 전부를 지금 코스로 보냅니다.
+- 순서: 기억 지우기(`--forget`, `--restart-pi`) → 전체 정지 풀기 → 도크 줄(`--dock-order`) → 앞에서부터 한 대씩 출발.
+- 다음 로봇은 `--gap dock`(기본)이면 앞 로봇이 도크 길(12-15)을 빠진 뒤, 숫자면 그 초 뒤에 보냅니다.
+- 앞 로봇이 정지 이유(`hold`: line, stop, no_ack …)와 함께 서면 다음 로봇을 보내지 않습니다. 교통 정리의 `wait`과 꺾기 끝의 짧은 멈춤은 섬으로 보지 않습니다. `--keep-going`이면 그래도 보냅니다.
+- 서버가 거절하면 이유를 찍고 멈춥니다. `--force`면 서버의 강제 출발(`POST /robots/…/patrol?force=true`)로 보냅니다. 로봇에 직접 보내지 않으니 교통 정리가 그 로봇을 다시 세우지 않습니다.
+- `--restart-pi`는 `ssh robot-<소문자 이름>`으로 Pi 에이전트를 다시 켭니다 (`--pi-host`로 이름 틀을 바꿈). Pi 쪽 마커 기억을 지우는 방법이 지금은 이것뿐입니다.
+- 상태가 바뀔 때마다 한 줄씩 찍습니다 (`tools/common/watch.py`와 같은 줄). `--record 파일`이면 `/ws`로 받은 것 전부를 jsonl로 남깁니다.
+- 끝나면(Ctrl-C, `--for 초`) 이번에 내보낸 로봇에 `stop`을 보냅니다. `--no-stop`이면 보내지 않습니다.
+- 서버에 관리자 잠금(`ADMIN_PASSWORD`)이 켜져 있으면 환경 변수나 저장소 루트 `.env`에서 읽습니다.
+
+## 로봇 Pi: 보드에 바로 명령하는 도구
+
+edge agent 없이 보드에 바로 명령을 보내니, agent가 켜져 있으면 먼저 끕니다.
 
 ## Pi 찾기 (MechDog 위 Raspberry Pi 5)
 

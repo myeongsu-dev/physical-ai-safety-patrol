@@ -56,6 +56,8 @@ class Traffic:
         self.waiting = {}   # 로봇 → 기다리는 마커 (교통 정리로 wait을 보낸 로봇)
         self.lanes = {}     # 한 줄 길 번호 → 쓰는 로봇
         self.sent_at = {}   # 로봇 → 걷기 명령을 마지막으로 보낸 시각 (Pi는 보드가 F에 ok 하기 전까지 idle로 보냄)
+        self.free = set()   # 강제 출발한 로봇 (주행 테스트): wait을 받지 않고 마커 · 길을 그냥 잡음. 다른 로봇은 이 로봇을 피함.
+                            # 사람이 다른 명령(stop · resume · patrol)을 보내면 풀림
 
     # ---------- 상태 ----------
     def kind(self, robot):
@@ -125,9 +127,13 @@ class Traffic:
         nxt = self.next_marker(robot)
         if nxt is None:
             return []
+        if robot in self.free:                    # 강제 출발: 막혀도 기다리지 않음
+            self._take(robot, nxt)
+            return []
         who = self.blocked_by(robot, nxt)
         r = self.reserved.get(nxt)
-        if who is not None and r and r["robot"] == who and self.cur.get(who) == r["from"] and who != self.lanes.get(DOCK_LANE) \
+        if who is not None and who not in self.free and r and r["robot"] == who and self.cur.get(who) == r["from"] \
+                and who != self.lanes.get(DOCK_LANE) \
                 and self.clock() - r["at"] <= map_config.TIE_WINDOW_S and self.rank(robot) < self.rank(who) \
                 and lane_of(self.cur.get(robot), nxt) is None:
             # 거의 같이 원했는데 내가 먼저인 경우: 상대는 아직 출발 전이니 상대를 세우고 내가 감
@@ -247,6 +253,7 @@ class Traffic:
             self.sent_at[robot] = self.clock()
         if own:
             return []
+        self.free.discard(robot)
         self.waiting.pop(robot, None)
         self._drop(robot)
         if cmd in MOVES and robot in self.cur:
@@ -271,6 +278,24 @@ class Traffic:
         self.lanes[DOCK_LANE] = robot
         self.cur[robot], self.prev[robot] = map_config.DOCK_MARKER, None
         return self._plan(robot)
+
+    def force(self, robot, at_dock):
+        """강제 출발 (주행 테스트): 이 로봇은 wait을 받지 않음. 도크에서 나가면 도크 길을 잡음 (다른 로봇이 들어오지 않게).
+        명령은 own으로 보낸 뒤 부름 (own이 아니면 note_command가 free를 풀고 wait을 낼 수 있음). 첫 마커를 잡음"""
+        self.free.add(robot)
+        self.waiting.pop(robot, None)
+        if at_dock:
+            self.lanes[DOCK_LANE] = robot
+            self.cur[robot], self.prev[robot] = map_config.DOCK_MARKER, None
+        return self._plan(robot)
+
+    def forget(self, robot):
+        """이 로봇의 위치 · 예약 · 기다림 · 길 · 하던 일 기억을 지움 (다음 state부터 새로 잡음)"""
+        for d in (self.cur, self.prev, self.intent, self.waiting, self.sent_at):
+            d.pop(robot, None)
+        self._drop(robot)
+        self.lanes = {l: o for l, o in self.lanes.items() if o != robot}
+        self.free.discard(robot)
 
     def rejoin(self, robot):
         """연결이 끊겨 섰다가 다시 붙은 로봇을 출발시켜도 되면 [(로봇, 명령)], 아니면 [].
@@ -301,6 +326,7 @@ class Traffic:
         Pi도 guide 때 하던 일을 남겨 resume으로 돌아감 (#122). go를 지우면 Pi는 출동, 서버는 순찰 동선으로
         예약해 어긋남 (12/03 검수 ④)"""
         self.reserved, self.waiting, self.lanes = {}, {}, {}
+        self.free = set()
         self.intent = {r: m for r, m in self.intent.items() if m.get("cmd") in ("dock", "go")}
 
 
@@ -535,4 +561,20 @@ if __name__ == "__main__":
     assert t._release_cmd("A") == {"cmd": "go", "zone": 5} and t._release_cmd("B") == {"cmd": "dock"}
     assert t._release_cmd("C") == {"cmd": "resume"}
     assert t.busy() == {"A", "B"}                       # 자동 출발 대상에서도 계속 빠짐
+    # 10) 강제 출발 (주행 테스트): C가 15 → 12 길에 있어도 B는 wait 없이 나감. 다른 로봇은 B를 피함.
+    #     사람이 다른 명령을 보내면 다시 교통 정리를 받음. forget은 그 로봇 기억을 다 지움
+    t = fresh(); f.roles.update({"A": "C", "B": "B"})
+    state(t, "C", 15, role="A", status="idle"); t.departed("C")
+    assert t.lanes[DOCK_LANE] == "C" and t.reserved[12]["robot"] == "C"
+    f.update_state("B", {"marker": 15, "status": "idle", "battery": 80, "hold": None})
+    t.note_command("B", protocol.command("patrol", role="B"), own=True)
+    assert t.force("B", at_dock=True) == [] and t.lanes[DOCK_LANE] == "B" and t.reserved[12]["robot"] == "B"
+    assert state(t, "B", 12, role="B") == [] and "B" not in t.waiting
+    state(t, "A", 13, role="A")                                          # 12로 가려는 A는 B를 피함
+    t.prev["A"] = 14
+    assert t._plan("A") == [("A", {"cmd": "wait"})]
+    t.note_command("B", protocol.command("stop"))
+    assert "B" not in t.free
+    t.forget("B")
+    assert "B" not in t.cur and DOCK_LANE not in t.lanes and all(r["robot"] != "B" for r in t.reserved.values())
     print("traffic ok: 우선순위", map_config.PRIORITY, "· 동시", map_config.TIE_WINDOW_S, "초 · 한 줄 길", map_config.SINGLE_LANES)
