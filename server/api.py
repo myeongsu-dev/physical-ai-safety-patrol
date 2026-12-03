@@ -239,6 +239,9 @@ class Server:
         seen = self.marker_seen.get(robot)
         if seen is None or robot in self.no_marker or not self.fleet.online(robot):
             return
+        s = self.fleet.robots.get(robot, {})
+        if s.get("dock_phase") in ("in", "out") and s.get("marker") in (None, map_config.DOCK_MARKER):
+            return          # 도크 사각형(마커 없음)을 걷는 중: 줄에서 15까지 · 15에서 줄 끝까지
         quiet = self.clock() - seen[1]
         if quiet > map_config.NO_MARKER_STOP_S:
             self.no_marker.add(robot)
@@ -348,7 +351,9 @@ class Server:
     # ---------- 화면으로 보낼 것 ----------
     def state_msg(self, robot):
         s = {k: v for k, v in self.fleet.robots[robot].items() if k != "seen"}
+        line = self.fleet.dock_line()
         return {"kind": "state", "robot": robot, **s,
+                "dock_pos": line.index(robot) + 1 if robot in line else None,   # 도크 줄 순서 (1 = 맨 앞, 다음에 나감)
                 "role": self.fleet.role_of(robot) or s.get("role"),
                 "online": self.fleet.online(robot), "call_human": robot in self.alerts,
                 "seen_ago": round(self.clock() - self.fleet.robots[robot]["seen"], 1)}
@@ -592,8 +597,8 @@ def selfcheck():
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
         with TestClient(create_app(srv)) as c:
             # 로봇 두 대가 state를 보내면 대시보드 WebSocket에 붙자마자 보인다
-            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
-            srv.on_mqtt("potent/B/state", protocol.pack({"marker": 16, "status": "idle", "battery": 70, "hold": None}))
+            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+            srv.on_mqtt("potent/B/state", protocol.pack({"marker": 15, "status": "idle", "battery": 70, "hold": None}))
             srv.on_mqtt("potent/B/state", b"not json")                  # 깨진 건 버림
             with c.websocket_connect("/ws") as ws:
                 first = [ws.receive_json() for _ in range(3)]
@@ -748,7 +753,7 @@ def selfcheck():
             for n, (m1, m2) in (("A", (10, 5)), ("B", (3, 4)), ("C", (11, 12))):
                 srv.on_mqtt(f"potent/{n}/state", protocol.pack({"marker": m1, "status": "patrol", "battery": 80, "hold": None}))
                 srv.on_mqtt(f"potent/{n}/state", protocol.pack({"marker": m2, "status": "patrol", "battery": 80, "hold": None}))
-            srv.on_mqtt("potent/D/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
+            srv.on_mqtt("potent/D/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
             c.post("/mode", json={"mode": "evacuate"})
             assert srv.guided == {"A", "B", "C"}                       # D는 도크에서 쉬는 중이라 guide 안 받음
             srv.on_mqtt("potent/A/state", protocol.pack({"marker": 5, "status": "guide", "battery": 80, "hold": "guide"}))
@@ -762,43 +767,45 @@ def selfcheck():
             srv.sent.clear()
             c.post("/mode", json={"mode": "normal"})                    # normal → normal은 아무것도 안 함
             assert not [m for _, m in srv.sent if m.get("cmd") == "resume"]
-        # 자동 출발: 도크에서 쉬는 로봇 중 배터리 많은 순, 관리자가 세운 로봇과 대피 중엔 안 함
+        # 자동 출발: 도크 줄 맨 앞부터 한 대씩 (처음 서 있던 로봇은 이름 순), 관리자가 세운 로봇과 대피 중엔 안 함
         now[0] += 100
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0])
         with TestClient(create_app(srv)) as c:
-            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 16, "status": "idle", "battery": 70, "hold": None}))
-            srv.on_mqtt("potent/B/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
-            srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 99, "hold": "stop"}))
+            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 70, "hold": None}))
+            srv.on_mqtt("potent/B/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+            srv.on_mqtt("potent/C/state", protocol.pack({"marker": 15, "status": "idle", "battery": 99, "hold": "stop"}))
             srv.sent.clear()
             srv.tick()
-            assert srv.sent == [("potent/B/cmd", {"cmd": "patrol", "role": "A"})], srv.sent   # 도크 길은 한 대씩
+            assert srv.sent == [("potent/A/cmd", {"cmd": "patrol", "role": "A"})], srv.sent   # 도크 길은 한 대씩
             srv.tick()
-            assert len(srv.sent) == 1                       # B가 도크 길을 빠져나가기 전엔 다음 로봇 안 보냄
-            for m in (15, 12, 11):                          # B가 12를 지나 A 고리로 나감 → 도크 길이 빔
-                srv.on_mqtt("potent/B/state", protocol.pack({"marker": m, "status": "patrol", "battery": 90, "hold": None}))
+            assert len(srv.sent) == 1                       # A가 도크 길을 빠져나가기 전엔 다음 로봇 안 보냄
+            for m in (15, 12, 11):                          # A가 12를 지나 A 고리로 나감 → 도크 길이 빔
+                srv.on_mqtt("potent/A/state", protocol.pack({"marker": m, "status": "patrol", "battery": 70, "hold": None}))
             srv.tick()
-            assert srv.sent[-1] == ("potent/A/cmd", {"cmd": "patrol", "role": "B"}), srv.sent
+            assert srv.sent[-1] == ("potent/B/cmd", {"cmd": "patrol", "role": "B"}), srv.sent
             srv.tick()
             assert len(srv.sent) == 2                       # 보드 응답 기다리는 동안 또 안 보냄
             srv.sent.clear()
             c.post("/mode", json={"mode": "evacuate"})
             now[0] += 60
             for n, b, h in (("A", 70, None), ("B", 90, None), ("C", 99, "stop")):
-                srv.on_mqtt(f"potent/{n}/state", protocol.pack({"marker": 16, "status": "idle", "battery": b, "hold": h}))
+                srv.on_mqtt(f"potent/{n}/state", protocol.pack({"marker": 15, "status": "idle", "battery": b, "hold": h}))
             srv.tick()
             assert not [m for _, m in srv.sent if m.get("cmd") == "patrol"]   # 대피 중엔 출발 안 함
             c.post("/mode", json={"mode": "normal"})
             # 관리자가 resume을 보내 Pi가 hold를 풀면 다시 대상 (여기선 Pi 대신 state로)
-            srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 99, "hold": None}))
+            srv.on_mqtt("potent/C/state", protocol.pack({"marker": 15, "status": "idle", "battery": 99, "hold": None}))
             srv.sent.clear()
             srv.tick()
-            assert srv.sent[0] == ("potent/C/cmd", {"cmd": "patrol", "role": "A"}), srv.sent
+            assert srv.sent[0] == ("potent/A/cmd", {"cmd": "patrol", "role": "A"}), srv.sent   # 줄 맨 앞 A
         # 교통 정리: 같은 마커(12)를 두 대가 원하면 늦은 쪽 wait, 앞 로봇이 지나가면 resume
         now[0] += 100
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
         srv.fleet.roles.update({"A": "A", "B": "B"})
-        for robot, m in (("A", 14), ("A", 13), ("B", 16), ("B", 15)):
+        for robot, m in (("A", 14), ("A", 13)):
             srv.on_mqtt(f"potent/{robot}/state", protocol.pack({"marker": m, "status": "patrol", "battery": 80, "hold": None, "role": robot}))
+        srv.on_mqtt("potent/B/state", protocol.pack({"marker": 15, "status": "idle", "battery": 80, "hold": None}))
+        srv.send_traffic(srv.traffic.departed("B"))      # 도크 줄에서 출발: 다음 12는 A가 예약
         assert srv.sent == [("potent/B/cmd", {"cmd": "wait"})], srv.sent
         for m in (12, 11):
             srv.on_mqtt("potent/A/state", protocol.pack({"marker": m, "status": "patrol", "battery": 80, "hold": None, "role": "A"}))
@@ -847,12 +854,12 @@ def selfcheck():
         # 왕복 시간: Pi가 alive.ts_ms를 돌려주면 지금 - ts_ms - 들고 있던 시간. 없거나 이상하면 None
         sent = srv.alive["ts_ms"]
         now[0] += 0.5
-        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None,
                                                      "alive_ts_ms": sent, "alive_hold_ms": 380}))
         assert srv.state_msg("C")["rtt_ms"] == 120 and "seen_ago" in srv.state_msg("C"), srv.state_msg("C")
-        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None}))
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
         assert srv.state_msg("C")["rtt_ms"] is None
-        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+        srv.on_mqtt("potent/C/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None,
                                                      "alive_ts_ms": sent + 10_000}))       # 미래 값 → 버림
         assert srv.state_msg("C")["rtt_ms"] is None
         del srv.fleet.robots["C"]
@@ -908,7 +915,7 @@ def selfcheck():
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
         srv.fleet.roles.update({"A": "A", "B": "B"})
         st("A", 14); st("A", 13)                               # A: 13, 다음 12
-        st("B", 16); st("B", 15)                               # B: 다음 12 → wait
+        st("B", 15, "idle"); srv.send_traffic(srv.traffic.departed("B"))   # B: 다음 12 → wait
         assert srv.traffic.waiting == {"B": 12}
         st("B", 15, "idle", "wait")
         now[0] += START_GRACE_S; st("A", 13)
@@ -925,7 +932,7 @@ def selfcheck():
                   "thermo": {"ok": True}, "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
                                                  "undervolt": False, "throttled": False},
                   "web": "http://192.168.0.141:8080"}
-        srv.on_mqtt("potent/A/state", protocol.pack({"marker": 16, "status": "idle", "battery": 90, "hold": None,
+        srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None,
                                                      "health": health}))
         assert srv.state_msg("A")["health"] == health and srv.snapshot()[0]["health"] == health
         # 관리자 잠금: 비밀번호를 정하면 경보 닫기·출발·명령·모드는 맞는 헤더가 있어야 함

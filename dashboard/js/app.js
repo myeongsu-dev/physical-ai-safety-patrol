@@ -369,7 +369,8 @@ function renderRobotLayer(s) {
     .filter((r) => store.robots[r.name]?.marker != null)
     .map((r) => {
       const online = s.server === "open" && r.online;
-      return { name: robotLabel(r.name), marker: store.robots[r.name].marker, online, stopped: online && !!robotStop(store.robots[r.name]) };
+      const m = store.robots[r.name];
+      return { name: robotLabel(r.name), marker: m.marker, online, stopped: online && !!robotStop(m), dock: m.dock_phase, dockPos: m.dock_pos };
     });
   document.getElementById("map").querySelector(".robots").innerHTML = robotLayer(list);
 }

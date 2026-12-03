@@ -39,6 +39,7 @@ class FakeRobot:
         self.role = None
         self.marker = map_config.DOCK_MARKER
         self.prev = None        # 지난 마커 (갈림길 방향을 정할 때 진행 방향)
+        self.dock_phase = "queue"   # Pi와 같음: 도크 사각형 줄에 섬 · "out" 나가는 중 · "in" 들어가는 중 · None 현장
         self.target = None
         self.resume_to = None
         self.until = 0.0        # blocked · heat_check 끝나는 시각
@@ -54,7 +55,8 @@ class FakeRobot:
         status = "idle" if self.clock() < self.ack_until and self.status in MOVING else self.status
         return {"marker": self.marker, "status": status, "role": self.role,
                 "battery": round(self.battery), "sonar_cm": round(self.sonar_cm, 1),
-                "temp_c": round(self.temp_c, 1), "hold": self.hold, "version": "fake", "health": self.health()}
+                "temp_c": round(self.temp_c, 1), "hold": self.hold, "dock_phase": self.dock_phase,
+                "version": "fake", "health": self.health()}
 
     def health(self):
         """Pi state의 health와 같은 모양 (docs/protocol.md). 가짜라 디버그 화면 주소는 없음(null)"""
@@ -85,6 +87,8 @@ class FakeRobot:
                 return
             self.role = role
             self.status, self.target, self.hold = "patrol", None, None
+            if self.dock_phase == "queue":
+                self.dock_phase, self.prev = "out", None      # 줄에서 출발: 15에서 지난 마커 없이 줄기로
         elif cmd == "stop":
             self.hold = "stop"
             if self.status in MOVING:
@@ -98,7 +102,7 @@ class FakeRobot:
             if self.target not in map_config.MARKERS:
                 log.warning("%s: 모르는 구역 %s", self.name, self.target)
                 return
-            self.status = cmd
+            self.status, self.hold = cmd, None     # Pi처럼 걷기 명령이 hold(wait 등)를 풂
         elif cmd == "wait":
             self.status, self.hold = "idle", "wait"
         elif cmd == "guide":
@@ -134,6 +138,10 @@ class FakeRobot:
                 self.resume_to = None
             return out
 
+        if self.status == "dock" and self.dock_phase == "in" and now >= self.next_marker:
+            self.status, self.dock_phase = "idle", "queue"   # 사각형을 돌아 줄에 섬
+            self.battery = 100.0                             # 관리실에서 사람이 충전했다고 침
+            return out
         if self.status in MOVING and now >= self.next_marker:
             self._step()
             self.next_marker = now + MARKER_SEC
@@ -158,10 +166,12 @@ class FakeRobot:
             return
         self.prev, self.marker = self.marker, nxt
         self.battery = max(0.0, self.battery - DRAIN_PER_MARKER)
-        if self.status in ("go", "dock") and self.marker == self.target:
+        if self.dock_phase == "out" and self.marker != map_config.DOCK_MARKER:
+            self.dock_phase = None
+        if self.status == "dock" and self.marker == self.target == map_config.DOCK_MARKER:
+            self.target, self.dock_phase = None, "in"  # Pi처럼 15에서 사각형으로 들어감, 다음 틱에 줄에 섬
+        elif self.status in ("go", "dock") and self.marker == self.target:
             self.status, self.target = "idle", None   # Pi(edge/agent.py)도 목표에 닿으면 idle로 멈춤
-            if self.marker == map_config.DOCK_MARKER:
-                self.battery = 100.0       # 관리실에서 사람이 충전했다고 침
 
     def _block(self, now):
         self.resume_to, self.status, self.until = self.status, "blocked", now + BLOCK_SEC
@@ -233,7 +243,7 @@ def selfcheck():
         assert b.tick(chance=0) == []
         seen.append(b.marker)
     route = map_config.ROUTES["A"]
-    assert seen[MARKER_SEC] == route["entry"][1], seen[:10]      # 도크 → 15 → 고리
+    assert seen[MARKER_SEC - 1] == 12 and b.dock_phase is None, seen[:10]   # 도크 줄 → 15 → 12 → 고리
     assert set(route["loop"]) <= set(seen) and not {6, 7, 8} & set(seen)   # A 고리만 돈다 (안쪽 6·7·8은 B만)
     assert b.state()["role"] == "A" and b.battery < 50
     b.on_cmd({"cmd": "stop"}); assert b.status == "idle" and b.state()["hold"] == "stop"
@@ -242,6 +252,7 @@ def selfcheck():
     for _ in range(80):                                            # 지도 길을 따라 도크까지
         now[0] += 1; b.tick(chance=0)
     assert b.status == "idle" and b.marker == map_config.DOCK_MARKER and b.battery == 100
+    assert b.state()["dock_phase"] == "queue"
     b.on_mode({"mode": "evacuate"}); b.on_cmd(protocol.command("guide", arrow="left"))
     assert b.status == "guide"
     b.on_mode({"mode": "normal"}); assert b.status == "idle"

@@ -64,6 +64,7 @@ AI 모델 · 머리 카메라 · 온도 센서 없이 합니다.
 | `ROBOT_ID` | `A` | 로봇 이름. 토픽 `potent/A/cmd` |
 | `DOG_PORT` | 비움 | MechDog 보드. 비우면 알아서 찾음(`hwcheck ports`로 확인), 틀릴 때만 `/dev/serial/by-path/…` 이름 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
+| `DOCK_TURN` · `DOCK_WALK_S` | 비움 · `12` | 도크 출입구(15)에서 사각형 ↔ 줄기로 꺾는 쪽(`left`·`right`, 비우면 `server/map_config.py`) · 사각형에 들어가 걷는 최대 초 (그 전에 앞 로봇에 막히면 거기서 줄에 섬) |
 | `STREAM_CHANS` | `bat,sonar,line,yaw,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |

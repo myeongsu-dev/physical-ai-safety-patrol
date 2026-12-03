@@ -29,7 +29,7 @@
 
 | 토픽 | 방향 · 주기 | 내용 |
 |---|---|---|
-| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
+| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `dock_phase`(도크, 아래), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
 | `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`(초), `ts_ms`(감지한 순간, Pi 시각 ms), 값, `conf`(신뢰도), `photo`(Pi는 `null`로 보냄. 서버가 사진을 붙임) |
 | `potent/{로봇}/cmd` | 서버 → Pi | `cmd` + 필요한 값 |
 | `potent/mode` | 서버 → 전체 | `{"mode": "normal"}` · `{"mode": "evacuate"}` |
@@ -37,6 +37,8 @@
 | 사진 | Pi → 서버, HTTP | 이벤트를 사진 없이 먼저 보낸 뒤 `POST /photos` (form: `file`, `robot`, `ts_ms`=그 이벤트의 `ts_ms`) → `{"url", "event": 붙인 이벤트 번호 또는 null}`. 서버가 그 이벤트의 `photo`를 채워 화면에 다시 보냄. 사진이 먼저 닿으면 60초 기억했다가 붙임 |
 
 이벤트 `type`: `obstacle`(통로 막힘) · `floor_object`(바닥 물건) · `helmet`(안전모 미착용) · `heat`(과열 의심) · `flame`(불꽃)
+
+state `dock_phase`: 도크 출입구(마커 15) 기준. `out`(도크 줄에서 나가는 중, 12를 지나면 `null`) · `in`(12에서 15를 지나 도크 사각형으로 들어가는 중) · `queue`(사각형 위 줄에 섬) · `null`(현장). 15를 읽었을 때 지난 마커가 12면 들어오는 중, 지난 마커 없이(줄에서 출발) 읽으면 나가는 중입니다. 사각형 위에는 마커가 없어서, 들어온 로봇은 앞 로봇에 막히거나(초음파) `DOCK_WALK_S`가 지나면 멈춥니다.
 
 state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
 
@@ -77,6 +79,6 @@ state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_
 | 화면 → 서버 | HTTP `POST /events/{id}/check` | 관리자가 조치를 확인하고 해제 |
 | 화면 | HTTP `GET /photos/…` | 사진 |
 
-화면으로 가는 state에는 `seen_ago`(마지막 state 뒤 지난 초)와 `rtt_ms`(서버 → Pi → 서버 왕복 ms = 지금 − `alive_ts_ms` − `alive_hold_ms`, Pi가 안 보내면 `null`)가, event에는 `received_ms`(서버가 받은 시각 ms)가 붙습니다. 이벤트 지연은 `received_ms − ts_ms`라 서버 PC와 Pi 시계가 NTP로 맞아 있어야 믿을 수 있습니다.
+화면으로 가는 state에는 `seen_ago`(마지막 state 뒤 지난 초), `dock_pos`(도크 줄 순서, 1이 맨 앞이고 다음에 나감, 줄에 없으면 `null`)와 `rtt_ms`(서버 → Pi → 서버 왕복 ms = 지금 − `alive_ts_ms` − `alive_hold_ms`, Pi가 안 보내면 `null`)가, event에는 `received_ms`(서버가 받은 시각 ms)가 붙습니다. 이벤트 지연은 `received_ms − ts_ms`라 서버 PC와 Pi 시계가 NTP로 맞아 있어야 믿을 수 있습니다.
 
 이벤트는 2초 안에 화면에 뜨는 것이 목표입니다.

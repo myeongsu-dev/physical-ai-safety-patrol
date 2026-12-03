@@ -9,6 +9,11 @@ map_config.py(MARKERS · ROUTES · DOCK_MARKER)만 보고 계산하므로 동선
     route.turn_at("B", prev=8, cur=7)                    → "straight"
     route.turn_at("B", prev=12, cur=7)                   → "left"      (출발: 줄기에서 올라와 6 쪽)
 
+도크 (12/03): 15가 줄기와 도크 사각형이 만나는 출입구다. 사각형 위에는 마커가 없다.
+    route.dock_phase(prev=None, cur=15)                  → "out"  (줄에서 출발해 15를 읽음: 줄기로 나감)
+    route.dock_phase(prev=12, cur=15, going="dock")      → "in"   (줄기에서 내려와 15를 읽음: 사각형으로 들어감)
+    route.turn_at(어느 역할이든, 지난 마커, 15)             → map_config.DOCK_TURN (나갈 때 · 들어올 때 꺾는 쪽이 같음)
+
 turn_at이 돌려주는 것
 - "left" · "right" · "straight": 갈림길(길이 셋 이상 만나는 마커)에서 고를 방향. 진행 방향(지난 마커 → 지금 마커) 기준
 - "follow": 갈림길이 아님 (모서리 · 곧은 길). 보드가 선을 그냥 따라가면 됨
@@ -133,11 +138,22 @@ def forward_path(prev, cur, goal):
     return [cur] + path[::-1]
 
 
+def dock_phase(prev, cur, going="patrol"):
+    """도크 출입구(15)에서 나가는 중이면 "out", 들어오는 중이면 "in", 15가 아니면 None.
+    지난 마커가 있으면(줄기 12에서 내려옴) 또는 복귀(dock) 중이면 들어옴, 지난 마커 없이 읽으면 줄에서 나옴"""
+    if cur != map_config.DOCK_MARKER:
+        return None
+    return "in" if going == "dock" or prev in map_config.MARKERS else "out"
+
+
 def next_marker(role, prev, cur, going="patrol", zone=None):
-    """동선상 다음 마커 (모르면 None). 충전 스테이션(막다른 곳)에서는 사람이 돌려놓으니 진행 방향을 잊고 나가는 길로"""
+    """동선상 다음 마커 (모르면 None). 도크 출입구에서 순찰 · 출동이면 진행 방향을 잊고 나가는 길로,
+    복귀(dock)면 도착이라 None (그 뒤는 마커 없는 도크 사각형)"""
     if cur not in map_config.MARKERS:
         return None
     if cur == map_config.DOCK_MARKER:
+        if going == "dock":
+            return None
         prev = None
     if going in ("dock", "go"):
         goal = map_config.DOCK_MARKER if going == "dock" else zone
@@ -162,6 +178,8 @@ def relative(heading_in, heading_out):
 
 def turn_at(role, prev, cur, going="patrol", zone=None):
     """마커 cur에서 고를 방향: "left" · "right" · "straight" · "follow"(갈림길 아님) · None(모름)"""
+    if cur == map_config.DOCK_MARKER and cur in map_config.MARKERS:
+        return map_config.DOCK_TURN       # 나갈 때(사각형 → 줄기) · 들어올 때(줄기 → 사각형) 같은 쪽
     nxt = next_marker(role, prev, cur, going, zone)
     if nxt is None:
         return None
@@ -194,10 +212,10 @@ def drive(prev, cur, turn):
 if __name__ == "__main__":
     nb = edges()
     grid = {(1, 2), (2, 3), (3, 4), (1, 5), (2, 6), (3, 8), (4, 9), (5, 6), (6, 7), (7, 8), (8, 9),
-            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15), (15, 16)}
+            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15)}
     assert {(a, b) for a in nb for b in nb[a] if a < b} == grid, "동선으로 이은 길이 지도 격자와 다름"
     assert {m for m in map_config.MARKERS if junction(m)} == {2, 3, 5, 6, 7, 8, 9, 12}
-    assert shortest_path(7, 16) == [7, 12, 15, 16] and shortest_path(16, 16) == [16]
+    assert shortest_path(7, 15) == [7, 12, 15] and shortest_path(15, 15) == [15]
 
     # 1) 손으로 쓴 갈림길 표(map_config.TURNS)와 계산이 같은지: 표에 있는 (마커, 진행 방향)마다
     #    그 방향으로 이 마커에 들어오는 지난 마커를 동선에서 찾아 비교
@@ -219,7 +237,9 @@ if __name__ == "__main__":
             got = turn_at(role, prev, cur)
             nxt = next_marker(role, prev, cur)
             assert nxt == seq[i + 1] and nxt in nb[cur], (role, prev, cur, nxt)
-            if junction(cur) and prev is not None:
+            if cur == map_config.DOCK_MARKER:
+                assert got == map_config.DOCK_TURN, (role, prev, cur, got)
+            elif junction(cur) and prev is not None:
                 assert got in ("left", "right", "straight"), (role, prev, cur, got)
             elif not junction(cur):
                 assert got == "follow", (role, prev, cur, got)
@@ -243,18 +263,20 @@ if __name__ == "__main__":
                 prev, cur, steps = cur, drive(prev, cur, turn_at(role, prev, cur, going="dock")), steps + 1
             assert cur == map_config.DOCK_MARKER, (role, loop[i - 1], loop[i])
 
-    assert forward_path(12, 11, 16)[:3] == [11, 10, 5]                # 도크 반대로 가던 로봇은 돌아서 감 (U턴 없음)
-    assert forward_path(None, 11, 16) == [11, 12, 15, 16]
+    assert forward_path(12, 11, 15)[:3] == [11, 10, 5]                # 도크 반대로 가던 로봇은 돌아서 감 (U턴 없음)
+    assert forward_path(None, 11, 15) == [11, 12, 15]
 
     # 3) 복귀(dock): 복귀 지점에서 도크 쪽으로, 그 뒤 도크까지
     assert turn_at("A", 13, 12) == "straight" and turn_at("A", 13, 12, going="dock") == "left"
     assert turn_at("B", 8, 7) == "straight" and turn_at("B", 8, 7, going="dock") == "left"
     assert turn_at("B", 7, 12, going="dock") == "straight"            # 줄기 따라 내려가 15로
-    assert turn_at("B", 12, 15, going="dock") == "follow" and next_marker("B", 15, 16, going="dock") is None
-    # 4) 출발: 도크 → 15 → 12에서 A는 왼쪽(11), B는 직진(7), B는 7에서 왼쪽(6)
+    assert turn_at("B", 12, 15, going="dock") == map_config.DOCK_TURN and next_marker("B", 12, 15, going="dock") is None
+    assert dock_phase(12, 15, "dock") == "in" and dock_phase(None, 15) == "out" and dock_phase(13, 12) is None
+    # 4) 출발: 도크 사각형 → 15(DOCK_TURN으로 줄기) → 12에서 A는 왼쪽(11), B는 직진(7), B는 7에서 왼쪽(6)
+    assert turn_at("A", None, 15) == map_config.DOCK_TURN and turn_at("B", None, 15) == map_config.DOCK_TURN
     assert turn_at("A", 15, 12) == "left" and turn_at("B", 15, 12) == "straight" and turn_at("B", 12, 7) == "left"
-    assert next_marker("A", None, 16) == 15 and next_marker("B", 15, 16) == 15   # 충전 뒤 출발: 지난 마커가 15여도 나감
-    assert drive(15, 16, turn_at("A", 15, 16)) == 15
+    assert next_marker("A", None, 15) == 12 and next_marker("B", 12, 15) == 12   # 줄에서 출발: 지난 마커가 12여도 나감
+    assert drive(None, 15, turn_at("A", None, 15)) == 12
     # 5) 과열 확인 출동(go): 최단 길로. 9에서 출발해 3으로: 9 → 4 → 3 (위로 = 왼쪽, 서쪽에서 온 로봇 기준)
     assert next_marker("A", 14, 9, going="go", zone=3) in (4, 8)
     # 6) 모르는 경우
