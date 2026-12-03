@@ -282,6 +282,8 @@ class FakeDog:
         self.sonar = 60.0
         self.line = 80.0        # 선 중심 x, -1이면 선을 못 찾음
         self.yaw = 0.0          # 돈 각도 (+ 왼쪽)
+        self.near = None        # 아래 구역 선 x (None이면 line과 같게)
+        self.far = -1.0         # 위(먼) 구역 선 x
         self.bat = 7800
         self.period = 0
         self.chans = []
@@ -349,7 +351,8 @@ class FakeDog:
         """측정값 D 한 줄 (T를 받았고, 연결돼 있고, mute가 아닐 때)"""
         if self.period and self.connected and not self.mute:
             t = int((time.monotonic() - self._t0) * 1000)
-            vals = {"bat": self.bat, "sonar": self.sonar, "line": self.line, "yaw": self.yaw}
+            vals = {"bat": self.bat, "sonar": self.sonar, "line": self.line, "yaw": self.yaw,
+                    "near": self.line if self.near is None else self.near, "far": self.far}
             self.inject("D", t, *[vals.get(c, -1) for c in self.chans])
 
     def _stream(self):

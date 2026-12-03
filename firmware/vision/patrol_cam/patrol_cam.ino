@@ -171,7 +171,7 @@ static inline uint8_t luma(uint16_t c) {
 
 // 선 찾기용 밝기: 세 색 중 가장 밝은 값. 검정 테이프만 세 색이 다 어둡고, 색 있는 것은 한 색이라도 밝아 바닥 쪽으로 감.
 // 초록(G가 R · B보다 GREEN_GAP 넘게 밝음)은 아예 바닥으로 봄 (12/03 실기: 바닥 비상구 초록 표시를 검정 선으로 잡음)
-#define GREEN_GAP 24
+#define GREEN_GAP 10  // 12/03 영상: 비상구 초록은 G가 R · B보다 17~37 밝음(중앙 26), 검정 테이프 · 그림자는 0 근처
 static inline uint8_t lineVal(uint16_t c) {
   uint8_t r = (c >> 11) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
   if (g > r + GREEN_GAP && g > b + GREEN_GAP) return 255;

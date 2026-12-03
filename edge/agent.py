@@ -351,9 +351,13 @@ class Agent:
         x = self.board.line
         turned = t["dir"] * (yaw - t["yaw0"]) if isinstance(yaw, float) else None
         deg = "%.0f" % turned if turned is not None else "?"
+        near, far = self.board.values.get("near"), self.board.values.get("far")
+        # line은 아래 → 가운데 → 위 구역 순서로 고른 값. 위 구역에만 보인 것은 먼 그림자 · 물건일 수 있어 새 선으로 안 받음
+        # (12/03 영상: B 2 · C 4에서 화면 맨 위 어두운 것을 38° · 74°에 잡고 놓침)
+        far_only = isinstance(near, float) and near < 0 and x >= 0 and x == far
         if now - t["tl"] >= 0.2:
             t["tl"] = now
-            log.debug("  돌기 %s %.1fs: %s°, 선 x=%s, 빠짐=%s", t["name"], now - t["ts"], deg, x, t["gone"])
+            log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
         # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
         lx = t.get("lx")
@@ -367,11 +371,11 @@ class Agent:
             log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
         # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
         early = self.dock_phase == "out" and turned is not None and turned < config.DOCK_OUT_MIN_DEG
-        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early:
+        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early and not far_only:
             if t["cs"] is None:
                 t["cs"] = now
             elif now - t["cs"] >= config.TURN_LINE_HOLD_S:
-                log.info("갈림길 %s 돌기 끝: 선 잡음 (x=%.0f, %s°, %.1fs) → 선 따라가기", t["name"], x, deg, now - t["ts"])
+                log.info("갈림길 %s 돌기 끝: 선 잡음 (x=%.0f, 아래 %s, %s°, %.1fs) → 선 따라가기", t["name"], x, near, deg, now - t["ts"])
                 self.turn = None
                 self._move(force=True)
                 return

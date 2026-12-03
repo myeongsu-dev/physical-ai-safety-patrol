@@ -17,7 +17,7 @@ AI 모델 · 머리 카메라 없이 합니다.
 - `straight`: 하던 `F` 그대로
 - `follow`(갈래가 하나인 모서리, 예: B 경로의 1 · 4): 경로가 좌우로 꺾이면 `left` · `right`처럼 돕니다 (`TURN_CORNER=1`). 꺾이지 않거나 `TURN_CORNER=0`이면 `F` 그대로
 - `left` · `right`: `TURN_APPROACH_S`만큼 더 선을 따라간 뒤(그 전에 도는 쪽 가지가 `TURN_BRANCH_BD` 안에 보이면 바로) `M|TURN_STRIDE|±TURN_ANGLE|TURN_MS`로 제자리 돌기(+ 왼쪽)
-  - **돌기 끝 (`line`을 받을 때)**: 그 방향으로만 돕니다. 원래 따라오던 선이 반대쪽 화면 끝으로 빠지거나(왼쪽으로 돌면 `x ≥ 160 - TURN_EDGE`, 오른쪽이면 `x ≤ TURN_EDGE`, 또는 `-1`) 선 위치가 도는 쪽으로 한 번에 `TURN_JUMP`(40) 넘게 뛰면(모듈이 새 가지로 갈아탐) 빠짐으로 보고, 그 뒤 처음으로 가운데(`80 ± TURN_LINE_HALF`)에 `TURN_LINE_HOLD_S` 머무는 선을 잡아 `F`로 따라갑니다. 새 선이 보이는 각도는 갈림길마다 달라서 각도로 정하지 않습니다 (로봇 C 실측: B 마커 6 좌회전은 10~36°, 마커 5 · 1 · 2 우회전은 73~93°)
+  - **돌기 끝 (`line`을 받을 때)**: 그 방향으로만 돕니다. 원래 따라오던 선이 반대쪽 화면 끝으로 빠지거나(왼쪽으로 돌면 `x ≥ 160 - TURN_EDGE`, 오른쪽이면 `x ≤ TURN_EDGE`, 또는 `-1`) 선 위치가 도는 쪽으로 한 번에 `TURN_JUMP`(40) 넘게 뛰면(모듈이 새 가지로 갈아탐) 빠짐으로 보고, 그 뒤 처음으로 가운데(`80 ± TURN_LINE_HALF`)에 `TURN_LINE_HOLD_S` 머무는 선을 잡아 `F`로 따라갑니다. 화면 위(먼) 구역에만 보인 것은 먼 그림자 · 물건일 수 있어 받지 않습니다(아래 · 가운데 구역에 보여야 함). 새 선이 보이는 각도는 갈림길마다 달라서 각도로 정하지 않습니다 (로봇 C 실측: B 마커 6 좌회전은 10~36°, 마커 5 · 1 · 2 우회전은 73~93°)
   - 보드 `M`이 `TURN_MS`로 끝나도(`done`) 선을 못 잡았으면 반대쪽을 찾지 않고 같은 방향 `M`을 다시 보냅니다
   - `TURN_MAX_DEG`(140°) 또는 `TURN_MAX_S`(30초) 넘게 돌아도 못 잡으면 안전 정지 (`line`). 도는 동안은 선 유실 정지(`LINE_LOST_S`)를 쉽니다
   - `line`을 안 받으면(비전 모듈 없는 보드) 예전처럼 `yaw`가 `TURN_DEG`만큼 돌면 `F`, `yaw`도 없으면 `TURN_MS` 뒤 보드 `done`으로 `F`
@@ -69,7 +69,7 @@ AI 모델 · 머리 카메라 없이 합니다.
 | `DOG_PORT` | 비움 | MechDog 보드. 비우면 알아서 찾음(`hwcheck ports`로 확인), 틀릴 때만 `/dev/serial/by-path/…` 이름 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
 | `DOCK_TURN` · `DOCK_WALK_S` | 비움 · `12` | 도크 출입구(15)에서 사각형 ↔ 줄기로 꺾는 쪽(`left`·`right`, 비우면 `server/map_config.py`) · 사각형에 들어가 걷는 최대 초 (그 전에 앞 로봇에 막히면 거기서 줄에 섬) |
-| `STREAM_CHANS` | `bat,sonar,line,yaw,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼 |
+| `STREAM_CHANS` | `bat,sonar,line,yaw,br,bd,near,far,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼, `near` · `far`가 있으면 위(먼) 구역에만 보인 것을 새 선으로 안 받음 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |
 | `PATROL_STRIDE` · `PATROL_ANGLE` · `MOVE_MS` | `50` · `25` · `10000` | 순찰 F 값. 처음 실기에서는 보폭을 낮춰 시작 (예 `30`) |
