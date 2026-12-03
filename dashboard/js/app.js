@@ -34,8 +34,6 @@ const ROBOT_STATUS_TEXT = {
   idle: "대기",
   patrol: "순찰",
   blocked: "막힘 정지",
-  // 과열 확인(heat_check)은 뺐지만 엣지 · 서버 가짜 로봇이 정리하기 전까지 올 수 있어 영어 그대로 안 보이게
-  heat_check: "멈춰서 확인 중",
   go: "출동",
   guide: "대피 안내",
   dock: "복귀",

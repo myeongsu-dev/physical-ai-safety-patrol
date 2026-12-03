@@ -1,13 +1,13 @@
 """Pi 5 실행 진입점: 판단 · MQTT 보고 · 서버 명령 처리. 실행: python -m edge.agent
 
-  python -m edge.agent                # 실기 (보드·카메라·온도 센서·MQTT)
+  python -m edge.agent                # 실기 (보드·카메라·MQTT)
   python -m edge.agent --patrol       # 서버 명령 없이 바로 순찰 시작
-  python -m edge.agent --fake         # 장치 없이 PC에서: 가짜 보드·카메라·온도 + 막힘·과열 장면
-  python -m edge.agent --fake-dog     # 일부만 가짜로 (--fake-cam, --fake-thermo도 있음)
-  python -m edge.agent --drive        # 통신·주행만: 실제 보드 + MQTT, 머리 카메라·온도·AI 없이 (가상 과열·장애물 장면 없음)
+  python -m edge.agent --fake         # 장치 없이 PC에서: 가짜 보드·카메라 + 막힘 장면
+  python -m edge.agent --fake-dog     # 일부만 가짜로 (--fake-cam도 있음)
+  python -m edge.agent --drive        # 통신·주행만: 실제 보드 + MQTT, 머리 카메라·AI 없이 (가상 장애물 장면 없음)
   python -m edge.agent --web 0        # 디버그 웹 화면 끄기 (기본: http://<Pi IP>:8080, edge/webview.py)
 
-한 바퀴(step)마다: 보드 줄 처리 → 서버 명령 처리 → 보드 연결 감시 → 온도 → 카메라 추론 → 이동 유지 → 1초마다 state
+한 바퀴(step)마다: 보드 줄 처리 → 서버 명령 처리 → 보드 연결 감시 → 카메라 추론 → 이동 유지 → 1초마다 state
 
 걷기 안전 (보드 F는 선을 놓치면 직진하고, 끊겼다 다시 붙으면 Pi가 F를 다시 보낼 수 있어서):
 - 서버 stop·wait·guide 뒤, 또는 Pi가 안전 정지한 뒤에는 서버가 patrol·resume을 보내기 전까지 F를 보내지 않음 (hold)
@@ -38,15 +38,14 @@ from edge import config
 from edge.detect import SAFETY, Detector, Voter, fire, has_person, no_helmet
 from edge.dog_link import BoardState
 from edge.health import Health
-from edge.thermo import is_suspect
 from server import route   # 서버 다른 모듈을 안 가져와 Pi에서도 됨 (server/route.py 머리말)
 
 log = logging.getLogger("edge.agent")
 
-# 로봇 상태 (서버 fleet.py와 맞출 것): 대기·순찰·막힘 정지·과열 확인·출동·대피 안내·복귀
-STATUSES = ("idle", "patrol", "blocked", "heat_check", "go", "guide", "dock")
+# 로봇 상태 (서버 fleet.py와 맞출 것): 대기·순찰·막힘 정지·출동·대피 안내·복귀
+STATUSES = ("idle", "patrol", "blocked", "go", "guide", "dock")
 MOVING = ("patrol", "go", "dock")
-WATCHED = MOVING + ("blocked", "heat_check")   # 보드가 끊기면 안전 정지할 상태 (멈춰 있어도 곧 다시 걸을 수 있음)
+WATCHED = MOVING + ("blocked",)   # 보드가 끊기면 안전 정지할 상태 (멈춰 있어도 곧 다시 걸을 수 있음)
 PERSON_WAIT_S = 10.0   # F-07: 사람이 이만큼 계속 길을 막고 서 있으면 장애물로 보고
 STREAM_LOST_S = 3.0    # 측정값이 이만큼 안 오면 T를 다시 보냄 (보드가 다시 켜졌을 때)
 LINE_CENTER, LINE_W = 80.0, 160.0   # 보드 line: 선 중심 x 0~159, 가운데 80
@@ -93,8 +92,8 @@ def git_version():
 
 
 class Agent:
-    def __init__(self, dog, cam, thermo, reporter, model=None, clock=time.monotonic, version=None):
-        self.dog, self.cam, self.thermo, self.reporter = dog, cam, thermo, reporter
+    def __init__(self, dog, cam, reporter, model=None, clock=time.monotonic, version=None):
+        self.dog, self.cam, self.reporter = dog, cam, reporter
         self.model = model        # 통합 모델 (0 fire · 1 head · 2 helmet · 3 person), 한 장에 한 번 추론
         self.clock = clock
         self.version = version or git_version()
@@ -120,8 +119,7 @@ class Agent:
         self.patrol_laps = config.PATROL_LAPS            # 순찰 바퀴 수 (0이면 무한)
         self.wait_start = bool(self.start_marker)        # True면 start_marker 인식 전까지 선만 따라감
         self.laps_done = 0
-        self.resume_to = None     # 막힘·과열·정지가 끝나면 돌아갈 상태
-        self.temp_c = None
+        self.resume_to = None     # 막힘·정지가 끝나면 돌아갈 상태
         self.alive_at = None      # 서버 신호를 마지막으로 받은 시각 (None: 아직 한 번도 못 받음 → 감시 안 함)
         self.alive_ts_ms = None   # 마지막 서버 신호의 서버 시각(ms). state에 그대로 돌려줌
         self.alive_rx = None      # 그 신호를 MQTT에서 받은 time.monotonic() (state alive_hold_ms 계산)
@@ -132,8 +130,6 @@ class Agent:
         self.bat_samples = collections.deque()  # (시각, %) 최근 BATTERY_AVG_S 동안의 보드 배터리
 
         self.blocked = None       # {"since", "person", "reported"}
-        self.heat = None          # {"temps", "next", "flame", "flame_hit", "reported", "until"}
-        self.heat_quiet_until = 0.0
         self.near = 0             # Pi 보조 정지: 연속으로 가까웠던 횟수
         self.last_dets = None     # 마지막 추론 {"ts", "size": (w, h), "dets": [...]} (웹 화면용)
 
@@ -144,14 +140,13 @@ class Agent:
         self.last_move = -1e9
         self.last_d = -1e9
         self.last_t_cmd = -1e9
-        self.next_thermo = 0.0
         self.next_state = 0.0
         self.led_shown = None
         self.health = Health(self)
 
     # ---------- 시작 · 끝 ----------
     def start(self):
-        for dev in (self.dog, self.cam, self.thermo):
+        for dev in (self.dog, self.cam):
             dev.open()
         self.link_mark = self._link_now()
         self._start_stream()
@@ -170,7 +165,7 @@ class Agent:
             self.reporter.publish_state(self.state())
         except Exception:
             log.exception("마지막 state 보내기 실패")
-        for dev in (self.dog, self.cam, self.thermo):
+        for dev in (self.dog, self.cam):
             dev.close()
         self.reporter.stop()
 
@@ -209,7 +204,6 @@ class Agent:
         self._watch_link(now)
         self._watch_server(now)
         self._watch_battery(now)
-        self._thermo(now)
         self._vision(now)
         self._keepalive(now)
         self._sync_led(now)
@@ -234,7 +228,7 @@ class Agent:
         """potent/{로봇}/state 내용 (docs/protocol.md 2절). 걷는 상태는 보드가 F에 ok 한 뒤에만 알림"""
         status = self.status if self.status not in MOVING or self.acked else "idle"
         return {"marker": self.marker, "status": status, "role": self.role, "battery": self.battery,
-                "sonar_cm": self.board.sonar_cm, "temp_c": self.temp_c, "version": self.version,
+                "sonar_cm": self.board.sonar_cm, "version": self.version,
                 "dock_phase": self.dock_phase,   # 도크 출입구(15) 기준 out · in · queue (없으면 None)
                 "hold": self.hold,   # 다시 걷지 않는 이유 (없으면 None → null). 서버는 이것이 None일 때만 자동 출발
                 # 서버 신호 왕복: 서버가 (state 받은 시각 - alive_ts_ms - alive_hold_ms)로 Pi 시계 없이 지연을 잼
@@ -387,7 +381,7 @@ class Agent:
         if self.status in MOVING or self.status == "blocked":
             self.blocked = None
             self._halt("idle")
-        else:  # 과열 확인 중: 확인은 이어 가되 끝나도 걷지 않음
+        else:  # 이미 서 있음
             self.dog.send("S")
             self.acked, self.await_ack = False, None
 
@@ -599,7 +593,7 @@ class Agent:
         self._auto_resume(self.resume_to or "patrol")
 
     def _auto_resume(self, target):
-        """막힘·과열이 끝나 하던 일로. hold(정지 명령·안전 정지) 중이면 걷지 않고 idle로 기다림"""
+        """막힘이 끝나 하던 일로. hold(정지 명령·안전 정지) 중이면 걷지 않고 idle로 기다림"""
         if self.hold and target in MOVING:
             self.status, self.resume_to = "idle", target
             return
@@ -617,9 +611,6 @@ class Agent:
             log.warning("모르는 순찰 역할 버림: %s", msg)
             return
         log.info("서버 명령 %s", msg)
-        if self.heat:  # 과열 확인 중 명령이 오면 서버가 넘겨받은 것
-            self.heat = None
-            self.heat_quiet_until = self.clock() + config.HEAT_COOLDOWN_S
         self.blocked = None if cmd != "resume" else self.blocked
         if cmd == "patrol":
             if role is not None:  # 역할 없이 온 patrol은 지난 역할을 이어 감
@@ -727,12 +718,12 @@ class Agent:
             self.on_mode({"mode": mode})
 
     def _watch_server(self, now):
-        """서버 신호가 ALIVE_TIMEOUT_S 안 오면 단독 모드: 걷는 중이면 다음 마커까지 가서 멈춤, 막힘·과열 확인 중이면 끝나도 안 걸음"""
+        """서버 신호가 ALIVE_TIMEOUT_S 안 오면 단독 모드: 걷는 중이면 다음 마커까지 가서 멈춤, 막힘 정지 중이면 풀려도 안 걸음"""
         if self.solo and now >= self.solo["by"] and self.status in MOVING:
             self._solo_stop("%.0f초 안에 다음 마커가 안 나옴" % config.SERVER_STOP_MAX_S)
-        if self.solo and self.status not in MOVING:  # 그사이 막힘·과열·안전 정지·서버 명령으로 이미 멈춤
+        if self.solo and self.status not in MOVING:  # 그사이 막힘·안전 정지·서버 명령으로 이미 멈춤
             self.solo = None
-            if self.status in ("blocked", "heat_check"):
+            if self.status == "blocked":
                 self.hold = self.hold or "server"
         if config.ALIVE_TIMEOUT_S <= 0 or self.alive_at is None or self.server_lost:
             return
@@ -745,7 +736,7 @@ class Agent:
         if self.status in MOVING:
             self.solo = {"from": self.marker, "by": now + config.SERVER_STOP_MAX_S}
             log.warning("단독 모드: 다음 마커까지 가서 멈춤 (지금 마커 %s)", self.marker)
-        elif self.status in ("blocked", "heat_check"):
+        elif self.status == "blocked":
             self.hold = "server"
 
     def _solo_stop(self, why):
@@ -801,15 +792,13 @@ class Agent:
             self._sync_led(self.clock())
 
     def _modules_ready(self, now):
-        """보드·바닥 비전·머리 카메라·온도 센서·AI 모델이 모두 정상인지 (LED 로봇 이름 표시 기준)"""
+        """보드·바닥 비전·머리 카메라·AI 모델이 모두 정상인지 (LED 로봇 이름 표시 기준)"""
         if not self.dog.connected or now - self.last_d > config.BOARD_OK_S:
             return False
         if "line" not in self.board.chans:
             return False
         frame = self.cam.latest(max_age=1e9) if hasattr(self.cam, "latest") else None
         if frame is None or now - frame.ts > config.CAM_OK_S:
-            return False
-        if getattr(self.thermo, "last", None) is None:
             return False
         return self.model is None or self.model.ready
 
@@ -823,70 +812,6 @@ class Agent:
         if want != self.led_shown and self.dog.send("L", *want):
             self.led_shown = want
 
-    # ---------- 온도 (F-05) ----------
-    def _thermo(self, now):
-        if self.heat:
-            self._heat_tick(now)
-            return
-        if now < self.next_thermo:
-            return
-        self.next_thermo = now + config.THERMO_PERIOD_S
-        t = self.thermo.read()
-        if t is not None:
-            self.temp_c = t
-        if is_suspect(t) and now >= self.heat_quiet_until and self.status != "guide":
-            self._start_heat(t, now)
-
-    def _start_heat(self, t, now):
-        log.info("과열 의심 %.1f℃ → 멈춰서 다시 잼", t)
-        prev = self.resume_to if self.status == "blocked" else self.status
-        self.resume_to = prev if prev in MOVING else None
-        self.blocked = None
-        self._halt("heat_check")
-        self.flame_vote.reset()
-        self.heat = {"temps": [t], "next": now + config.HEAT_RECHECK_S, "flame": 0.0,
-                     "flame_hit": False, "reported": False, "until": None}
-
-    def _heat_tick(self, now):
-        h = self.heat
-        if h["reported"]:
-            if now >= self.next_thermo:  # 기다리는 동안에도 state의 온도는 갱신
-                self.next_thermo = now + config.THERMO_PERIOD_S
-                self.temp_c = self.thermo.read() or self.temp_c
-            if now >= h["until"]:
-                log.info("과열 보고 뒤 서버 명령 없음 → 하던 일로")
-                self._end_heat(now)
-            return
-        if now < h["next"]:
-            return
-        h["next"] = now + config.HEAT_RECHECK_S
-        t = self.thermo.read()
-        if t is not None:
-            h["temps"].append(t)
-            self.temp_c = t
-        if len(h["temps"]) > config.HEAT_CHECKS:
-            self._finish_heat(now)
-
-    def _finish_heat(self, now):
-        h = self.heat
-        peak = max(h["temps"][1:])
-        if not is_suspect(peak):
-            log.info("다시 재니 %.1f℃ → 과열 아님", peak)
-            self._end_heat(now)
-            return
-        frame = self.cam.latest()
-        jpeg = frame.jpeg if frame else None
-        self.reporter.report_event("heat", jpeg=jpeg, marker=self.marker, temp_c=peak,
-                                   flame=h["flame_hit"], conf=round(h["flame"], 2))
-        if h["flame_hit"]:
-            self.reporter.report_event("flame", jpeg=jpeg, marker=self.marker, temp_c=peak, conf=round(h["flame"], 2))
-        h["reported"], h["until"] = True, now + config.HEAT_HOLD_S
-
-    def _end_heat(self, now):
-        self.heat = None
-        self.heat_quiet_until = now + config.HEAT_COOLDOWN_S
-        self._auto_resume(self.resume_to or "idle")
-
     # ---------- 카메라 (F-06 안전모, F-05 불꽃) ----------
     def _vision(self, now):
         frame = self.cam.latest()
@@ -895,17 +820,13 @@ class Agent:
         self.last_frame_ts = frame.ts
         if self.model is None or not self.model.ready:
             return
-        heat_check = self.heat and not self.heat["reported"]
-        if not heat_check and self.status == "guide":
+        if self.status == "guide":
             return
         dets = self.model(frame.image)   # 통합 모델: 한 장에 한 번 추론하고 결과를 나눠 씀
         self._keep_dets(frame, dets)
-        if heat_check:                   # 불꽃 판정은 과열 의심 때만 (그동안 안전모 판정은 쉼)
-            hit, c = fire(dets)
-            self.heat["flame"] = max(self.heat["flame"], c)
-            if self.flame_vote.push(hit):
-                self.heat["flame_hit"] = True
-            return
+        hit, c = fire(dets)
+        if self.flame_vote.push(hit) and self._cooled("flame", now):
+            self.reporter.report_event("flame", jpeg=frame.jpeg, marker=self.marker, conf=round(c, 2))
         hit, c = no_helmet(dets)
         if self.helmet_vote.push(hit) and self._cooled("helmet", now):
             self.reporter.report_event("helmet", jpeg=frame.jpeg, marker=self.marker, conf=round(c, 2))
@@ -938,12 +859,11 @@ def _fake_scene(dog):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Pi 5 edge agent")
-    ap.add_argument("--fake", action="store_true", help="보드·카메라·온도 모두 가짜 + 막힘·과열 장면")
+    ap.add_argument("--fake", action="store_true", help="보드·카메라 모두 가짜 + 막힘 장면")
     ap.add_argument("--fake-dog", action="store_true")
     ap.add_argument("--fake-cam", action="store_true")
-    ap.add_argument("--fake-thermo", action="store_true")
     ap.add_argument("--drive", action="store_true",
-                    help="통신·주행만: 머리 카메라·온도·AI 없이 (가짜 카메라·온도, 장면 없음). 보드는 --fake-dog가 없으면 실제")
+                    help="통신·주행만: 머리 카메라·AI 없이 (가짜 카메라, 장면 없음). 보드는 --fake-dog가 없으면 실제")
     ap.add_argument("--patrol", action="store_true", help="서버 명령 없이 바로 순찰")
     ap.add_argument("--role", choices=protocol.ROLES, help="--patrol 때 순찰 역할")
     ap.add_argument("--start-marker", type=int, default=config.START_MARKER,
@@ -961,7 +881,7 @@ def main(argv=None):
     if fh:
         log.info("기록 파일 %s", fh.baseFilename)
     if a.drive:
-        a.fake_cam = a.fake_thermo = True
+        a.fake_cam = True
 
     from edge.reporter import Reporter
 
@@ -977,14 +897,7 @@ def main(argv=None):
     else:
         from edge.camera import Camera
         cam = Camera()
-    if a.fake or a.fake_thermo:
-        from edge.thermo import FakeThermo
-        thermo = FakeThermo(script=[(20, 32, 55.0)] if a.fake else None)  # 20~32초 55℃
-    else:
-        from edge.thermo import Thermo
-        thermo = Thermo()
-
-    agent = Agent(dog, cam, thermo, Reporter(), model=None if a.drive else Detector(SAFETY))
+    agent = Agent(dog, cam, Reporter(), model=None if a.drive else Detector(SAFETY))
     agent.start_marker = a.start_marker or None
     agent.patrol_laps = a.laps
     agent.wait_start = bool(agent.start_marker)

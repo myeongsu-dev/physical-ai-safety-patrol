@@ -223,7 +223,7 @@ class Traffic:
 
     def note_command(self, robot, msg, own=False):
         """서버가 로봇에 명령을 보낼 때마다 (own: 교통 정리가 보낸 것).
-        다른 곳(과열 확인, 관리자)이 보낸 명령이면 그쪽이 로봇을 맡은 것이니 기다림을 지우고 다시 판단한다."""
+        다른 곳(관리자)이 보낸 명령이면 그쪽이 로봇을 맡은 것이니 기다림을 지우고 다시 판단한다."""
         if robot in self.fleet.robots and not self.fleet.online(robot):
             return []                         # 끊긴 로봇은 명령을 못 받음 (clean session): 예약 · 기다림을 그대로 둠
         cmd = msg.get("cmd")
@@ -381,7 +381,7 @@ if __name__ == "__main__":
     state(t, "A", 15, role="A"); state(t, "A", 12, role="A"); assert not t.can_depart()
     state(t, "A", 11, role="A"); assert t.can_depart()
 
-    # 5) 다른 곳(과열 확인 · 관리자)이 명령을 보내면 기다림을 지움
+    # 5) 다른 곳(관리자)이 명령을 보내면 기다림을 지움
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
     state(t, "A", 14, role="A"); state(t, "A", 13, role="A")
     state(t, "B", 15, role="B", status="idle"); t.departed("B")

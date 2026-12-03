@@ -37,8 +37,6 @@ DOG_BAUD = _get("DOG_BAUD", 115200, _int)       # 확인 필요: 보드 main.py�
 VISION_PORT = _get("VISION_PORT", "auto")       # 바닥 비전 모듈 USB (CH340, firmware/vision 굽기 · 영상 보기)
 CAM_PORT = _get("CAM_PORT", "auto")             # XIAO: 시리얼 경로면 JPEG 스트림, 숫자·/dev/video*면 UVC
 CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는 무관
-I2C_BUS = _get("I2C_BUS", 1, _int)              # Pi 5 GPIO 2·3 = I2C 1번
-THERMO_ADDR = _get("THERMO_ADDR", 0x5A, _int)   # GY-906(MLX90614) 기본 주소
 DOCK_MARKER = _get("DOCK_MARKER", 15, _int)     # 도크 출입구 마커 (server/map_config.DOCK_MARKER와 같게). dock이면 여기서 사각형으로 들어감
 DOCK_TURN = _get("DOCK_TURN", "")               # 15에서 사각형 ↔ 줄기로 꺾는 쪽 left · right. 비우면 server/map_config.DOCK_TURN
 DOCK_APPROACH_S = _get("DOCK_APPROACH_S", 1.0, float)  # 15에서 꺾기 전 더 걷는 시간 (TURN_APPROACH_S 대신. 15가 T자 바로 위라 3초면 지나침, 12/03 실기)
@@ -94,12 +92,6 @@ VOICE_HELMET = _get("VOICE_HELMET", 2, _int)             # MP3/0002.mp3 "안전�
 VOICE_EVAC = _get("VOICE_EVAC", 3, _int)                 # MP3/0003.mp3 "화재가 발생했습니다. 화살표 방향으로 대피해 주세요" (대피 안내 시작 때 한 번)
 
 # ---------- 판단 ----------
-HEAT_SUSPECT_C = _get("HEAT_SUSPECT_C", 45.0, float)     # F-05 과열 의심
-HEAT_RECHECK_S = _get("HEAT_RECHECK_S", 2.0, float)      # 멈춰서 2초마다 다시 잼
-HEAT_CHECKS = _get("HEAT_CHECKS", 3, _int)               # 다시 재는 횟수
-HEAT_HOLD_S = _get("HEAT_HOLD_S", 60.0, float)           # 보고 뒤 서버 명령을 기다리는 최대 시간
-HEAT_COOLDOWN_S = _get("HEAT_COOLDOWN_S", 30.0, float)
-THERMO_PERIOD_S = _get("THERMO_PERIOD_S", 0.5, float)
 VOTE_N = _get("VOTE_N", 5, _int)                         # 최근 5장 중
 VOTE_K = _get("VOTE_K", 3, _int)                         # 3장이면 확정
 HELMET_CONF = _get("HELMET_CONF", 0.5, float)

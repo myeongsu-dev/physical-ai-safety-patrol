@@ -138,9 +138,7 @@ function render(s) {
     ["모드", v(a.mode)], ["순찰 역할", v(a.state.role)], ["마커(구역)", v(a.state.marker)],
     ["목표", v(a.target)], ["끝나면 돌아갈 상태", v(a.resume_to)],
     ["보드 F ok", yes(a.acked)], ["멈춤 이유(hold)", a.hold ? `<span class="warn">${esc(a.hold)}</span>` : v(null)],
-    ["표면 온도", lvl(s.temp_c, 40, 45, " ℃")],
     ["막힘", a.blocked ? esc(JSON.stringify(a.blocked)) : v(null)],
-    ["과열 확인", a.heat ? esc(JSON.stringify(a.heat)) : v(null)],
     ["안전모 투표(최근 5장)", a.helmet_votes.length ? a.helmet_votes.map(x => x ? "🟥" : "⬜").join("") : v(null)],
   ]);
   rows("tDets", m.dets.length

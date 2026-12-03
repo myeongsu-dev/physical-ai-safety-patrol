@@ -168,7 +168,7 @@ class FakeRobot {
     this.fault = {};        // 로봇 상태 시험용 고장: { board, cam, undervolt } (fake.healthBad)
   }
 
-  // edge/health.py와 같은 모양. 지금 로봇처럼 AI 모델 · 온도 센서는 없음(false)
+  // edge/health.py와 같은 모양. 지금 로봇처럼 AI 모델은 없음(false)
   health() {
     const f = this.fault;
     return {

@@ -6,7 +6,6 @@
   python -m edge.hwcheck drive [--stride 30 --secs 3]   # 서버 없이 Pi에서 F → 짧게 선 따라 걷고 S (로봇이 움직임!)
   python -m edge.hwcheck flow                  # 실제 브로커 + 가짜 보드: 서버처럼 patrol·stop·resume을 보내 F·S·F와 state 확인
   python -m edge.hwcheck cam [--secs 5]        # 초당 장 수 (목표 15), 마지막 장을 cam_check.jpg로
-  python -m edge.hwcheck thermo                # GY-906 표면·주변 온도 10번
   python -m edge.hwcheck detect [--image a.jpg] [--n 30]   # 통합 모델 추론 속도 (목표 초당 10장)
   python -m edge.hwcheck mqtt                  # 브로커에 state 한 번 보내고 cmd·mode 10초 듣기
 """
@@ -271,17 +270,6 @@ def c_cam(a):
     cam.close()
 
 
-def c_thermo(a):
-    from edge.thermo import Thermo
-
-    th = Thermo()
-    th.open()
-    for _ in range(10):
-        print(f"표면 {th.read()}℃  주변 {th.ambient()}℃")
-        time.sleep(0.5)
-    print(f"과열 의심 기준 {config.HEAT_SUSPECT_C}℃ 초과. 손바닥·뜨거운 물컵으로 값이 오르는지 보세요")
-
-
 def c_detect(a):
     from edge.camera import Camera, decode
     from edge.detect import Detector
@@ -329,8 +317,7 @@ def c_mqtt(a):
             break
         time.sleep(0.25)
     print("연결됨" if r.connected else f"연결 안 됨: {config.MQTT_HOST}:{config.MQTT_PORT}")
-    r.publish_state({"marker": None, "status": "idle", "battery": None, "sonar_cm": None,
-                     "temp_c": None, "version": "hwcheck"})
+    r.publish_state({"marker": None, "status": "idle", "battery": None, "sonar_cm": None, "version": "hwcheck"})
     topic = protocol.topic(config.ROBOT_ID, "cmd")
     print(f"{protocol.topic(config.ROBOT_ID, 'state')} 보냄. {a.secs:.0f}초 동안 {topic}·{protocol.MODE_TOPIC} 기다림")
     end = time.monotonic() + a.secs
@@ -357,7 +344,6 @@ def c_flow(a):
     from edge.camera import FakeCamera
     from edge.dog_link import FakeDog
     from edge.reporter import Reporter
-    from edge.thermo import FakeThermo
 
     robot = a.robot
     F = ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS)
@@ -365,7 +351,7 @@ def c_flow(a):
     ok = True
     with tempfile.TemporaryDirectory() as spool:
         rep = Reporter(robot, spool_dir=spool)
-        ag = Agent(dog, FakeCamera(), FakeThermo(25.0), rep, model=None, version="flow")
+        ag = Agent(dog, FakeCamera(), rep, model=None, version="flow")
         ag.start()
         done = threading.Event()
         threading.Thread(target=ag.run, kwargs={"until": done}, daemon=True).start()
@@ -413,8 +399,8 @@ def c_flow(a):
             s = wait_state("patrol")
             ok &= _verdict(F in dog.sent and s and s["status"] == "patrol" and s["role"] == "A",
                            f"patrol(role A) → 보드 {F} ok, state {s}")
-            ok &= _verdict(s is not None and {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold"} <= set(s),
-                           "state 항목 marker·status·role·battery·sonar_cm·temp_c·version·hold")
+            ok &= _verdict(s is not None and {"marker", "status", "role", "battery", "sonar_cm", "version", "hold"} <= set(s),
+                           "state 항목 marker·status·role·battery·sonar_cm·version·hold")
 
             dog.sent.clear()
             send(cmd, json.dumps(protocol.command("stop")))
@@ -468,7 +454,6 @@ def main(argv=None):
     p.add_argument("--secs", type=float, default=3.0, help="걷는 시간 (최대 15초)")
     p.add_argument("--no-line-check", action="store_true", help="출발 전 선이 보이는지 확인하지 않음")
     p.add_argument("--yes", action="store_true", help="Enter 확인 없이")
-    sub.add_parser("thermo")
     p = sub.add_parser("detect")
     p.add_argument("name", nargs="?", default="safety", help="models/ 아래 모델 폴더 (기본 safety)")
     p.add_argument("--image")
@@ -481,7 +466,7 @@ def main(argv=None):
     p.add_argument("--robot", default="flowtest", help="시험용 로봇 이름 (진짜 로봇 이름을 쓰면 그 로봇이 움직일 수 있음)")
     p.add_argument("--hold", type=float, default=3.0, help="stop 뒤 F가 안 가는지 지켜보는 시간")
     a = ap.parse_args(argv)
-    fn = {"ports": c_ports, "dog": c_dog, "line": c_line, "drive": c_drive, "cam": c_cam, "thermo": c_thermo,
+    fn = {"ports": c_ports, "dog": c_dog, "line": c_line, "drive": c_drive, "cam": c_cam,
           "detect": c_detect, "mqtt": c_mqtt, "flow": c_flow}[a.what]
     sys.exit(fn(a) or 0)
 

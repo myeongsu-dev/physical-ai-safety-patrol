@@ -634,20 +634,19 @@ async function bootApp(search, tag, { login } = {}) {
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
 
-  // 최근 경보를 눌러도 팝업. 온도 센서를 빼서 온도 줄은 없음
-  const heat = fake.emit("floor_object", "B");
+  // 최근 경보를 눌러도 팝업
+  const floor = fake.emit("floor_object", "B");
   await tickWait();
-  await app.click({ alert: String(heat.id) });
+  await app.click({ alert: String(floor.id) });
   d = el("popup").innerHTML;
   assert.match(d, /밟힘 주의 경보/);
-  assert.ok(!d.includes("<dt>온도</dt>"));
   assert.match(d, /<dt>신뢰도<\/dt>/);
   // 경보 해제 → 서버에 보내고, 눌러서 연 팝업도 닫히고, 목록에서 빠짐
-  await app.click({ check: String(heat.id) });
+  await app.click({ check: String(floor.id) });
   await tickWait();
-  assert.equal(fake.events.find((e) => e.id === heat.id).checked, true);
+  assert.equal(fake.events.find((e) => e.id === floor.id).checked, true);
   assert.equal(el("popup").hidden, true);
-  assert.ok(!el("alerts").innerHTML.includes(`data-alert="${heat.id}"`));
+  assert.ok(!el("alerts").innerHTML.includes(`data-alert="${floor.id}"`));
 
   // 같은 종류가 여러 건이면 칸 아래 목록에서 골라 팝업. 오탐으로 해제해도 닫힘
   const ob2 = fake.emit("obstacle", "B");
@@ -976,19 +975,6 @@ class FakeAudioContext {
   const f3 = fake.emit("flame", "B");
   await tickWait();
   assert.equal(shown(), String(f3.id), "눌러서 보던 팝업보다도 불꽃 감지 먼저");
-  app.stop();
-}
-
-// ---------- 과열 확인 상태가 와도 영어 그대로 안 보임 (엣지가 정리하기 전) ----------
-{
-  const app = await bootApp("?fake&admin", "heatcheck");
-  const { el, fake } = app;
-  fake.robots.A.status = "heat_check";
-  fake.tick();
-  await tickWait();
-  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
-  assert.match(card, /멈춰서 확인 중/);
-  assert.ok(!card.includes("heat_check") && !card.includes("과열"));
   app.stop();
 }
 
@@ -1475,14 +1461,13 @@ class FakeAudioContext {
     board: { ok: true, version: "dog-1.18.2", age_s: 0.16, line: 80, sonar_cm: 60, error: null },
     cam: { ok: true, fps: 14, age_s: 0.04 },
     model: { ready: false, version: null },
-    thermo: { ok: false }, // 예전 Pi가 보내도 온도 센서는 빼서 보지 않음
     pi: { cpu_temp_c: 46.9, cpu_pct: 23.4, mem_pct: 41, undervolt: false, throttled: false },
     web: "http://192.168.0.141:8080",
     floor_web: null,
   };
   assert.equal(robotHealth({ status: "patrol" }), null, "health가 없으면(예전 Pi) 표시 안 함");
   const h = robotHealth({ health: good });
-  assert.deepEqual(h.problems, [], "아직 없는 AI 모델은 문제로 안 봄, 온도 센서는 뺌");
+  assert.deepEqual(h.problems, [], "아직 없는 AI 모델은 문제로 안 봄");
   assert.deepEqual(h.notYet, ["AI 모델"]);
   assert.deepEqual(HEALTH_NOT_YET, ["model"]);
   assert.deepEqual(h.pi, ["46.9°C", "CPU 23%", "메모리 41%"]);

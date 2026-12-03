@@ -30,7 +30,7 @@ KINDS = ("state", "event", "cmd")
 MODE_TOPIC = ROOT + "/mode"
 ALIVE_TOPIC = ROOT + "/server/alive"   # 서버 → 전체, 1초마다 {"ts", "mode"} (retain 없음). 끊기면 Pi는 다음 마커에서 멈춤
 
-EVENT_TYPES = ("obstacle", "floor_object", "helmet", "heat", "flame")
+EVENT_TYPES = ("obstacle", "floor_object", "helmet", "flame")
 COMMANDS = ("patrol", "stop", "resume", "go", "wait", "dock", "guide")
 ROLES = ("A", "B")   # 순찰 동선(역할). 서버가 patrol 명령으로 정해 준다. 로봇 이름(ROBOT_ID)과는 별개
 MODES = ("normal", "evacuate")

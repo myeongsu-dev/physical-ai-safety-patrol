@@ -12,7 +12,7 @@ MechDog 4대가 공장·창고 통로를 순찰하며 통로 막힘, 안전모 �
 | 파트 | 담당 | 폴더 | 하는 일 |
 |---|---|---|---|
 | MechDog | 박명수 | `firmware/dog/` | 보행, 선 따라가기, 초음파 정지·재개, LED·음성, 배터리 보고 |
-| 라즈베리 파이 5 | 김건주 | `edge/` | 카메라·온도 읽기, AI 추론, 사진, 보드 명령, 서버 보고 |
+| 라즈베리 파이 5 | 김건주 | `edge/` | 카메라 읽기, AI 추론, 사진, 보드 명령, 서버 보고 |
 | 관제 서버 | 채웅 | `server/` | MQTT, 로봇 상태·위치, 교차 확인, 교대·출동·대피, 기록 |
 | 관제 대시보드 | 이예은 | `dashboard/` | 구역 지도, 사진 팝업, 경보음, 체크로 해제 |
 
@@ -69,12 +69,12 @@ Python 프로그램은 저장소 맨 위에서 `python -m edge.agent`, `python -
 
 ```bash
 git switch dev && git pull                 # 1. 최신 dev에서
-git switch -c edge/thermo                  # 2. 기능 브랜치 따기
-git add … && git commit -m "edge: GY-906 온도 읽기"
-git push -u origin edge/thermo             # 3. GitHub에서 dev로 PR
+git switch -c edge/flame-report            # 2. 기능 브랜치 따기
+git add … && git commit -m "edge: 불꽃 보고"
+git push -u origin edge/flame-report       # 3. GitHub에서 dev로 PR
 ```
 
-- 기능 브랜치 이름의 파트는 `firmware` · `edge` · `server` · `dashboard` · `ml` · `common` · `tools` · `docs` 중 하나입니다. 예: `edge/thermo`, `server/fake-robots`, `ml/flame-data`
+- 기능 브랜치 이름의 파트는 `firmware` · `edge` · `server` · `dashboard` · `ml` · `common` · `tools` · `docs` 중 하나입니다. 예: `edge/flame-report`, `server/fake-robots`, `ml/flame-data`
 - `main`과 `dev`에는 직접 push하지 않습니다.
 - PR은 한 기능씩 작게 올리고, 다른 한 명이 보고 merge합니다. 자기 폴더 안의 작은 수정은 본인이 merge해도 됩니다.
 - 작업이 길어지면 중간에 `git pull origin dev`로 dev를 받아 충돌을 일찍 풉니다.
@@ -98,6 +98,6 @@ git push -u origin edge/thermo             # 3. GitHub에서 dev로 PR
 
 - **자기 폴더만 고칩니다.** 다른 파트 폴더를 고칠 때는 담당에게 먼저 말합니다.
 - **약속을 바꿀 때는 함께.** `common/protocol.py`와 `docs/protocol.md`는 한 커밋에서 같이 고치고, 영향을 받는 파트 담당에게 PR 리뷰를 받습니다.
-- **커밋 메시지**는 `파트: 한 일` 형식, 한국어로 씁니다. 예: `edge: GY-906 온도 읽기`, `server: 가짜 로봇 4대 상태 보내기`
+- **커밋 메시지**는 `파트: 한 일` 형식, 한국어로 씁니다. 예: `edge: 불꽃 보고`, `server: 가짜 로봇 4대 상태 보내기`
 - **비밀값과 큰 파일은 올리지 않습니다.** `.env`, 학습 데이터, 학습 중간 결과(`runs/`)는 `.gitignore`에 있습니다. 모델은 변환한 최종본만 `models/`에 넣습니다.
 - 로봇 없이 먼저 만들 수 있게, 서버·대시보드는 `server/fake_robots.py`로 개발합니다. 메시지 형식만 지키면 나중에 그대로 붙습니다.

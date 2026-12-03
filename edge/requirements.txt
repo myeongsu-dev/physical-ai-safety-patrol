@@ -1,5 +1,4 @@
 pyserial
-smbus2
 opencv-python-headless
 ultralytics
 ncnn

@@ -19,7 +19,7 @@ turn_at이 돌려주는 것
 - "follow": 갈림길이 아님 (모서리 · 곧은 길). 보드가 선을 그냥 따라가면 됨
 - None: 다음 마커를 모름 (지난 마커를 모르는데 갈 곳이 여럿, 동선에 없는 마커 등). 멈추지 말고 선 따라가기로 둘지는 Pi가 정함
 
-going: "patrol"(역할 동선대로) · "dock"(충전 스테이션까지) · "go"(zone까지, 과열 확인 출동). dock · go는 U턴 없는 최단 길
+going: "patrol"(역할 동선대로) · "dock"(충전 스테이션까지) · "go"(zone까지, 관리자가 보낸 출동). dock · go는 U턴 없는 최단 길
 """
 import heapq
 import math
@@ -277,7 +277,7 @@ if __name__ == "__main__":
     assert turn_at("A", 15, 12) == "left" and turn_at("B", 15, 12) == "straight" and turn_at("B", 12, 7) == "left"
     assert next_marker("A", None, 15) == 12 and next_marker("B", 12, 15) == 12   # 줄에서 출발: 지난 마커가 12여도 나감
     assert drive(None, 15, turn_at("A", None, 15)) == 12
-    # 5) 과열 확인 출동(go): 최단 길로. 9에서 출발해 3으로: 9 → 4 → 3 (위로 = 왼쪽, 서쪽에서 온 로봇 기준)
+    # 5) 출동(go): 최단 길로. 9에서 출발해 3으로: 9 → 4 → 3 (위로 = 왼쪽, 서쪽에서 온 로봇 기준)
     assert next_marker("A", 14, 9, going="go", zone=3) in (4, 8)
     # 6) 모르는 경우
     assert turn_at("A", None, 12) is None and turn_at("Z", 1, 2) is None and turn_at("A", 1, 99) is None

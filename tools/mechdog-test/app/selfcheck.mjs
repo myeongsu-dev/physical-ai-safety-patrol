@@ -73,6 +73,6 @@ const a4 = await go(hub, byId("A4"), [{ gait: "100,300,20", stride: 50, ms: 200 
 assert.ok(a4.runs[0].stream.length > 5 && a4.runs[0].metrics.speed_cm_s > 0);
 
 // 장치가 없는 시험은 막힘
-assert.match(createHub().missing(byId("E1").needs), /xiao/);
+assert.match(createHub().missing(byId("E3").needs), /xiao/);
 console.log("selfcheck ok");
 process.exit(0);

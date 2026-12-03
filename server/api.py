@@ -2,7 +2,7 @@
 셀프 체크(브로커 없이): python -m server.api --selfcheck
 
 MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보드 WebSocket /ws로 밀어 준다.
-화재 판단은 사람이 한다: heat · flame 이벤트는 저장해서 화면에 띄우기만 하고 로봇을 세우거나 보내지 않는다.
+화재 판단은 사람이 한다: flame 이벤트는 저장해서 화면에 띄우기만 하고 로봇을 세우거나 보내지 않는다.
 관리자가 화면의 "화재 확정"을 누르면 POST /mode {"mode": "evacuate", "fire": 마커}로 대피 시작.
 불 위치는 고정이 아니다: fire를 안 주면 최근 FIRE_EVENT_S초 안의 닫히지 않은 불꽃(flame) 경보 마커를 불로 보고,
 대피 중에 다른 마커에서 불꽃 경보가 오면 불이 번진 것으로 보고 그 마커를 더해 대피 길을 다시 구해 보낸다.
@@ -13,7 +13,7 @@ MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보�
 | POST /photos | Pi 사진 받기 (form: file, robot, ts_ms 선택) → {"url": "/photos/이름", "event": 붙인 이벤트 번호 또는 null} |
 | GET /photos/{이름} | 사진 |
 | POST /events/{id}/check | 관리자가 경보를 닫음. body {"false_alarm": true}면 오탐으로 저장 (body 없으면 정탐) |
-| GET /events?limit=50&before=id&type=heat | 지난 경보 목록 (닫힌 것 포함), 최근 것부터 |
+| GET /events?limit=50&before=id&type=flame | 지난 경보 목록 (닫힌 것 포함), 최근 것부터 |
 | GET /admin/check | 관리자 비밀번호 맞는지 (맞으면 200, 틀리면 401) |
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /fleet/auto | {"on": true · false} 자동 출발 켜기 · 끄기 (도크 줄 맨 앞부터 한 대씩). 처음 값은 .env AUTO_START (기본 1) |
@@ -165,7 +165,7 @@ class Server:
             self.client.disconnect()
 
     def publish(self, topic, msg, qos=1, own=False):
-        """own: 교통 정리가 보낸 명령. 다른 곳(과열 확인, 관리자, 출발)이 보낸 명령은 교통 정리에 알려 다시 판단하게 한다"""
+        """own: 교통 정리가 보낸 명령. 다른 곳(관리자, 출발)이 보낸 명령은 교통 정리에 알려 다시 판단하게 한다"""
         if self.client:
             self.client.publish(topic, protocol.pack(msg), qos=qos)
         else:
@@ -689,18 +689,18 @@ def selfcheck():
                 assert c.post("/robots/A/cmd", json={"cmd": "guide", "arrow": "left"}).status_code == 200
                 assert c.post("/robots/A/cmd", json={"cmd": "fly"}).status_code == 400
             assert srv.sent[-1] == ("potent/A/cmd", {"cmd": "guide", "arrow": "left"})
-            # 과열 · 불꽃 보고: 서버는 저장해서 띄우기만 (로봇을 세우거나 보내지 않음, 대피도 스스로 안 함)
+            # 불꽃 보고: 서버는 저장해서 띄우기만 (로봇을 세우거나 보내지 않음, 대피도 스스로 안 함)
             c.post("/mode", json={"mode": "normal"})
-            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 7, "status": "heat_check", "battery": 88}))
+            srv.on_mqtt("potent/A/state", protocol.pack({"marker": 7, "status": "patrol", "battery": 88}))
             srv.on_mqtt("potent/B/state", protocol.pack({"marker": 3, "status": "patrol", "battery": 70}))
             srv.on_mqtt("potent/B/state", protocol.pack({"marker": 4, "status": "patrol", "battery": 70}))  # 3 → 4: 동쪽
             srv.sent.clear()
-            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("heat", marker=7, temp_c=52, flame=True)))
-            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("flame", marker=7, temp_c=52, conf=0.9)))
-            srv.on_mqtt("potent/B/event", protocol.pack(protocol.event("heat", marker=7, temp_c=51, flame=False)))
+            n = len(srv.events.open_events())
+            srv.on_mqtt("potent/A/event", protocol.pack(protocol.event("flame", marker=7, conf=0.9)))
+            srv.on_mqtt("potent/B/event", protocol.pack({"type": "heat", "ts": 1, "marker": 7}))   # 모르는 종류는 버림
             srv.tick()
             assert not [m for t, m in srv.sent if t.endswith("/cmd")] and srv.mode == "normal", srv.sent
-            assert [e["type"] for e in srv.events.open_events()][-3:] == ["heat", "flame", "heat"]
+            assert [e["type"] for e in srv.events.open_events()][n:] == ["flame"]
             # 화재 확정: 관리자가 마커를 골라 대피 (잘못된 마커 · normal에 fire는 400)
             assert c.post("/mode", json={"mode": "evacuate", "fire": 99}).status_code == 400
             assert c.post("/mode", json={"mode": "normal", "fire": 7}).status_code == 400

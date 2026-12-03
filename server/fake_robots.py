@@ -2,10 +2,10 @@
 로봇 없이 서버·대시보드를 개발할 때 쓴다. 실행: python -m server.fake_robots
 셀프 체크(브로커 없이): python -m server.fake_robots --selfcheck
 
-- 1초마다 potent/{로봇}/state (marker, status, role, battery, sonar_cm, temp_c, hold, version, health)
-  health: Pi와 같은 모양 (docs/protocol.md, #54). broken에 "board" · "cam" · "thermo"를 넣으면 그 칸만 ok false
+- 1초마다 potent/{로봇}/state (marker, status, role, battery, sonar_cm, hold, version, health)
+  health: Pi와 같은 모양 (docs/protocol.md, #54). broken에 "board" · "cam"을 넣으면 그 칸만 ok false
   hold: 다시 걷지 않는 이유 (Pi와 같게 stop · wait · guide, patrol · resume으로 풀림), 없으면 null
-- 가끔 obstacle · helmet · heat 이벤트 (사진은 없음, photo는 null)
+- 가끔 obstacle · helmet 이벤트 (사진은 없음, photo는 null)
 - potent/{로봇}/cmd 에 반응: patrol(role) · stop · resume · go(zone) · wait · dock · guide(arrow)
 - potent/mode 에 반응: evacuate면 순찰을 멈추고 guide 대기, normal이면 idle
 """
@@ -21,12 +21,11 @@ from server import route
 
 log = logging.getLogger("server.fake")
 
-STATUSES = ("idle", "patrol", "blocked", "heat_check", "go", "guide", "dock")
+STATUSES = ("idle", "patrol", "blocked", "go", "guide", "dock")
 MOVING = ("patrol", "go", "dock")
 MARKER_SEC = 3          # 마커 하나 지나는 데 걸리는 시간(초)
 DRAIN_PER_MARKER = 0.4  # 마커 하나 지날 때 줄어드는 배터리(%)
 BLOCK_SEC = 6           # 막힘이 풀리기까지(초)
-HEAT_SEC = 8            # 과열 확인에 머무는 시간(초)
 
 
 class FakeRobot:
@@ -42,20 +41,19 @@ class FakeRobot:
         self.dock_phase = "queue"   # Pi와 같음: 도크 사각형 줄에 섬 · "out" 나가는 중 · "in" 들어가는 중 · None 현장
         self.target = None
         self.resume_to = None
-        self.until = 0.0        # blocked · heat_check 끝나는 시각
+        self.until = 0.0        # blocked 끝나는 시각
         self.next_marker = 0.0
         self.mode = "normal"
         self.sonar_cm = 120.0
-        self.temp_c = 24.0
         self.hold = None        # 다시 걷지 않는 이유 (Pi edge/agent.py의 hold와 같은 뜻)
-        self.broken = set()     # 고장 흉내: "board" · "cam" · "thermo" (health의 ok가 false로)
+        self.broken = set()     # 고장 흉내: "board" · "cam" (health의 ok가 false로)
 
     # ---------- 보낼 것 ----------
     def state(self):
         status = "idle" if self.clock() < self.ack_until and self.status in MOVING else self.status
         return {"marker": self.marker, "status": status, "role": self.role,
                 "battery": round(self.battery), "sonar_cm": round(self.sonar_cm, 1),
-                "temp_c": round(self.temp_c, 1), "hold": self.hold, "dock_phase": self.dock_phase,
+                "hold": self.hold, "dock_phase": self.dock_phase,
                 "version": "fake", "health": self.health()}
 
     def health(self):
@@ -66,7 +64,6 @@ class FakeRobot:
                           "error": None if ok("board") else "no data"},
                 "cam": {"ok": ok("cam"), "fps": 15 if ok("cam") else 0, "age_s": 0.05 if ok("cam") else 9.9},
                 "model": {"ready": False, "version": None},
-                "thermo": {"ok": ok("thermo")},
                 "pi": {"cpu_temp_c": 45.0, "cpu_pct": 20, "mem_pct": 40, "undervolt": False, "throttled": False},
                 "web": None}
 
@@ -126,13 +123,9 @@ class FakeRobot:
         """1초 진행. 보낼 이벤트 목록을 돌려준다. chance는 이벤트 확률 배수(시험에서 0으로)."""
         now, out = self.clock(), []
         self.sonar_cm = 80 + self.rng.random() * 60
-        self.temp_c += (24 - self.temp_c) * 0.2 + self.rng.uniform(-0.3, 0.3)
 
-        if self.status in ("blocked", "heat_check"):
-            if self.status == "blocked":
-                self.sonar_cm = 12.0
-            else:
-                self.temp_c = max(self.temp_c, 46.0)
+        if self.status == "blocked":
+            self.sonar_cm = 12.0
             if now >= self.until:
                 self.status = self.resume_to or "patrol"
                 self.resume_to = None
@@ -151,8 +144,6 @@ class FakeRobot:
                     out.append(self._block(now))
                 elif r < 0.07:
                     out.append(self._event("helmet", conf=round(self.rng.uniform(0.6, 0.95), 2)))
-                elif r < 0.08:
-                    out.append(self._heat(now))
         return out
 
     def _step(self):
@@ -177,11 +168,6 @@ class FakeRobot:
         self.resume_to, self.status, self.until = self.status, "blocked", now + BLOCK_SEC
         self.sonar_cm = 12.0
         return self._event("obstacle", sonar_cm=12, person=self.rng.random() < 0.3)
-
-    def _heat(self, now):
-        self.resume_to, self.status, self.until = self.status, "heat_check", now + HEAT_SEC
-        self.temp_c = round(self.rng.uniform(45.5, 49.0), 1)
-        return self._event("heat", temp_c=self.temp_c, flame=False, conf=0.0)
 
 
 # ---------- MQTT로 돌리기 ----------
@@ -263,7 +249,7 @@ def selfcheck():
     now[0] += 2; assert g.state()["status"] == "patrol"
     # health: Pi와 같은 칸, 고장 흉내
     h = b.state()["health"]
-    assert set(h) == {"board", "cam", "model", "thermo", "pi", "web"} and h["board"]["ok"] and h["cam"]["ok"]
+    assert set(h) == {"board", "cam", "model", "pi", "web"} and h["board"]["ok"] and h["cam"]["ok"]
     b.broken.add("cam"); assert b.state()["health"]["cam"]["ok"] is False and b.state()["health"]["board"]["ok"]
     b.broken.clear()
     # 이벤트가 나면 형식이 protocol과 맞는지
@@ -276,7 +262,7 @@ def selfcheck():
             assert e["type"] in protocol.EVENT_TYPES and "ts" in e and "marker" in e
             protocol.unpack(protocol.pack(e))
             kinds.add(e["type"])
-    assert kinds == {"obstacle", "helmet", "heat"}, kinds
+    assert kinds == {"obstacle", "helmet"}, kinds
     assert all(s in STATUSES for s in (b.status, c.status))
     print("fake_robots ok: 이벤트", sorted(kinds))
 

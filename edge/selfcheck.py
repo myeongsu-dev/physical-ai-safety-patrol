@@ -10,7 +10,6 @@ from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_ord
                          find_model, has_person, no_helmet)
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
 from edge.reporter import Reporter, photo_name, photo_url_from
-from edge.thermo import FakeThermo, raw_to_c
 from server import route
 
 
@@ -50,7 +49,6 @@ def check_parts():
     a, b = SOI + b"1" + EOI, SOI + b"22" + EOI
     frames, rest = split_jpegs(b"junk" + a + b"xx" + b + SOI + b"3")
     assert frames == [a, b] and rest == SOI + b"3"
-    assert raw_to_c(15091) == 28.67
     assert battery_pct(8400) == 100 and battery_pct(6400) == 0 and battery_pct(55) == 55 and battery_pct(-1) is None
 
     st = BoardState("bat,sonar,color")
@@ -168,7 +166,7 @@ def check_reporter(spool):
             sys.modules["requests"] = saved
 
 
-def make(spool, model=None, temp=25.0):
+def make(spool, model=None):
     clock = Clock()
     dog = FakeDog(auto_stream=False)   # 측정값은 run()이 한 걸음마다 한 줄씩 (시계를 직접 돌림)
     rep = Reporter("B", spool_dir=spool)
@@ -178,10 +176,9 @@ def make(spool, model=None, temp=25.0):
     rep.publish_state = states.append
     rep.start = lambda: None
     rep.stop = lambda: None
-    th = FakeThermo(temp, clock=clock)
-    ag = Agent(dog, Cam(clock), th, rep, model=model, clock=clock, version="test")
+    ag = Agent(dog, Cam(clock), rep, model=model, clock=clock, version="test")
     ag.start()
-    return ag, dog, th, clock, events, states
+    return ag, dog, clock, events, states
 
 
 def run(ag, clock, secs, dt=0.1):
@@ -193,14 +190,14 @@ def run(ag, clock, secs, dt=0.1):
 
 def check_agent(spool):
     # 순찰 시작 → F, 측정값 → state
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     assert dog.sent[0][0] == "T" and ("V",) in dog.sent
     dog.bat, dog.sonar = 7400, 50.0
     ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
     run(ag, clock, 1.2)
     assert ag.status == "patrol" and ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS) in dog.sent
     assert states[-1]["battery"] == 50 and states[-1]["sonar_cm"] == 50.0 and states[-1]["version"] == "test"
-    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold", "dock_phase",
+    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "version", "hold", "dock_phase",
                                "alive_ts_ms", "alive_hold_ms", "health"}
 
     # 마커: 새 마커를 읽으면 1초를 기다리지 않고 state를 바로 보냄. 같은 마커가 다시 와도 더 보내지 않음
@@ -234,16 +231,6 @@ def check_agent(spool):
     dog.sonar = 25.0
     run(ag, clock, 0.2)
     assert ag.status == "patrol"
-
-    # 과열: 45℃ 초과 → 멈춤 → 2초마다 3번 → heat 보고 → 서버 명령 없으면 돌아감
-    th.value = 55.0
-    run(ag, clock, 0.6)
-    assert ag.status == "heat_check" and dog.sent[-1] == ("S",)
-    run(ag, clock, config.HEAT_RECHECK_S * config.HEAT_CHECKS + 0.5)
-    assert events[-1][0] == "heat" and events[-1][2]["temp_c"] == 55.0 and events[-1][2]["flame"] is False
-    th.value = 25.0
-    run(ag, clock, config.HEAT_HOLD_S + 1)
-    assert ag.status == "patrol" and ag.heat is None
 
     # 서버 명령: guide → 정지 + LED 화살표, normal 모드 → 모듈 정상이면 로봇 이름으로 복귀
     ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="left")))
@@ -316,7 +303,7 @@ def check_agent(spool):
     assert ag.target == 15
 
     # 안전모: 맨머리 5장 중 3장 → helmet 보고 1번 (쿨다운)
-    ag, dog, th, clock, events, _ = make(spool, model=Det1([Det("person", 0.9, ()), Det("head", 0.8, ())]))
+    ag, dog, clock, events, _ = make(spool, model=Det1([Det("person", 0.9, ()), Det("head", 0.8, ())]))
     run(ag, clock, 2.0)
     assert [e[0] for e in events] == ["helmet"] and events[0][2]["conf"] == 0.8
     assert ("A", config.VOICE_HELMET, config.VOICE_VOLUME) in dog.sent
@@ -333,19 +320,16 @@ def check_agent(spool):
     obs = [e for e in events if e[0] == "obstacle"]
     assert len(obs) == 1 and obs[0][2]["person"] is True
 
-    # 과열 + 통합 모델이 3장 이상 fire → heat(flame=True) + flame. 과열 확인 중에는 안전모 판정 안 함
-    ag, dog, th, clock, events, _ = make(spool, model=Det1([Det("fire", 0.77, ()), Det("head", 0.9, ())]), temp=60.0)
-    run(ag, clock, config.HEAT_RECHECK_S * config.HEAT_CHECKS + 1.5)
-    kinds = [e[0] for e in events]
-    # 과열 보고 전까지는 helmet 이 끼지 않음 (보고 뒤에는 기존처럼 안전모 판정 다시 함)
-    assert kinds[:2] == ["heat", "flame"] and events[0][2]["flame"] is True and events[1][2]["conf"] == 0.77
-
-    # 다시 재니 내려감 → 보고 없음
-    ag, dog, th, clock, events, _ = make(spool, temp=50.0)
-    run(ag, clock, 0.6)
-    th.value = 30.0
-    run(ag, clock, config.HEAT_RECHECK_S * config.HEAT_CHECKS + 1)
-    assert events == [] and ag.heat is None
+    # 불꽃: 5장 중 3장 fire → flame 보고 1번 (쿨다운), 같은 장으로 안전모 판정도 함
+    ag, dog, clock, events, _ = make(spool, model=Det1([Det("fire", 0.77, ()), Det("head", 0.9, ())]))
+    run(ag, clock, 2.0)
+    assert sorted(e[0] for e in events) == ["flame", "helmet"], events
+    assert [e[2]["conf"] for e in events if e[0] == "flame"] == [0.77]
+    # 대피 안내(guide) 중에는 추론하지 않음
+    ag.last_event.clear(); ag.flame_vote.reset(); events.clear()
+    ag.on_command(protocol.command("guide", arrow="left"))
+    run(ag, clock, 2.0)
+    assert events == []
 
 
 def F():
@@ -385,7 +369,7 @@ def check_messages(spool):
 
 def check_patrol(spool):
     """오늘 목표: 서버 patrol·stop·resume → F·S·F, 보드 답 확인, 정지 뒤 다시 걷지 않음, 안전 정지"""
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
     status = lambda: ag.state()["status"]  # noqa: E731  서버에 보낼 상태 (states[-1]은 1초마다 실제로 보낸 것)
     hold = lambda: ag.state()["hold"]  # noqa: E731  서버가 자동 출발을 판단하는 정지 이유
@@ -511,7 +495,7 @@ def check_patrol(spool):
     assert ag.status == "patrol"
 
     # 보드가 F를 거부(CMD|!|F|…|$) → patrol로 알리지 않고 멈춤
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
     dog.fail["F"] = "비전 모듈 없음"
     ag.on_command({"cmd": "patrol", "role": "B"})
@@ -566,19 +550,6 @@ def check_patrol(spool):
     run(ag, clock, config.MOVE_MS / 1000)
     assert ag.status == "idle" and F() not in dog.sent
 
-    # 과열 확인으로 서 있는 중 보드가 다시 붙음 → 과열 확인이 끝나도 저절로 걷지 않음
-    ag.on_command({"cmd": "resume"})
-    run(ag, clock, 0.3)
-    assert ag.status == "patrol"
-    th.value = 50.0
-    run(ag, clock, 0.6)
-    assert ag.status == "heat_check"
-    dog.opens += 1
-    th.value = 25.0
-    dog.sent.clear()
-    run(ag, clock, config.HEAT_RECHECK_S * config.HEAT_CHECKS + 1)
-    assert ag.heat is None and ag.status == "idle" and F() not in dog.sent and ag.resume_to == "patrol"
-
     # 프로그램 끝 → 보드 S, 서버에 idle
     ag.on_command({"cmd": "resume"})
     run(ag, clock, 0.3)
@@ -597,7 +568,7 @@ def alive(ag, clock, secs, mode="normal"):
 
 def check_server(spool):
     """서버 신호가 끊기면 다음 마커까지 가서 멈춤(hold server), 다시 붙어도 resume을 기다림. 배터리 15% 정지"""
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
 
     # 서버 신호를 한 번도 못 받았으면(예전 서버) 감시 안 함: 계속 걸음
@@ -656,7 +627,7 @@ def check_server(spool):
     assert ag.mode == "normal"
 
     # state battery는 최근 BATTERY_AVG_S 평균: 50%·70%가 번갈아 와도 60% 근처
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     for i in range(int(config.BATTERY_AVG_S * 10) + 5):
         dog.bat = 7400 if i % 2 else 7800
         run(ag, clock, 0.1)
@@ -671,7 +642,7 @@ def check_server(spool):
     assert ag.battery == 22 and states[-1]["battery"] == 22 and not ag._battery_low()
 
     # 출발 판단도 평균: 켜자마자 표본 몇 개가 낮아도 patrol을 막지 않음 (평균 시간을 채운 뒤 낮으면 그때 멈춤)
-    ag2, dog2, _, clock2, _, _ = make(spool)
+    ag2, dog2, clock2, _, _ = make(spool)
     dog2.bat = 6400 + 10 / 100 * 2000   # 10%
     run(ag2, clock2, 0.3)
     ag2.on_command(protocol.command("patrol"))
@@ -706,12 +677,12 @@ def check_server(spool):
 
 def check_health(spool):
     """state의 health (#54): 매초 같이 감, ok는 Pi가 판단, 주소는 http://로 시작하는 전체 주소, JSON으로 보낼 수 있음"""
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     run(ag, clock, 1.5)
     h = states[-1]["health"]
-    assert set(h) == {"board", "cam", "model", "thermo", "pi", "web", "floor_web"}, h
+    assert set(h) == {"board", "cam", "model", "pi", "web", "floor_web"}, h
     assert h["board"]["ok"] is True and h["board"]["version"] and h["board"]["age_s"] <= config.BOARD_OK_S
-    assert h["cam"]["ok"] is True and h["thermo"]["ok"] is True and h["model"]["ready"] is False
+    assert h["cam"]["ok"] is True and h["model"]["ready"] is False
     assert set(h["pi"]) == {"cpu_temp_c", "cpu_pct", "mem_pct", "undervolt", "throttled", "loop_ms"}
     assert h["web"] is None or h["web"].startswith("http://"), h["web"]
     assert protocol.unpack(protocol.pack(states[-1]))["health"] == h   # MQTT로 그대로 감
@@ -729,13 +700,12 @@ def check_health(spool):
     assert states[-1]["health"]["board"]["ok"] is False
     dog.mute = False
 
-    # 카메라 장이 CAM_OK_S 넘게 안 오면 cam.ok False, 온도 센서를 못 읽으면 thermo.ok False
+    # 카메라 장이 CAM_OK_S 넘게 안 오면 cam.ok False
     old = ag.cam.latest
     ag.cam.latest = lambda max_age=1.0: Frame(clock() - config.CAM_OK_S - 1, jpeg=SOI + EOI)
-    th.read = lambda: setattr(th, "last", None)
     run(ag, clock, 1.2)
     h = states[-1]["health"]
-    assert h["cam"]["ok"] is False and h["cam"]["age_s"] > config.CAM_OK_S and h["thermo"]["ok"] is False
+    assert h["cam"]["ok"] is False and h["cam"]["age_s"] > config.CAM_OK_S
     ag.cam.latest = old
 
     # 주소: 디버그 화면은 WEB_PORT, 바닥 비전 모듈 화면은 8090이 켜져 있을 때만
@@ -759,7 +729,7 @@ def check_web(spool):
 
     from edge.webview import WebView, collect, SysStats
 
-    ag, dog, th, clock, events, states = make(spool, model=Det1([Det("head", 0.8, (1, 2, 30, 40))]))
+    ag, dog, clock, events, states = make(spool, model=Det1([Det("head", 0.8, (1, 2, 30, 40))]))
     run(ag, clock, 0.3)
     assert ag.last_dets["dets"] == [{"cls": "head", "conf": 0.8, "box": [1, 2, 30, 40]}]
     s = collect(ag, SysStats(), None)
@@ -787,7 +757,7 @@ def check_web(spool):
 def check_turn(spool):
     """갈림길: 역할 · 지난 마커 · 지금 마커로 방향을 정하고, left · right면 조금 더 걷고 M으로 돈 뒤
     원래 선이 빠지고 새 선이 가운데에 머물면 F (line을 받을 때). 모서리 · 같은 방향 M 다시 · 최대 각도 · 서서 읽은 마커"""
-    ag, dog, th, clock, events, states = make(spool)
+    ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
     run(ag, clock, 0.5)
@@ -898,7 +868,7 @@ def check_turn(spool):
     assert ag.turn["name"] == "left" and ag.status == "dock"
 
     # 시작 마커(15) 대기 후 B코스 1바퀴 순찰 뒤 도크(15) 자동 복귀
-    ag2, dog2, _, clock2, _, _ = make(spool / "lap")
+    ag2, dog2, clock2, _, _ = make(spool / "lap")
     ag2.start_marker = 15
     ag2.patrol_laps = 1
     run(ag2, clock2, 0.5)
@@ -929,7 +899,7 @@ def check_turn(spool):
     assert ag2.status == "idle" and ag2.target is None and ag2.hold == "lap_done" and ag2.dock_phase == "queue"
 
     # 앞 장애물(LINE_HIDDEN_CM 안)에 선이 가려진 동안은 선 유실 정지 안 함
-    ag3, dog3, _, clock3, _, _ = make(spool / "hidden")
+    ag3, dog3, clock3, _, _ = make(spool / "hidden")
     run(ag3, clock3, 0.5)
     ag3.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
     run(ag3, clock3, 0.3)
@@ -984,7 +954,7 @@ def check_latency(spool):
 
     from edge.dog_link import DGap
 
-    ag, dog, th, clock, events, states = make(spool, model=Det1([]))
+    ag, dog, clock, events, states = make(spool, model=Det1([]))
     ag.model.ms = 41.27
     st = ag.state()
     assert st["alive_ts_ms"] is None and st["alive_hold_ms"] is None and st["health"]["board"]["ack_ms"] is None
@@ -1010,10 +980,10 @@ def check_latency(spool):
     assert g.max_ms(0.5) == 300 and g.max_ms(5.42) == 50 and g.max_ms(100) is None
 
     # 반복: 오래 걸린 step이 loop_ms에 잡힘
-    slow = ag._thermo
-    ag._thermo = lambda now: (time.sleep(0.03), slow(now))
+    slow = ag._vision
+    ag._vision = lambda now: (time.sleep(0.03), slow(now))
     run(ag, clock, 0.1)
-    ag._thermo = slow
+    ag._vision = slow
     assert ag.loop_ms_max() >= 30, ag.loop_ms_max()
 
     # event ts_ms
@@ -1039,15 +1009,16 @@ def check_latency(spool):
 
 def check_led_id(spool):
     # 모듈이 모두 붙으면 LED에 로봇 이름(ROBOT_ID)을 한 번만 띄움
-    ag, dog, th, clock, _, _ = make(spool)
+    ag, dog, clock, _, _ = make(spool)
     run(ag, clock, 0.5)
     leds = [c for c in dog.sent if c[0] == "L"]
     assert leds == [("L", "char", config.ROBOT_ID)], leds
 
-    # 모듈(온도 센서)이 빠지면 끄고, 돌아오면 다시 띄움
+    # 모듈(머리 카메라)이 빠지면 끄고, 돌아오면 다시 띄움
     dog.sent.clear()
-    th.value = None
-    run(ag, clock, config.THERMO_PERIOD_S + 0.2)
+    cam_latest = ag.cam.latest
+    ag.cam.latest = lambda max_age=1.0: None
+    run(ag, clock, 0.3)
     assert [c for c in dog.sent if c[0] == "L"] == [("L", "clear")], dog.sent
 
     # 모듈 미준비 상태에서 guide → normal이면 끔
@@ -1059,10 +1030,10 @@ def check_led_id(spool):
     run(ag, clock, 0.2)
     assert dog.sent[-1] == ("L", "clear")
 
-    # 온도 센서 복구 → 다시 로봇 이름
+    # 카메라 복구 → 다시 로봇 이름
     dog.sent.clear()
-    th.value = 25.0
-    run(ag, clock, config.THERMO_PERIOD_S + 0.2)
+    ag.cam.latest = cam_latest
+    run(ag, clock, 0.3)
     assert [c for c in dog.sent if c[0] == "L"] == [("L", "char", config.ROBOT_ID)], dog.sent
 
     # 보드 재연결 시 LED를 다시 보냄

@@ -3,7 +3,6 @@
 ok 판단은 여기서만 한다 (대시보드는 ok 값만 보고 시간 기준을 따로 두지 않음):
   board.ok  보드 포트가 열려 있고 측정값(D)이 BOARD_OK_S(1초) 안에 옴
   cam.ok    머리 카메라 장이 CAM_OK_S(2초) 안에 옴
-  thermo.ok 온도 센서를 마지막으로 읽었을 때 값이 나옴
 영상은 MQTT로 보내지 않고 web(디버그 화면 8080) · floor_web(바닥 비전 모듈 화면 8090, 켜져 있을 때만) 링크로 본다.
 """
 import os
@@ -176,7 +175,6 @@ class Health:
             "cam": self._cam(now),
             "model": {"ready": bool(det is not None and det.ready), "version": getattr(det, "version", None) if det else None,
                       "ms": round(det.ms, 1) if det is not None and isinstance(getattr(det, "ms", None), (int, float)) else None},   # 마지막 추론
-            "thermo": {"ok": getattr(ag.thermo, "last", None) is not None},
             "pi": {"cpu_temp_c": self.stats.cpu_temp(), "cpu_pct": self.stats.cpu_pct(), "mem_pct": mem.get("pct"),
                    "undervolt": thr.get("undervolt_now"), "throttled": thr.get("throttled_now"),
                    "loop_ms": ag.loop_ms_max()},   # 최근 1초 가장 오래 걸린 step (추론이 반복을 막는 정도)

@@ -1,7 +1,7 @@
 """이벤트 기록(SQLite)
 셀프 체크: python -m server.events
 
-화재 판단은 사람이 한다 (팀 결정, 교차 확인은 뺌). heat · flame 이벤트는 저장해서 대시보드에 띄우기만 하고,
+화재 판단은 사람이 한다 (팀 결정, 교차 확인은 뺌). flame 이벤트는 저장해서 대시보드에 띄우기만 하고,
 관리자가 대시보드의 "화재 확정"을 누르면 POST /mode {"mode": "evacuate", "fire": 마커}로 대피가 시작된다 (api.py).
 """
 import json
