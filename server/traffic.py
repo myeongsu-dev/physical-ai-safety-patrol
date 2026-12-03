@@ -66,7 +66,7 @@ class Traffic:
         s = self.fleet.robots.get(robot, {})
         keys = {"priority": map_config.PRIORITY.index(self.kind(robot)) if self.kind(robot) in map_config.PRIORITY
                 else len(map_config.PRIORITY),
-                "battery": s.get("battery", 100), "name": robot}
+                "battery": self.fleet.battery(robot) if self.fleet.battery(robot) is not None else 100, "name": robot}
         return tuple(keys[k] for k in map_config.TIE_BREAK)
 
     def next_marker(self, robot):
@@ -140,7 +140,7 @@ class Traffic:
         rp = map_config.BATTERY_CHECK.get(role)   # 확인은 꺾는 곳 한 마커 앞 (A 13, B 8)
         s = self.fleet.robots.get(robot, {})
         if not rp or marker != rp["marker"] or self.fleet.heading.get(robot) != rp["heading"] \
-                or s.get("battery", 100) > map_config.BATTERY_RETURN:
+                or self.fleet.battery(robot) is None or self.fleet.battery(robot) > map_config.BATTERY_RETURN:   # 배터리를 모르면 복귀 판단 안 함
             return []
         if self.lanes.get(DOCK_LANE) not in (None, robot):
             log.info("%s 복귀할 때인데 도크 길을 %s가 쓰는 중 → 한 바퀴 더", robot, self.lanes[DOCK_LANE])
