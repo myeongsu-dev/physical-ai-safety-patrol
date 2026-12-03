@@ -447,8 +447,9 @@ async function failText(res) {
 // ---------- 전체 정지 (관리자 화면, server #121) ----------
 // POST /fleet/stop {"on": true}: 서버가 모든 로봇에 stop을 보내고, 풀 때까지({"on": false}) 어떤 출발도 받지 않는다.
 // 풀어도 서버는 스스로 출발시키지 않는다. 대피 안내(guide) 중인 로봇에는 stop을 보내지 않아 화살표가 그대로다 (#121 리뷰).
-// 켜기 · 풀기 모두 한 번 더 묻는다. 켜졌는지는 서버의 halt 메시지(store.halted)로 보인다
-const fleetStop = { confirming: null, pending: false, error: null }; // confirming: "on" · "off"
+// 켜기는 비상 정지라 누르면 바로 보낸다 (잘못 눌러도 로봇이 서기만 함). 풀기만 한 번 더 묻는다.
+// 켜졌는지는 서버의 halt 메시지(store.halted)로 보인다
+const fleetStop = { confirming: null, pending: false, error: null }; // confirming: "off" (풀기 묻는 중)
 let fleetStopKey = "";
 
 function renderFleetStop() {
@@ -461,10 +462,6 @@ function renderFleetStop() {
   let html;
   if (fleetStop.pending) {
     html = `<button type="button" class="fleet-stop-btn" disabled>보내는 중</button>`;
-  } else if (fleetStop.confirming === "on") {
-    html = `<p class="fleet-stop-ask">모든 로봇에 정지를 보냅니다. 풀 때까지 어떤 로봇도 출발하지 않습니다. 대피 안내 중인 로봇은 화살표를 계속 띄웁니다</p>
-      <button type="button" class="fleet-stop-btn sure" data-fleet-stop="on" data-sure="1">전체 정지</button>
-      <button type="button" class="fleet-stop-btn minor" data-fleet-stop-cancel="1">취소</button>`;
   } else if (fleetStop.confirming === "off") {
     html = `<p class="fleet-stop-ask">전체 정지를 풉니다. 로봇은 스스로 출발하지 않으니, 멈춘 로봇은 카드의 다시 출발로 내보내 주세요</p>
       <button type="button" class="fleet-stop-btn sure" data-fleet-stop="off" data-sure="1">전체 정지 풀기</button>
@@ -480,8 +477,8 @@ function renderFleetStop() {
 
 async function sendFleetStop(on, sure) {
   if (fleetStop.pending) return;
-  if (!sure) {
-    fleetStop.confirming = on ? "on" : "off";
+  if (!on && !sure) {
+    fleetStop.confirming = "off";
     fleetStop.error = null;
     render();
     return;

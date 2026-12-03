@@ -1556,7 +1556,7 @@ class FakeAudioContext {
   app.stop();
 }
 
-// ---------- 전체 정지 (server #121 POST /fleet/stop): 한 번 더 묻고 켜기 · 풀기, 띠, 켜져 있으면 다시 출발 대신 까닭 ----------
+// ---------- 전체 정지 (server #121 POST /fleet/stop): 켜기는 바로, 풀기만 한 번 더 묻기, 띠, 켜져 있으면 다시 출발 대신 까닭 ----------
 {
   const { createStore, apply } = await import("./js/store.js");
   const st = createStore();
@@ -1571,17 +1571,8 @@ class FakeAudioContext {
   const card = (n) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>MD-${n}<`));
   assert.match(el("fleet-stop").innerHTML, /data-fleet-stop="on">전체 정지<\/button>/);
   assert.equal(el("halt-banner").hidden, true);
-  // 누르면 먼저 묻는다 (아직 안 보냄)
+  // 비상 정지라 묻지 않고 한 번에 켜짐: 띠, 모든 로봇 멈춤, 다시 출발 대신 까닭
   await app.click({ fleetStop: "on" });
-  assert.equal(fake.halted, false);
-  assert.match(el("fleet-stop").innerHTML, /모든 로봇에 정지를 보냅니다/);
-  assert.match(el("fleet-stop").innerHTML, /대피 안내 중인 로봇은 화살표를 계속 띄웁니다/);
-  await app.click({ fleetStopCancel: "1" });
-  assert.ok(!el("fleet-stop").innerHTML.includes("모든 로봇에 정지를 보냅니다"), "취소");
-  assert.equal(fake.halted, false);
-  // 확인하면 켜짐: 띠, 모든 로봇 멈춤, 다시 출발 대신 까닭
-  await app.click({ fleetStop: "on" });
-  await app.click({ fleetStop: "on", sure: "1" });
   await tickWait();
   assert.equal(fake.halted, true);
   assert.equal(el("halt-banner").hidden, false);
@@ -1593,9 +1584,14 @@ class FakeAudioContext {
   fake.drop();
   await tickWait(2100);
   assert.equal(el("halt-banner").hidden, false);
-  // 풀기도 한 번 더 묻고, 풀어도 로봇은 그대로 서 있음 (서버가 스스로 안 내보냄)
+  // 풀기는 한 번 더 묻고(취소하면 그대로), 풀어도 로봇은 그대로 서 있음 (서버가 스스로 안 내보냄)
   await app.click({ fleetStop: "off" });
+  assert.equal(fake.halted, true, "묻는 동안은 아직 안 보냄");
   assert.match(el("fleet-stop").innerHTML, /로봇은 스스로 출발하지 않으니/);
+  await app.click({ fleetStopCancel: "1" });
+  assert.ok(!el("fleet-stop").innerHTML.includes("로봇은 스스로 출발하지 않으니"), "취소");
+  assert.equal(fake.halted, true);
+  await app.click({ fleetStop: "off" });
   await app.click({ fleetStop: "off", sure: "1" });
   await tickWait();
   assert.equal(fake.halted, false);
@@ -1603,7 +1599,7 @@ class FakeAudioContext {
   assert.match(card(1), /data-resume="A">다시 출발/);
   // 못 보내면 까닭 (가짜 서버 잠금: 비밀번호가 틀린 것처럼 401)
   fake.adminPassword = "nope";
-  await app.click({ fleetStop: "on", sure: "1" });
+  await app.click({ fleetStop: "on" });
   await tickWait();
   fake.adminPassword = null;
   assert.match(el("fleet-stop").innerHTML, /전체 정지를 보내지 못했습니다/);
