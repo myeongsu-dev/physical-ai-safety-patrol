@@ -17,6 +17,9 @@ svg text[fill="#c9daf0"] { fill: var(--map-rack-text, #c9daf0); }
 svg [stroke="#dfe9f5"] { stroke: var(--map-path, #dfe9f5); filter: var(--map-path-glow, url(#map-glow)); }
 svg [fill="#0b1626"] { fill: var(--map-marker, #0b1626); }
 svg rect[stroke="#f5c542"] { stroke: var(--map-marker-line, #f5c542); }
+/* 충전 스테이션 노란 구역 테두리와 고리 띠 (맵 v5). 마커 테두리와 같은 노랑이라 class로 따로 */
+svg rect.map-dock-area { stroke: var(--map-dock-line, #f5c542); }
+svg rect.map-dock-ring { stroke: var(--map-dock-ring, #16263d); }
 svg text[fill="#fff"] { fill: var(--map-marker-text, #fff); }
 svg [fill="#0d1a2c"] { fill: var(--map-pill, #0d1a2c); }
 svg text[fill="#dbe7f5"] { fill: var(--map-pill-text, #dbe7f5); }
@@ -108,6 +111,8 @@ html:not([data-theme="dark"]) {
   --map-fire: #da1e28;
   --map-fire-text: #a2191f;
   --map-halo: #ffffff;
+  --map-dock-line: #d2a106;
+  --map-dock-ring: #e8e8e8;
 }
 /* 밝은 지도에서 화재 · 경보 글자는 진한 빨강 (원래 색은 어두운 지도용 연분홍) */
 html:not([data-theme="dark"]) svg .map-label-alert { fill: var(--bad); }

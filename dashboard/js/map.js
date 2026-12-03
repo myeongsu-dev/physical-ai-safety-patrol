@@ -1,6 +1,6 @@
 // 미션맵 지도 (바탕만). 대시보드 계획 페이지의 관제 지도를 옮긴 것.
 // 배치는 미션맵 약도 그대로, 코너는 직각, QR 대신 마커 번호.
-// 좌표는 약도 이미지를 옮긴 값(2000 x 1444 기준)이라 server/map_config.py의 xy(원본 사진 기준)와는 다르다.
+// 좌표는 약도 이미지를 옮긴 값(2000 x 1600 기준, 맵 v5)이라 server/map_config.py의 xy(원본 사진 기준)와는 다르다.
 // 마커 번호는 같다 (1~16).
 //
 // 바탕(baseMap)에는 경보 위치, 로봇 위치, 대피 화살표를 그리지 않는다. 받은 데이터로 위에 얹는 층은 아래 fireLayer · guideLayer · robotLayer.
@@ -12,22 +12,22 @@ const C = {
   cyan: "#3ee0ff", off: "#8aa0b9", orange: "#ff9f1a",
 };
 
-export const VIEWBOX = "40 40 1920 1330";
+export const VIEWBOX = "40 40 1920 1560";
 
 // 순찰 통로 (x1, y1, x2, y2)
 export const SEGMENTS = [
   [340, 160, 1650, 160], [1650, 160, 1650, 890], [1650, 890, 340, 890], [340, 890, 340, 160],
-  [340, 553, 1650, 553], [773, 160, 773, 553], [1220, 160, 1220, 553], [1000, 553, 1000, 1163],
+  [340, 553, 1650, 553], [773, 160, 773, 553], [1220, 160, 1220, 553], [1000, 553, 1000, 1185],
 ];
 
 // 마커 번호 위치
 // 마커 1~15 배치 (11/27 회의). 위 줄 1~4, 가운데 줄 5~9 (7은 가운데 갈림길),
-// 아래 줄 10~14 (12는 가운데 갈림길), 15는 줄기 끝 도크 출입구 (아래는 도크 사각형 = 충전 스테이션, 마커 없음)
+// 아래 줄 10~14 (12는 가운데 갈림길), 15는 벽 바로 밖 충전 고리 북쪽 변 입구 (맵 v5. 고리에는 마커 없음)
 export const MARKER_POS = {
   1: [340, 160], 2: [773, 160], 3: [1220, 160], 4: [1650, 160],
   5: [340, 553], 6: [773, 553], 7: [1000, 553], 8: [1220, 553], 9: [1650, 553],
   10: [340, 890], 11: [670, 890], 12: [1000, 890], 13: [1325, 890], 14: [1650, 890],
-  15: [1000, 1090],
+  15: [1000, 1185],
 };
 
 // 구역 (랙이 있는 칸)
@@ -41,9 +41,9 @@ export const ZONES = {
 
 const DEFS =
   "<defs>" +
-  '<filter id="map-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1444"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+  '<filter id="map-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1600"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
   // 대피 길 둘레의 옅은 초록 번짐 (가로 · 세로 직선은 높이가 0이라 지도 전체 좌표로 잡는다)
-  '<filter id="map-guide-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1444">' +
+  '<filter id="map-guide-glow" filterUnits="userSpaceOnUse" x="0" y="0" width="2000" height="1600">' +
   '<feMorphology in="SourceAlpha" operator="dilate" radius="6" result="d"/><feGaussianBlur in="d" stdDeviation="6" result="b"/>' +
   `<feFlood flood-color="${C.green}" flood-opacity="0.45"/><feComposite in2="b" operator="in" result="g"/>` +
   '<feMerge><feMergeNode in="g"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
@@ -66,11 +66,24 @@ function bolt(x, y) {
   return `<path transform="translate(${x},${y})" d="M4,-22 L-12,4 H0 L-4,22 L12,-4 H0Z" fill="${C.yellow}"/>`;
 }
 
+// 충전 스테이션 노란 구역과 네모 고리 (맵 v5 그림과 같은 값)
+const DOCK_AREA = { x: 705, y: 1150, w: 650, h: 435 };
+const DOCK_RING = { x1: 770, y1: 1185, x2: 1290, y2: 1545 };
+// 고리 진행 방향 (시계 반대): 북쪽 변 서쪽, 서쪽 변 남쪽, 남쪽 변 동쪽(줄 자리 사이), 동쪽 변 북쪽
+const DOCK_ARROWS = [
+  [885, 1185, "W"], [1160, 1185, "W"], [770, 1365, "S"],
+  [940, 1545, "E"], [1080, 1545, "E"], [1220, 1545, "E"], [1290, 1340, "N"],
+];
+function ringArrow(x, y, dir) {
+  const a = { E: 0, S: 90, W: 180, N: -90 }[dir];
+  return `<path transform="translate(${x},${y}) rotate(${a})" d="M-10,-14 L10,0 L-10,14" fill="none" stroke="${C.muted}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`;
+}
+
 // 지도 바탕 SVG 내용 (<svg> 안에 넣는 문자열)
 // under: 통로 위, 마커 번호 아래에 넣을 내용 (화재 위치·대피 화살표 층). 마커 번호가 가려지지 않게
 export function baseMap(under = "") {
   let s = DEFS;
-  s += `<rect x="40" y="40" width="1920" height="1330" fill="${C.bg}"/>`;
+  s += `<rect x="40" y="40" width="1920" height="1560" fill="${C.bg}"/>`;
 
   // 바닥과 벽 (비상구 자리는 비워 둠)
   s += `<rect x="258" y="73" width="1480" height="1065" fill="${C.floor}"/><rect x="258" y="73" width="1480" height="1065" fill="url(#map-grid)"/>`;
@@ -83,11 +96,15 @@ export function baseMap(under = "") {
   s += `<rect x="1748" y="500" width="152" height="120" fill="url(#map-exit)" stroke="${C.green}" stroke-width="3"/>`;
   s += '<text class="map-label map-label-exit" x="1900" y="486" font-size="28" font-weight="700" text-anchor="end" fill="#eafff1" paint-order="stroke" stroke-width="8" stroke-linejoin="round">비상구 2</text><path d="M1796,585 H1856 M1856,585 l-14,-10 M1856,585 l-14,10" stroke="#eafff1" stroke-width="4" fill="none"/>';
 
-  // 충전 스테이션
-  s += `<rect x="863" y="1163" width="268" height="160" fill="#0d1a2c" stroke="${C.wall}" stroke-width="3" stroke-dasharray="16 10"/>`;
-  s += '<rect x="863" y="1163" width="16" height="160" fill="url(#map-stripe)"/><rect x="1115" y="1163" width="16" height="160" fill="url(#map-stripe)"/>';
-  s += pill(1290, 1243, "충전 스테이션");
-  s += bolt(1060, 1210);
+  // 충전 스테이션 (맵 v5): 노란 테두리 구역 안 네모 고리. 시계 반대 방향으로만 돈다.
+  // 들어올 때 15에서 서쪽 → 서쪽 변 → 남쪽 변 줄 맨 뒤, 줄 맨 앞(남동쪽 모서리)이 동쪽 변으로 올라와 15에서 북쪽으로 나감
+  s += `<rect class="map-dock-area" x="${DOCK_AREA.x}" y="${DOCK_AREA.y}" width="${DOCK_AREA.w}" height="${DOCK_AREA.h}" fill="#0d1a2c" stroke="${C.yellow}" stroke-width="8"/>`;
+  const { x1, y1, x2, y2 } = DOCK_RING;
+  s += `<rect class="map-dock-ring" x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="36" fill="none" stroke="#16263d" stroke-width="56"/>`;
+  s += `<path d="M${x1},${y1} H${x2} V${y2} H${x1}Z" fill="none" stroke="${C.one}" stroke-width="5" stroke-dasharray="20 12" filter="url(#map-glow)"/>`;
+  for (const [x, y, dir] of DOCK_ARROWS) s += ringArrow(x, y, dir);
+  s += pill((x1 + x2) / 2, (y1 + y2) / 2 + 30, "충전 스테이션");
+  s += bolt((x1 + x2) / 2, (y1 + y2) / 2 - 40);
 
   // 구역
   for (const [id, r] of Object.entries(ZONES)) {
@@ -114,8 +131,9 @@ export function baseMap(under = "") {
 // 길 중간에 멈춘 로봇(stopped)은 주황 테두리
 // 지난 마커 위치에 그린다. 같은 마커에 여러 대면 옆으로 나란히.
 // 끊긴 로봇은 회색 점선으로 마지막 위치에 그린다.
-// 도크 줄에 선 로봇(dock "queue")은 충전 스테이션 칸 안에 줄 순서(dockPos)대로 두 줄로
-const DOCK_SLOTS = [[935, 1205], [1060, 1205], [935, 1285], [1060, 1285]];
+// 도크 줄에 선 로봇(dock "queue")은 충전 고리 위에 줄 순서(dockPos)대로.
+// 1번은 남동쪽 모서리(줄 맨 앞), 2~4번은 남쪽 변을 따라 서쪽으로
+const DOCK_SLOTS = [[1290, 1490], [1150, 1539], [1010, 1539], [870, 1539]];
 export function robotLayer(robots) {
   const byMarker = {};
   const queued = [];
@@ -206,16 +224,14 @@ function points(list) {
 //   - danger: 불 주변 위험 구역 마커 (서버가 구함). 주황 점선 원. 대피 길은 되도록 피하지만 지날 수도 있음
 // 불난 마커의 "화재" 글자는
 //   - 기본은 원 아래 (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
-//   - 아래가 바깥벽이면(15) 원 오른쪽
-//   - 충전 스테이션 안이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
+//   - 아래가 바깥벽이면 원 오른쪽
+//   - 벽 밖 충전 고리 입구(15)면 원 아래 고리 안쪽 (비어 있는 자리)
 const FLOOR_BOTTOM = 1128; // 바깥벽 안쪽 선 y (baseMap)
-const DOCK_LEFT = 863;     // 충전 스테이션 왼쪽 x (baseMap)
 // 글자는 지도 폭에 맞춰 커지므로(css .map-label) 원에서 멀어지는 쪽으로 자라게 기준선을 잡는다
 const FIRE_GAP = 80;       // 마커 중심에서 글자까지 (원 반지름 64 + 테두리)
 const FIRE_ROOM = 90;      // 아래에 글자가 들어갈 자리 (가장 커졌을 때)
 function fireLabelAt(x, y) {
-  if (y + FIRE_GAP + FIRE_ROOM <= FLOOR_BOTTOM) return `x="${x}" y="${y + FIRE_GAP}" text-anchor="middle" dominant-baseline="hanging"`;
-  if (y > FLOOR_BOTTOM) return `x="${DOCK_LEFT - 18}" y="${y}" text-anchor="end" dominant-baseline="central"`;
+  if (y + FIRE_GAP + FIRE_ROOM <= FLOOR_BOTTOM || y > FLOOR_BOTTOM) return `x="${x}" y="${y + FIRE_GAP}" text-anchor="middle" dominant-baseline="hanging"`;
   return `x="${x + FIRE_GAP}" y="${y}" text-anchor="start" dominant-baseline="central"`;
 }
 const DANGER = C.orange;
@@ -380,7 +396,7 @@ export function legendHtml({ robots = false } = {}) {
     swatch(`<line x1="1" y1="9" x2="29" y2="9" stroke="${C.one}" stroke-width="3" stroke-dasharray="7 4"/>`) + "순찰 통로",
     swatch(`<rect x="7" y="1" width="16" height="16" rx="3" fill="#0b1626" stroke="${C.yellow}" stroke-width="2"/>`) + `마커 번호 1~${Object.keys(MARKER_POS).length}`,
     swatch(`<rect x="3" y="2" width="24" height="14" fill="#0f3a24" stroke="${C.green}" stroke-width="2"/>`) + "비상구",
-    swatch(`<rect x="3" y="2" width="24" height="14" fill="none" stroke="${C.wall}" stroke-width="2" stroke-dasharray="4 3"/>`) + "충전 스테이션",
+    swatch(`<rect class="map-dock-area" x="3" y="2" width="24" height="14" fill="none" stroke="${C.yellow}" stroke-width="3"/>`) + "충전 스테이션",
   ];
   items.push(swatch(`<circle cx="15" cy="9" r="7" fill="${FIRE}" fill-opacity="0.3" stroke="${FIRE}" stroke-width="2"/>`) + "화재 위치");
   items.push(swatch(`<circle cx="15" cy="9" r="7" fill="${DANGER}" fill-opacity="0.12" stroke="${DANGER}" stroke-width="2" stroke-dasharray="3 2"/>`) + "불 주변 위험 구역");
