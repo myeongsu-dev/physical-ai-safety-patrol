@@ -397,6 +397,8 @@ Cam.line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]
 assert dt.ev_color() == "7"
 Cam.marker = bytes(7); assert dt.ev_color() == "-"
 Cam.marker = bytes([167, 1, 12, 80, 60, 20, 0]); assert dt.ev_color() == "12"
+# 맵에 없는 번호(17)는 잘못 읽은 것: "-"이고 마커 통과 직진도 안 걸림
+dt.st["marker_t"] = None; Cam.marker = bytes([1, 17, 80, 60, 20, 0, 0]); assert dt.ev_color() == "-" and dt.st["marker_t"] is None
 for bad in ([167, 9, 0, 0, 0, 0, 0], [1, 77, 0, 0, 0, 0, 0]):
     Cam.marker = bytes(bad)
     try:

@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.26.2"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.26.3"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -155,6 +155,9 @@ def ch_rows(key, none=999):
 
 
 MK_IDS = (0, 1)  # 0xB1 첫 바이트: 0 못 찾음, 1 찾음 (patrol_cam markerTask)
+# 미션맵에 붙인 마커 번호 (server/map_config.py MARKERS와 같게). 밖의 번호는 잘못 읽은 것으로 보고 못 찾음("-")으로 침
+# (12/03 도크 근처에서 17 · 22를 읽음: 마커 통과 직진이 걸려 모서리를 지나칠 수 있음)
+MARKER_IDS = range(1, 16)
 
 
 def ev_color():
@@ -165,7 +168,7 @@ def ev_color():
     k = 0 if c[0] in MK_IDS else 1
     if c[k] not in MK_IDS or c[k + 1] >= 50:  # DICT_4X4_50
         raise ValueError("I2C 자리 안 맞음: %s" % list(c[:3]))
-    if c[k]:
+    if c[k] and c[k + 1] in MARKER_IDS:
         st["marker_t"] = now()
         return str(c[k + 1])
     return "-"
