@@ -133,6 +133,11 @@ class Fleet:
         self.started[robot] = self.clock()
         return [(protocol.topic(robot, "cmd"), protocol.command("patrol", role=role))]
 
+    def battery(self, robot):
+        """로봇이 보낸 배터리(%). 숫자가 아니면(None · 문자열 · bool) None (출발 · 비교 대상에서 뺌)"""
+        b = self.robots.get(robot, {}).get("battery")
+        return b if type(b) in (int, float) else None
+
     def auto_assign(self, auto=False, exclude=(), limit=None):
         """비어 있는 역할을 쉬는 로봇에게 나눠 주고 출발시킨다. 배터리가 많은 로봇부터 A, B 순서로.
         둘 다 hold(정지 이유)가 없는 로봇만. hold는 patrol · resume을 직접 보내야 풀린다 (POST /robots/…)
@@ -151,15 +156,18 @@ class Fleet:
                 return False
             if "hold" not in s or s["hold"] is not None:   # 정지 이유가 있거나 알 수 없음
                 return False
+            b = self.battery(n)
+            if b is None:          # 배터리를 모르는 로봇은 내보내지 않음 (12/03 검수: None 하나로 /fleet/start 500)
+                return False
             if auto:
                 return (s.get("status") in ("idle", "dock") and self.at_dock(n)
-                        and s.get("battery", 0) >= map_config.BATTERY_START)
-            return s.get("battery", 0) > map_config.BATTERY_RETURN
+                        and b >= map_config.BATTERY_START)
+            return b > map_config.BATTERY_RETURN
         if auto:
             line = self.dock_line()
             ready = line[:1] if line and ready(line[0]) else []
         else:
-            ready = sorted(filter(ready, self.robots), key=lambda n: (-self.robots[n].get("battery", 0), n))
+            ready = sorted(filter(ready, self.robots), key=lambda n: (-self.battery(n), n))
         out = []
         for role, robot in list(zip(free_roles, ready))[:limit]:
             out += self.assign(robot, role)

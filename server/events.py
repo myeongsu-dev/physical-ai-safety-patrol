@@ -94,7 +94,9 @@ class EventLog:
     @staticmethod
     def _row(event_id, robot, body, received, checked, false_alarm):
         """received_ms: 서버가 받은 시각(ms). Pi의 ts_ms와 빼면 이벤트 지연. checked: 닫혔는지, checked_at: 닫은 시각(초), false_alarm: 오탐이면 true (안 닫혔으면 null)"""
-        return {"kind": "event", "id": event_id, "robot": robot, **json.loads(body),
+        # 로봇이 보낸 내용을 먼저 펼치고 서버 값을 뒤에 둠: 로봇이 kind · id · robot을 넣어 보내도 덮어쓰지 못함
+        # (대시보드가 id를 그대로 쓰는 곳이 있어 XSS도 같이 막음)
+        return {**json.loads(body), "kind": "event", "id": event_id, "robot": robot,
                 "received_ms": int(received * 1000),
                 "checked": checked is not None, "checked_at": checked,
                 "false_alarm": None if checked is None else bool(false_alarm)}
