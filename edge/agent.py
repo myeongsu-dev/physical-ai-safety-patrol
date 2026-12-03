@@ -357,7 +357,9 @@ class Agent:
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
         # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
         lx = t.get("lx")
-        jump = config.TURN_JUMP > 0 and lx is not None and x >= 0 and -t["dir"] * (x - lx) >= config.TURN_JUMP
+        # 돌기 첫머리(TURN_JUMP_DEG 전)는 몸이 흔들려 원래 선이 가운데로 돌아오기도 해서 안 봄 (12/03 B 5: 0°에서 34 → 79)
+        jump = (config.TURN_JUMP > 0 and lx is not None and x >= 0 and -t["dir"] * (x - lx) >= config.TURN_JUMP
+                and (turned is None or turned >= config.TURN_JUMP_DEG))
         if x >= 0:
             t["lx"] = x
         if not t["gone"] and (x < 0 or edge or jump):

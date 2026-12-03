@@ -88,6 +88,7 @@ TURN_EDGE = _get("TURN_EDGE", 20.0, float)               # 원래 선이 빠졌�
 TURN_LINE_HALF = _get("TURN_LINE_HALF", 30.0, float)     # 새 선을 잡았다고 보는 범위: 가운데 80 ± 이 값
 TURN_LINE_HOLD_S = _get("TURN_LINE_HOLD_S", 0.3, float)  # 새 선이 가운데에 이만큼 머물면 잡음
 TURN_JUMP = _get("TURN_JUMP", 40, float)            # 돌기 중 선 x가 이만큼 한 번에 도는 쪽으로 뛰면 새 가지로 갈아탄 것 = 원래 선 빠짐 (0이면 끔). 12/03 실기: B 5에서 31 → 79 → 126으로 갈아타 빠짐을 못 봄
+TURN_JUMP_DEG = _get("TURN_JUMP_DEG", 8, float)      # 이만큼 돈 뒤에만 TURN_JUMP를 봄 (yaw 없으면 바로)
 OFF_ROUTE_STOP = _get("OFF_ROUTE_STOP", 1, int)      # 순찰 중 동선에 없는 마커를 읽으면(갈림길에서 잘못 듦) 안전 정지 hold "route" (0이면 끔). 12/03 실기: 12에서 7로 잘못 듦
 TURN_MAX_DEG = _get("TURN_MAX_DEG", 140.0, float)        # 이만큼 돌아도 못 잡으면 안전 정지 (hold line)
 TURN_MAX_S = _get("TURN_MAX_S", 30.0, float)             # 이만큼 돌아도 못 잡으면 안전 정지 (yaw가 없을 때 대비)
