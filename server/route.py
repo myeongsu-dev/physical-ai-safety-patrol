@@ -194,10 +194,10 @@ def drive(prev, cur, turn):
 if __name__ == "__main__":
     nb = edges()
     grid = {(1, 2), (2, 3), (3, 4), (1, 5), (2, 6), (3, 8), (4, 9), (5, 6), (6, 7), (7, 8), (8, 9),
-            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15), (15, 16)}
+            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15)}
     assert {(a, b) for a in nb for b in nb[a] if a < b} == grid, "동선으로 이은 길이 지도 격자와 다름"
     assert {m for m in map_config.MARKERS if junction(m)} == {2, 3, 5, 6, 7, 8, 9, 12}
-    assert shortest_path(7, 16) == [7, 12, 15, 16] and shortest_path(16, 16) == [16]
+    assert shortest_path(7, 15) == [7, 12, 15] and shortest_path(15, 15) == [15]
 
     # 1) 손으로 쓴 갈림길 표(map_config.TURNS)와 계산이 같은지: 표에 있는 (마커, 진행 방향)마다
     #    그 방향으로 이 마커에 들어오는 지난 마커를 동선에서 찾아 비교
@@ -243,18 +243,18 @@ if __name__ == "__main__":
                 prev, cur, steps = cur, drive(prev, cur, turn_at(role, prev, cur, going="dock")), steps + 1
             assert cur == map_config.DOCK_MARKER, (role, loop[i - 1], loop[i])
 
-    assert forward_path(12, 11, 16)[:3] == [11, 10, 5]                # 도크 반대로 가던 로봇은 돌아서 감 (U턴 없음)
-    assert forward_path(None, 11, 16) == [11, 12, 15, 16]
+    assert forward_path(12, 11, 15)[:3] == [11, 10, 5]                # 도크 반대로 가던 로봇은 돌아서 감 (U턴 없음)
+    assert forward_path(None, 11, 15) == [11, 12, 15]
 
     # 3) 복귀(dock): 복귀 지점에서 도크 쪽으로, 그 뒤 도크까지
     assert turn_at("A", 13, 12) == "straight" and turn_at("A", 13, 12, going="dock") == "left"
     assert turn_at("B", 8, 7) == "straight" and turn_at("B", 8, 7, going="dock") == "left"
     assert turn_at("B", 7, 12, going="dock") == "straight"            # 줄기 따라 내려가 15로
-    assert turn_at("B", 12, 15, going="dock") == "follow" and next_marker("B", 15, 16, going="dock") is None
-    # 4) 출발: 도크 → 15 → 12에서 A는 왼쪽(11), B는 직진(7), B는 7에서 왼쪽(6)
+    assert next_marker("B", 12, 15, going="dock") is None                # 15(충전 고리 입구)에 닿으면 끝
+    # 4) 출발: 도크(15) → 12에서 A는 왼쪽(11), B는 직진(7), B는 7에서 왼쪽(6)
     assert turn_at("A", 15, 12) == "left" and turn_at("B", 15, 12) == "straight" and turn_at("B", 12, 7) == "left"
-    assert next_marker("A", None, 16) == 15 and next_marker("B", 15, 16) == 15   # 충전 뒤 출발: 지난 마커가 15여도 나감
-    assert drive(15, 16, turn_at("A", 15, 16)) == 15
+    assert next_marker("A", None, 15) == 12 and next_marker("B", 12, 15) == 12   # 충전 뒤 출발: 지난 마커가 12여도 나감
+    assert drive(12, 15, turn_at("A", 12, 15)) == 12
     # 5) 과열 확인 출동(go): 최단 길로. 9에서 출발해 3으로: 9 → 4 → 3 (위로 = 왼쪽, 서쪽에서 온 로봇 기준)
     assert next_marker("A", 14, 9, going="go", zone=3) in (4, 8)
     # 6) 모르는 경우

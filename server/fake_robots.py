@@ -233,7 +233,7 @@ def selfcheck():
         assert b.tick(chance=0) == []
         seen.append(b.marker)
     route = map_config.ROUTES["A"]
-    assert seen[MARKER_SEC] == route["entry"][1], seen[:10]      # 도크 → 15 → 고리
+    assert seen[MARKER_SEC] == (route["entry"] + route["loop"])[1], seen[:10]   # 도크(15) → 고리
     assert set(route["loop"]) <= set(seen) and not {6, 7, 8} & set(seen)   # A 고리만 돈다 (안쪽 6·7·8은 B만)
     assert b.state()["role"] == "A" and b.battery < 50
     b.on_cmd({"cmd": "stop"}); assert b.status == "idle" and b.state()["hold"] == "stop"

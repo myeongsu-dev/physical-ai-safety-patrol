@@ -169,27 +169,27 @@ if __name__ == "__main__":
     nb = edges()
     assert all(nb[m] for m in map_config.MARKERS), "어디와도 안 이어진 마커"
     grid = {(1, 2), (2, 3), (3, 4), (1, 5), (2, 6), (3, 8), (4, 9), (5, 6), (6, 7), (7, 8), (8, 9),
-            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15), (15, 16)}
+            (5, 10), (7, 12), (9, 14), (10, 11), (11, 12), (12, 13), (13, 14), (12, 15)}
     assert {(x, y) for x in nb for y in nb[x] if x < y} == grid, "ROUTES로 이은 길이 지도 격자와 다름"
-    assert compass(1, 2) == "E" and compass(10, 5) == "N" and compass(15, 16) == "S"
-    # 불 없음, 출구 16(도크): 모두 16으로. 15는 바로 아래(S), 16은 here
-    p = {a["marker"]: a for a in plan(exits=[16])}
-    assert p[16]["dir"] == "here" and p[15] == {"marker": 15, "dir": "S", "exit": 16, "path": [15, 16]}
-    assert all(a["path"][-1] == 16 for a in p.values())
+    assert compass(1, 2) == "E" and compass(10, 5) == "N" and compass(12, 15) == "S"
+    # 불 없음, 출구 15(도크): 모두 15로. 12는 바로 아래(S), 15는 here
+    p = {a["marker"]: a for a in plan(exits=[15])}
+    assert p[15]["dir"] == "here" and p[12] == {"marker": 12, "dir": "S", "exit": 15, "path": [12, 15]}
+    assert all(a["path"][-1] == 15 for a in p.values())
     # 7에서 불: 7을 지나던 경로는 돌아감, 7은 x
-    p = {a["marker"]: a for a in plan(fire=7, exits=[16])}
+    p = {a["marker"]: a for a in plan(fire=7, exits=[15])}
     assert p[7]["dir"] == "x" and all(7 not in a["path"] for a in p.values())
-    assert p[6]["path"][-1] == 16
-    # 도크로 가는 유일한 길(15)에서 불: 모두 갈 수 없음(x)
-    p = {a["marker"]: a for a in plan(fire=15, exits=[16])}
-    assert all(a["dir"] == "x" for m, a in p.items() if m != 16)
+    assert p[6]["path"][-1] == 15
+    # 도크로 가는 유일한 길(12)에서 불: 모두 갈 수 없음(x)
+    p = {a["marker"]: a for a in plan(fire=12, exits=[15])}
+    assert all(a["dir"] == "x" for m, a in p.items() if m != 15)
     # 출구가 둘이면 가까운 쪽으로
-    p = {a["marker"]: a for a in plan(exits=[16, 1])}
-    assert p[2]["exit"] == 1 and p[2]["dir"] == "W" and p[13]["exit"] == 16
+    p = {a["marker"]: a for a in plan(exits=[15, 1])}
+    assert p[2]["exit"] == 1 and p[2]["dir"] == "W" and p[13]["exit"] == 15
     # 팀이 정한 출구(5, 9): 모두 둘 중 가까운 쪽으로, 5에서 불나면 9로
     p = {a["marker"]: a for a in plan()}
     assert map_config.EXITS == [5, 9] and p[5]["dir"] == p[9]["dir"] == "here"
-    assert p[1]["exit"] == 5 and p[4]["exit"] == 9 and p[16]["path"][0] == 16 and p[16]["exit"] in (5, 9)
+    assert p[1]["exit"] == 5 and p[4]["exit"] == 9 and p[15]["path"][0] == 15 and p[15]["exit"] in (5, 9)
     p = {a["marker"]: a for a in plan(fire=5)}
     assert all(a["exit"] == 9 for m, a in p.items() if m != 5)
     # 불 위치는 그때그때: 불 주변(위험 구역)을 피해 반대편 출구로. 6에서 불 → 위험 2·5·7
@@ -232,7 +232,7 @@ if __name__ == "__main__":
     p = {a["marker"]: a for a in plan(exits=[1])}
     assert p[5]["dir"] == "N" and guide_commands(f, plan(exits=[1])) == [("A", {"cmd": "guide", "arrow": "up"})]
     # 도크에서 쉬는 로봇에는 guide 안 보냄
-    f.update_state("C", {"marker": 15, "status": "patrol", "battery": 80})
-    f.update_state("C", {"marker": 16, "status": "idle", "battery": 80})    # 15 → 16: 도크에 들어와 쉼
+    f.update_state("C", {"marker": 12, "status": "dock", "battery": 80})
+    f.update_state("C", {"marker": 15, "status": "idle", "battery": 80})    # 12 → 15: 도크에 들어와 쉼
     assert "C" not in {r for r, _ in guide_commands(f, plan())}
     print("dispatch ok: 불 없음 →", {a["marker"]: a["dir"] for a in plan()})
