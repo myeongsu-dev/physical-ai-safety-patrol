@@ -1,6 +1,8 @@
 """edge 셀프 체크. 장치·브로커 없이 PC에서 판단 흐름을 확인. 실행: python -m edge.selfcheck → "edge ok" """
 import json
+import os
 import tempfile
+import time
 from pathlib import Path
 
 from common import protocol
@@ -1335,11 +1337,55 @@ def check_stability(spool):
         ports.cam_port = saved_cam
 
 
+def check_calib(spool):
+    """바닥 카메라 각도 맞추는 동안 hold calib로 멈추고 출발을 막음, 끝나면 전 hold로 되돌림"""
+    flag = Path(config.FLOOR_CALIB_FLAG)
+    ag, dog, clock, events, states = make(spool)
+    dog.bat, dog.sonar = 7400, 50.0
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 1.2)
+    assert ag.status == "patrol"
+
+    flag.touch()   # 걷는 중 각도 맞추기 시작 → 섬
+    run(ag, clock, 0.2)
+    assert ag.status == "idle" and ag.hold == "calib" and states[-1]["hold"] == "calib"
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))   # 서버 · 관리자가 출발시켜도 안 걸음
+    run(ag, clock, 0.5)
+    assert ag.status == "idle" and ag.hold == "calib"
+
+    flag.unlink()   # 끝 → 풀림 (전 hold None), 서버가 다시 내보낼 수 있음
+    run(ag, clock, 0.2)
+    assert ag.hold is None and states[-1]["hold"] is None
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 1.2)
+    assert ag.status == "patrol"
+
+    # view.py가 죽어 표시 파일이 안 바뀌면 FLOOR_CALIB_STALE_S 뒤 풀림
+    flag.touch()
+    run(ag, clock, 0.2)
+    assert ag.hold == "calib"
+    old = time.time() - config.FLOOR_CALIB_STALE_S - 1
+    os.utime(flag, (old, old))
+    run(ag, clock, 0.2)
+    assert ag.hold is None
+    flag.unlink()
+
+    # 각도 맞추는 중 관리자 stop → 끝나도 stop은 남음 (사람이 풂)
+    flag.touch()
+    run(ag, clock, 0.2)
+    ag.reporter.inbox.put(("cmd", protocol.command("stop")))
+    run(ag, clock, 0.2)
+    flag.unlink()
+    run(ag, clock, 0.2)
+    assert ag.hold == "stop"
+
+
 if __name__ == "__main__":
     import logging
 
     logging.disable(logging.WARNING)  # 일부러 낸 오류 기록은 숨김 (결과만 "edge ok")
     with tempfile.TemporaryDirectory() as d:
+        config.FLOOR_CALIB_FLAG = str(Path(d) / "floor-calib")   # 이 기기에서 view.py가 각도를 맞추는 중이어도 시험에 안 섞이게
         check_parts()
         check_reporter(Path(d) / "r")
         check_messages(Path(d) / "m")
@@ -1352,6 +1398,7 @@ if __name__ == "__main__":
         check_web(Path(d) / "w")
         check_logs(Path(d) / "l")
         check_latency(Path(d) / "lat")
+        check_calib(Path(d) / "cal")
         logging.disable(logging.ERROR)  # 디스크 실패 · 보내기 스레드 예외 시험은 일부러 ERROR를 냄
         check_stability(Path(d) / "stab")
     print("edge ok")
