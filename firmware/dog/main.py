@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.33.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.33.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -57,8 +57,22 @@ def now():
     return time.ticks_ms()
 
 
+try:  # ESP32는 긴 stdout 쓰기 중 GIL을 놓고 한 글자씩 보내서, 한 번에 써도 두 스레드의 줄이 섞임 (F ok가 깨져 no_ack, 12/04)
+    import _thread
+    tx = _thread.allocate_lock()
+except Exception:
+    tx = None
+
+
 def send(*parts):
-    sys.stdout.write("CMD|" + "|".join(str(p) for p in parts) + "|$\n")  # 한 번에 써야 두 스레드의 줄이 섞이지 않음
+    s = "CMD|" + "|".join(str(p) for p in parts) + "|$\n"
+    if tx:
+        tx.acquire()
+    try:
+        sys.stdout.write(s)
+    finally:
+        if tx:
+            tx.release()
 
 
 # 읽기 오류 알림: 그냥 넘기던 센서 · 비전 모듈 읽기 실패를 CMD|!|read|자리 이유|$로 Pi에 알림 (Pi가 WARNING으로 기록).

@@ -244,6 +244,8 @@ class DogLink:
                 if parts[0] == "D":
                     self.d_gap.note()
                 self.inbox.put(parts)
+            else:  # 깨진 줄 (보드 출력이 섞였거나 잡음): 답을 잃으면 no_ack로만 보여서 남김
+                log.warning("보드 줄 버림: %r", raw[:120])
 
     def _hb_loop(self):
         paused = False
