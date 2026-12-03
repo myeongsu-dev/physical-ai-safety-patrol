@@ -51,7 +51,10 @@ class Fleet:
         if prev in map_config.MARKERS and new in map_config.MARKERS and prev != new:
             self.heading[robot] = route.compass(prev, new)
         if new in map_config.MARKERS:
-            self.saw_marker.add(robot)
+            if new == map_config.DOCK_MARKER:
+                self.saw_marker.discard(robot)        # 마지막이 도크 출입구면 Pi를 다시 켜 None이어도 도크로 봄
+            else:
+                self.saw_marker.add(robot)
         phase, old_phase = msg.get("dock_phase"), self.robots.get(robot, {}).get("dock_phase")
         if phase in ("in", "out") and phase != old_phase and robot in self.dock_queue:
             self.dock_queue.remove(robot)
@@ -249,6 +252,9 @@ if __name__ == "__main__":
     assert not j.at_dock("B") and j.auto_assign(auto=True) == []
     j.update_state("C", {"status": "idle", "battery": 90, "marker": 17, "hold": None})   # 지도에 없는 마커 = 못 읽음
     assert j.at_dock("C")
+    j.update_state("D", {"status": "idle", "battery": 90, "marker": 15, "hold": None})   # 15를 본 뒤 Pi 재시작 → 도크
+    j.update_state("D", {"status": "idle", "battery": 90, "marker": None, "hold": None})
+    assert j.at_dock("D")
     # 연결 끊김 (#39): 현장에서 끊긴 로봇의 역할은 비우지 않음. 도크에서 쉬다 끊긴 로봇은 상관없음
     m = Fleet(clock=lambda: now[0])
     m.update_state("A", {"status": "idle", "battery": 90, "marker": 15, "hold": None})
