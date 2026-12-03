@@ -591,7 +591,8 @@ class Server:
     def save_state(self):
         """대피 · 불 위치 · 전체 정지를 기록 파일에 남김 (서버를 다시 켜도 이어 가게, 검수 15번)"""
         self.events.set_value("server", {"mode": self.mode, "halted": self.halted,
-                                         "fires": [f if isinstance(f, int) else list(f) for f in self.fires]})
+                                         "fires": [f if isinstance(f, int) else list(f) for f in self.fires],
+                                         "heading": dict(self.fleet.heading)})   # 대피 화살표는 방향이 있어야 줌
 
     def restore_state(self):
         """서버를 다시 켤 때: 전체 정지는 그대로, 대피 중이었으면 대피 모드로 이어 가고 RESTORE_WAIT_S 뒤 화살표를 다시 보냄
@@ -602,6 +603,11 @@ class Server:
         self.halted = bool(s.get("halted"))
         if s.get("mode") == "evacuate":
             self.mode = "evacuate"
+            # 다시 켠 서버는 로봇이 마커를 바꿀 때만 방향을 앎. 대피 중엔 로봇이 서 있으니 저장한 방향으로
+            # (없으면 화살표 대신 stop을 받아 화살표가 꺼짐: 12/03 재시작 시뮬레이션)
+            heading = s.get("heading")
+            if isinstance(heading, dict):
+                self.fleet.heading.update({r: h for r, h in heading.items() if isinstance(r, str) and isinstance(h, str)})
             for f in s.get("fires") or []:
                 try:
                     self.add_fire(f)
@@ -1285,17 +1291,21 @@ def selfcheck():
     # 검수 15번: 서버를 다시 켜도 대피 · 불 위치 · 전체 정지를 이어 감
     db = Path(tempfile.mkdtemp()) / "ev.sqlite3"
     srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
-    st("A", 4, role="A"); st("A", 9, role="A")
+    st("A", 4, role="A"); st("A", 9, role="A"); st("B", 8, role="B"); st("B", 7, role="B")
     srv.set_mode("evacuate", fire=6); srv.halt_all(True)
+    assert {"A", "B"} <= srv.guided, srv.guided
     assert "A" in srv.guided, srv.guided
     srv.events.db.close()
     srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
     assert srv.mode == "evacuate" and srv.fires == [6] and srv.halted and srv.evac is None
     st("A", 4, "guide", hold="guide", role="A"); st("A", 9, "guide", hold="guide", role="A")
+    st("B", 7, "guide", hold="guide", role="B")              # 다시 켠 뒤 마커가 안 바뀜: 방향은 저장한 것으로
+    assert srv.fleet.roles.get("B") == "B"                    # 현장에 서 있는 로봇도 역할 복구
     srv.tick()
     assert not srv.guided                                     # 아직 RESTORE_WAIT_S 안 됨: 로봇 위치를 더 받음
     now[0] += RESTORE_WAIT_S; st("A", 9, "guide", hold="guide", role="A"); srv.tick()
-    assert srv.evac and srv.evac["fires"] == [6] and "A" in srv.guided, (srv.evac, srv.guided)
+    assert srv.evac and srv.evac["fires"] == [6] and {"A", "B"} <= srv.guided, (srv.evac, srv.guided)
+    assert not any(m.get("cmd") == "stop" for _, m in srv.sent), srv.sent
     assert any(t == "potent/A/cmd" and m.get("cmd") == "guide" for t, m in srv.sent)
     assert not any(m.get("cmd") == "resume" for _, m in srv.sent)
     # 정지 중 대피 해제: 화살표 로봇은 stop (정지를 풀어도 저절로 안 나감)
