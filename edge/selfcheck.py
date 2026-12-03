@@ -1042,6 +1042,12 @@ def check_led_id(spool):
     run(ag, clock, 0.2)
     assert [c for c in dog.sent if c[0] == "L"] == [("L", "char", config.ROBOT_ID)], dog.sent
 
+    # 순찰 코스를 받으면 코스 글자(보드 그림 A · B)
+    dog.sent.clear()
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol", role="B")))
+    run(ag, clock, 0.2)
+    assert [c for c in dog.sent if c[0] == "L"] == [("L", "arrow", "B")], dog.sent
+
 
 if __name__ == "__main__":
     import logging

@@ -803,10 +803,11 @@ class Agent:
         return self.model is None or self.model.ready
 
     def _sync_led(self, now):
-        """대피 안내 중이 아닐 때 모듈이 모두 정상이면 로봇 이름(ROBOT_ID), 아니면 끔"""
+        """대피 안내 중이 아닐 때 모듈이 모두 정상이면 순찰 코스 글자(A · B, 보드 그림), 코스가 없으면 로봇 이름(ROBOT_ID), 아니면 끔"""
         if not self.dog.connected or self.status == "guide":
             return
-        want = ("char", config.ROBOT_ID) if self._modules_ready(now) else ("clear",)
+        name = ("arrow", self.role) if self.role in protocol.ROLES else ("char", config.ROBOT_ID)
+        want = name if self._modules_ready(now) else ("clear",)
         if want == ("clear",) and self.led_shown is None:
             return
         if want != self.led_shown and self.dog.send("L", *want):

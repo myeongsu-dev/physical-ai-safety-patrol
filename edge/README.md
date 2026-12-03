@@ -28,6 +28,7 @@
 | 안전모 | 순찰 중 매 장 추론, 맨머리(`head`)가 최근 5장 중 3장 → 보고 + 음성 2번 (30초 안 반복 안 함) | `helmet` + 사진 |
 | 불꽃 | 대피 안내 중이 아니면 매 장 추론, `fire`가 최근 5장 중 3장 → 보고 (30초 안 반복 안 함). 멈추지 않음, 화재 확정은 관리자 | `flame` + 사진 |
 | 서버 `guide` | 정지 + `L\|arrow\|left` 같은 LED 화살표. `mode normal`이 오면 끔 | |
+| LED 이름 | 모듈이 모두 정상이면 순찰 코스 글자(`L\|arrow\|A`·`B`, 보드 dog-1.28.0부터), 코스가 없으면 로봇 이름(`L\|char\|ROBOT_ID`). 모듈이 빠지면 끔 | |
 | 서버 `patrol`·`resume` | 보드 연결·측정값·선이 보일 때만 `F`. 보드 `F\|ok`가 와야 state가 `patrol` (`role`도 알림) | state `status`·`role` |
 | 서버 `stop` | `S`, 서버가 `resume`·`patrol`을 보내기 전에는 `F`를 다시 보내지 않음 | state `idle`, `hold` `stop` |
 | 서버 신호 끊김 | `potent/server/alive`가 5초(`ALIVE_TIMEOUT_S`) 안 오면 다음 마커까지 가서 `S` (20초 안에 마커가 없으면 그 자리). 다시 붙어도 `resume`·`patrol`을 기다림 | state `idle`, `hold` `server` |
