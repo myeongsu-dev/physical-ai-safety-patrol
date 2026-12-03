@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.26.3"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.26.4"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -475,6 +475,7 @@ def tick_watch():
 def on_line(line):
     """받은 한 줄 'CMD|F|50|25|1000|$' → handle. 형식이 아니면 버림 (시리얼 잡음)"""
     line = line.strip()
+    line = line[max(0, line.rfind("CMD|")):]  # 앞에 끊긴 줄 조각이 붙어 와도 마지막 명령은 읽음 ('F|50CMD|S|$' → S)
     if line.startswith("CMD|") and line.endswith("|$") and len(line) > 6:
         handle(line[4:-2].split("|"))
 
@@ -807,21 +808,27 @@ def main():
     buf = ""
     st["rx"] = st["lt"] = now()
     while True:
-        tick_loop()
-        while poll.poll(0):  # 와 있는 글자만 읽어 이동 반복이 막히지 않게
-            ch = sys.stdin.read(1)
-            if ch == "\n":
-                on_line(buf)
-                buf = ""
-            elif len(buf) < 200:
-                buf += ch
         try:
+            tick_loop()
+            while poll.poll(0):  # 와 있는 글자만 읽어 이동 반복이 막히지 않게
+                ch = sys.stdin.read(1)
+                if ch == "\n":
+                    line, buf = buf, ""
+                    on_line(line)
+                else:
+                    buf = (buf + ch)[-200:]  # 줄바꿈 없는 잡음이 길게 쌓여도 그 뒤에 온 명령은 남김
             tick_watch()
             tick_yaw()
             tick_motion()
         except Exception as e:  # 여기서 죽으면 15초 제한·2초 감시가 같이 꺼진 채 다리는 계속 걷는다
-            stop()
-            send("!", "loop", str(e) or "오류")
+            try:
+                stop()  # 이것마저 실패하면 남은 명령 시간이 끝날 때 tick_motion이 다시 멈춤
+            except Exception:
+                pass
+            try:
+                send("!", "loop", str(e) or "오류")
+            except Exception:
+                pass
         time.sleep_ms(20)
 
 
