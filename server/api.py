@@ -219,7 +219,8 @@ class Server:
                 self.note_marker(robot, msg)
                 if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
                     self.traffic._drop(robot)
-                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
+                # 전체 정지 중엔 위치만 기억 (stop보다 먼저 떠난 state로 wait · dock을 보내고 tick이 resume으로 풀어 로봇이 걸었음)
+                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal" and not self.halted))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
             self.linked[robot] = True
@@ -293,7 +294,7 @@ class Server:
             if self.mode == "normal" and not self.halted:
                 self.rejoin()
                 self.resume_pending()
-            if self.mode == "normal":
+            if self.mode == "normal" and not self.halted:     # 전체 정지 중엔 기다리던 로봇도 풀지 않음
                 self.send_traffic(self.traffic.tick())
             # 대피 해제 뒤 다시 출발할 로봇(pending)이 있는 동안은 자동 출발 안 함: 그 로봇은 아직 guide 상태라
             # 역할이 빈 것처럼 보여 도크 로봇에게 같은 역할을 줌 (12/03 시뮬레이션: A · C가 같은 A 코스)
@@ -1319,6 +1320,13 @@ def selfcheck():
     st("A", 4, "idle", hold="guide", role="A"); st("A", 9, "idle", hold="guide", role="A")
     srv.fleet.roles["A"] = "A"; now[0] += RESUME_GAP_S + 1; srv.tick()
     assert ("potent/A/cmd", {"cmd": "resume"}) in srv.sent, srv.sent
+    # 전체 정지 직후 늦게 온 state(마커 바뀜)로 교통 정리가 wait · resume · dock을 보내지 않음 (재시작 시뮬레이션에서 찾음)
+    srv.halt_all(False); srv.sent.clear(); srv.fleet.roles["A"] = "A"
+    st("A", 4, role="A"); st("A", 9, role="A"); srv.traffic.reserved[14] = {"robot": "Z", "at": now[0], "from": 13}
+    srv.halt_all(True); srv.sent.clear()
+    st("A", 14, role="A", hold=None); srv.traffic.waiting["A"] = 13; now[0] += 1; srv.tick()
+    assert not [m for _, m in srv.sent if m.get("cmd") in ("wait", "resume", "dock", "patrol")], srv.sent
+    srv.halt_all(False); srv.traffic.reserved.clear(); srv.traffic.waiting.clear()
     # 검수 16번: 대피 상태는 lock 안에서만 바뀜 (다른 스레드가 lock을 쥔 동안 set_mode는 기다림)
     held, done = threading.Event(), threading.Event()
     def holder():
