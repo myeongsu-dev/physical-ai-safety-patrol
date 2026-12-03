@@ -132,7 +132,7 @@
   - 서버 대기(`hold`가 `wait`): 서버가 길이 빌 때까지(교통 정리, server PR #35) 세운 것. 멈춤으로 보지 않고 카드에 "서버 대기", 요약 줄은 순찰 중으로 셉니다. 서버가 다시 출발시킵니다
   - 서버는 `hold`가 있는 로봇을 자동 출발시키지 않습니다 (server/fleet.py). 그래서 충전 스테이션에 있어도 `hold`가 있으면 멈춤으로 보여 줘야 관리자가 왜 안 나가는지 압니다
   - 멈춘 로봇 카드에 "다시 출발" 버튼: 관리자가 현장을 확인하고 누르면 서버에 resume을 보내 `hold`를 풉니다. 서버 대기(`wait`)는 멈춤이 아니라 버튼이 없고, 배터리 부족 정지(`battery`)는 충전이 먼저라 버튼이 없고, 대피 안내(`guide`)는 대피가 끝나면 서버가 풉니다
-  - `hold` 값(edge/agent.py: wait, stop, guide, link, stream, no_ack, board, send, line, not_ready, exit, server, battery)은 "안전 정지: 선을 놓침" 같은 말로 보여 줍니다 (js/store.js HOLD_TEXT). `hold`가 없으면 "현장 확인 필요"
+  - `hold` 값(edge/agent.py: wait, stop, guide, link, stream, no_ack, board, send, line, route, not_ready, exit, server, battery)은 "안전 정지: 선을 놓침" 같은 말로 보여 줍니다 (js/store.js HOLD_TEXT). `hold`가 없으면 "현장 확인 필요"
   - 마커 못 읽음 정지: 서버에서 뺐습니다 (팀 결정 12/03, server #129). 충전 고리 안을 걷는 동안 마커가 없는 시간이 길어 정상 주행도 섰기 때문입니다. 그래서 서버는 `marker_alert`를 보내지 않습니다
     - 대시보드에는 받는 코드가 남아 있습니다. `marker_alert`가 오면 그 로봇이 `hold: "stop"`으로 멈췄을 때 "관리자 정지" 대신 "마커를 21초 동안 못 읽어 서버가 정지 (마지막 마커 6)"를 씁니다. 안 오면 아무것도 안 바뀝니다. 코드 정리는 시연 뒤에
 - 정지: 멈추지 않은 로봇 카드마다 "정지" 버튼 (충전 스테이션에서 대기 중인 로봇 포함). 서버에 stop을 보냅니다

@@ -161,12 +161,25 @@ def next_marker(role, prev, cur, going="patrol", zone=None):
         return path[1] if len(path) > 1 else None
     if role not in map_config.ROUTES:
         return None
+    prev = skipped(role, prev, cur)
     t = transitions(role)
     nxt = t.get((prev, cur))
     if nxt is None:   # 지난 마커를 모를 때: 이 마커에서 갈 수 있는 곳이 하나뿐이면 그것
         options = {c for (a, b), c in t.items() if b == cur}
         nxt = options.pop() if len(options) == 1 else None
     return nxt
+
+
+def skipped(role, prev, cur):
+    """순찰 중 마커 하나를 못 읽고 지나쳤으면(prev → 놓친 마커 → cur가 동선 순서) 놓친 마커를 지난 마커로. 아니면 prev 그대로.
+    12/03 실기: 꺾은 바로 뒤 마커를 놓침 (B 6 → 8로 7, 1 → 3으로 2). 지난 마커로 진행 방향을 알아야 cur에서 꺾음"""
+    if role not in map_config.ROUTES or prev not in map_config.MARKERS:
+        return prev
+    t = transitions(role)
+    if (prev, cur) in t:
+        return prev
+    hit = {s for (a, s), c in t.items() if a == prev and c == cur}
+    return hit.pop() if len(hit) == 1 else prev
 
 
 def relative(heading_in, heading_out):
@@ -183,6 +196,8 @@ def turn_at(role, prev, cur, going="patrol", zone=None):
     nxt = next_marker(role, prev, cur, going, zone)
     if nxt is None:
         return None
+    if going == "patrol":
+        prev = skipped(role, prev, cur)
     if not junction(cur):
         return "follow"
     if prev not in map_config.MARKERS:
@@ -216,6 +231,13 @@ if __name__ == "__main__":
     assert {(a, b) for a in nb for b in nb[a] if a < b} == grid, "동선으로 이은 길이 지도 격자와 다름"
     assert {m for m in map_config.MARKERS if junction(m)} == {2, 3, 5, 6, 7, 8, 9, 12}
     assert shortest_path(7, 15) == [7, 12, 15] and shortest_path(15, 15) == [15]
+    # 꺾은 바로 뒤 마커를 놓침 (12/03 실기): 놓친 마커를 지난 마커로 보고 이어 감. 동선에 없는 길은 None
+    assert skipped("B", 6, 8) == 7 and next_marker("B", 6, 8) == 3 and turn_at("B", 6, 8) == "left"
+    assert skipped("B", 5, 2) == 1 and turn_at("B", 5, 2) == "right"
+    assert skipped("A", 5, 2) == 1 and next_marker("A", 5, 2) == 3
+    assert next_marker("B", 15, 7) == 6 and turn_at("B", 15, 7) == "left"      # 15에서 나와 12를 놓침
+    assert next_marker("A", 15, 7) is None and turn_at("A", 15, 7) is None     # A가 12에서 7로 잘못 듦
+    assert next_marker("A", 12, 7) is None and skipped("A", 13, 12) == 13
 
     # 1) 손으로 쓴 갈림길 표(map_config.TURNS)와 계산이 같은지: 표에 있는 (마커, 진행 방향)마다
     #    그 방향으로 이 마커에 들어오는 지난 마커를 동선에서 찾아 비교

@@ -14,7 +14,7 @@
 | Pi → 보드 | `S` · `P` | 정지 · 기본 자세 |
 | Pi → 보드 | `L\|모드\|값` | LED 표시 (화살표·✕·숫자) |
 | Pi → 보드 | `A\|번호\|볼륨` | 음성 재생 (MP3 트랙 번호, 볼륨 0~30) |
-| Pi → 보드 | `T\|간격ms\|채널,…` | 측정값 보내기 시작 (`bat` · `sonar` · `line` · `color`, 시험용 `far` 위 구역 선 x · `near` 아래 구역(발 바로 앞) 선 x · `steer` 조향 각도 · `roll` · `pitch` IMU 기울기 · `yaw` 출발 뒤 돈 각도 · `loop_ms` 지난번 읽은 뒤 보드 동작 반복 한 바퀴의 최대 ms, 매 줄(0xB2) `rows` 이어진 줄 수(예전 비전 펌웨어 -1) · `phi` 선 방향 °(+오른쪽) · `off` 비켜남 cm(+오른쪽, 못 맞추면 둘 다 999) · `br` 가지 -1 왼쪽 · 0 · 1 오른쪽), 간격 0이면 끔. 보드는 읽는 데 걸린 시간을 빼고 쉬어 간격을 맞추되, 읽기가 더 길면 최소 20 ms는 쉼 |
+| Pi → 보드 | `T\|간격ms\|채널,…` | 측정값 보내기 시작 (`bat` · `sonar` · `line` · `color`, 시험용 `far` 위 구역 선 x · `mid` 가운데 구역 선 x · `near` 아래 구역(발 바로 앞) 선 x · `steer` 조향 각도 · `roll` · `pitch` IMU 기울기 · `yaw` 출발 뒤 돈 각도 · `loop_ms` 지난번 읽은 뒤 보드 동작 반복 한 바퀴의 최대 ms, 매 줄(0xB2) `rows` 이어진 줄 수(예전 비전 펌웨어 -1) · `phi` 선 방향 °(+오른쪽) · `off` 비켜남 cm(+오른쪽, 못 맞추면 둘 다 999) · `br` 가지 -1 왼쪽 · 0 · 1 오른쪽), 간격 0이면 끔. 보드는 읽는 데 걸린 시간을 빼고 쉬어 간격을 맞추되, 읽기가 더 길면 최소 20 ms는 쉼 |
 | Pi → 보드 | `V` | 버전·지원 명령 묻기 |
 | 보드 → Pi | `CMD\|D\|t\|값…\|$` | 측정값 (T에서 고른 순서대로) |
 | 보드 → Pi | `CMD\|E\|t\|채널\|값\|$` | 이벤트: `stop` 막힘 정지(`U`, 그리고 `M`·`F`로 앞으로 걷는 중 10 cm 안 3번 연속이면 보드가 스스로) · `resume` 재개(`U`만) · `color` 위치 표식 ArUco id(비전 모듈 0xB1, 못 찾으면 `-`) · `done` 이동 끝 · `turn` 갈림길 돌기에서 선을 잡아 따라가기로 넘어감(값: 돈 각도, + 왼쪽) · `lost` 선을 놓쳐 제자리 돌며 찾다가 못 찾고 멈춤(값: 돈 각도) |
@@ -40,7 +40,7 @@
 
 state `dock_phase`: 도크 출입구(마커 15) 기준. `out`(도크 줄에서 나가는 중, 12를 지나면 `null`) · `in`(12에서 15를 지나 도크 사각형으로 들어가는 중) · `queue`(사각형 위 줄에 섬) · `null`(현장). 15를 읽었을 때 지난 마커가 12면 들어오는 중, 지난 마커 없이(줄에서 출발) 읽으면 나가는 중입니다. 사각형 위에는 마커가 없어서, 들어온 로봇은 앞 로봇에 막히거나(초음파) `DOCK_WALK_S`가 지나면 멈춥니다.
 
-state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입이 시간 상한을 넘김) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
+state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send` · `route`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입이 시간 상한을 넘김) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
 
 state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error` · `ack_ms` · `d_gap_ms`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version` · `ms`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled` · `loop_ms`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
 

@@ -51,8 +51,8 @@ static void selftest() {
     for (double deg : {-25.0, -8.0, 0.0, 5.0, 20.0}) {
       double t = tan(deg * 3.14159265 / 180);
       Result r = run(g, render(g, [&](double d, double y) { return fabs(y - (off + t * (d - D0))) * cos(deg * 3.14159265 / 180) < TAPE; }));
-      CHECK(r.fit && fabs(r.a - off) < 0.25 && fabs(r.phi - deg) < 2.0 && !r.flat && r.branch == 0,
-            "곧은 선 off %.1f deg %.0f → fit %d a %.2f phi %.1f flat %d branch %d", off, deg, r.fit, r.a, r.phi, r.flat, r.branch);
+      CHECK(r.fit && fabs(r.a - off) < 0.25 && fabs(r.phi - deg) < 2.0 && !r.flat && r.branch == 0 && r.corner == 0,
+            "곧은 선 off %.1f deg %.0f → fit %d a %.2f phi %.1f flat %d branch %d corner %d", off, deg, r.fit, r.a, r.phi, r.flat, r.branch, r.corner);
     }
   // 곡선 (반지름 30 cm, 왼쪽으로 휨): 곡률 부호 · 크기
   for (double R : {30.0, -30.0}) {
@@ -60,7 +60,7 @@ static void selftest() {
       double cx = -R, cy = D0;  // 원의 중심 (y = -R), 아래 칸 거리에서 선이 몸 가운데
       return fabs(hypot(y - cx, d - cy) - fabs(R)) < TAPE && (R > 0 ? y > cx : y < cx);
     }));
-    CHECK(r.fit && r.kappa * (R > 0 ? -1 : 1) > 0.015 && fabs(r.a) < 0.4,
+    CHECK(r.fit && r.kappa * (R > 0 ? -1 : 1) > 0.015 && fabs(r.a) < 0.4 && r.corner == 0,
           "곡선 R %.0f → fit %d kappa %.4f a %.2f phi %.1f", R, r.fit, r.kappa, r.a, r.phi);
   }
   // 아주 급한 곡선 (반지름 8 cm U자 꼭대기): 선이 가로로 누워도 맞춤이 끊기지 않고 휘는 쪽(왼쪽)으로 나옴
@@ -80,6 +80,32 @@ static void selftest() {
     }));
     CHECK(r.branch == side && r.branchD > 22 && r.branchD < 30 && r.fit && fabs(r.phi) < 3,
           "가지 %d → branch %d d %.1f rows %d phi %.1f", side, r.branch, r.branchD, r.branchRows, r.phi);
+  }
+  // 모서리: 곧은 선이 앞 D cm에서 왼쪽(오른쪽)으로 꺾임 (L자). 막대 위가 충분히 보이면 L자 확정
+  for (int side : {1, -1})
+    for (double D : {22.0, 26.0}) {
+      Result r = run(g, render(g, [&](double d, double y) {
+        return (fabs(y) < TAPE && d < D + TAPE) || (fabs(d - D) < TAPE && y * side > -TAPE);
+      }));
+      CHECK(r.corner == side && r.cornerL && fabs(r.cornerD - (D - TAPE)) < 2.0 && r.fit && fabs(r.phi) < 4,
+            "L자 %d D %.0f → corner %d L %d cornerD %.1f rows %d phi %.1f", side, D, r.corner, r.cornerL, r.cornerD, r.rows, r.phi);
+    }
+  // 십자 · T자: 양쪽 (선이 이어지면 L자 아님)
+  for (bool through : {true, false}) {
+    Result r = run(g, render(g, [&](double d, double y) {
+      return (fabs(y) < TAPE && (through || d < 24 + TAPE)) || fabs(d - 24) < TAPE;
+    }));
+    CHECK(r.corner == 2 && !r.cornerL, "%s → corner %d L %d", through ? "십자" : "T자", r.corner, r.cornerL);
+  }
+  // 막대 위로 선이 이어지는 한쪽 갈림(ㅏ자): L자 아님
+  {
+    Result r = run(g, render(g, [&](double d, double y) { return fabs(y) < TAPE || (fabs(d - 24) < TAPE && y < 0); }));
+    CHECK(r.corner == -1 && !r.cornerL, "ㅓ자 → corner %d L %d", r.corner, r.cornerL);
+  }
+  // 곧은 선 · 곡선에는 모서리 없음
+  {
+    Result r = run(g, render(g, [&](double, double y) { return fabs(y) < TAPE; }));
+    CHECK(r.corner == 0, "곧은 선 → corner %d", r.corner);
   }
   // 가로지르는 선만 (앞 20 cm): flat
   {
@@ -111,7 +137,7 @@ static void selftest() {
     uint8_t b[LEN];
     pack(r, 513, b);
     int16_t a = (int16_t)(b[4] | b[5] << 8), p = (int16_t)(b[6] | b[7] << 8), k = (int16_t)(b[8] | b[9] << 8);
-    CHECK(b[0] == MAGIC && b[1] == (1 | 2 | 16) && a == -123 && p == -456 && k == 321 && b[10] == 122 && b[13] == 67 && b[14] == 1 && b[15] == 2,
+    CHECK(b[0] == MAGIC && b[1] == (1 | 2 | 16) && a == -123 && p == -456 && k == 321 && b[10] == 122 && b[13] == 67 && b[14] == 1 && b[15] == 0,
           "묶기 %d %d %d %d %d", b[1], a, p, k, b[10]);
   }
 }
@@ -125,7 +151,7 @@ int main(int argc, char **argv) {
   Geom g;
   Table tb;
   makeTable(g, tb);
-  printf("file,frame,seen,fit,rows,bottomX,a,phi,kappa,rms,topD,botD,flat,branch,branchD,branchRows\n");
+  printf("file,frame,seen,fit,rows,bottomX,a,phi,kappa,rms,topD,botD,flat,branch,branchD,branchRows,corner,cornerL,cornerD\n");
   for (int i = 1; i < argc; i++) {
     FILE *f = fopen(argv[i], "rb");
     if (!f) { printf("못 엶 %s\n", argv[i]); return 1; }
@@ -135,8 +161,8 @@ int main(int argc, char **argv) {
     while (fread(img.data(), 1, img.size(), f) == img.size()) {
       Result r;
       scan(img.data(), tb, s, r);
-      printf("%s,%d,%d,%d,%d,%d,%.2f,%.1f,%.4f,%.2f,%.1f,%.1f,%d,%d,%.1f,%d\n", argv[i], n++, r.seen, r.fit, r.rows, r.bottomX,
-             r.a, r.phi, r.kappa, r.rms, r.topD, r.botD, r.flat, r.branch, r.branchD, r.branchRows);
+      printf("%s,%d,%d,%d,%d,%d,%.2f,%.1f,%.4f,%.2f,%.1f,%.1f,%d,%d,%.1f,%d,%d,%d,%.1f\n", argv[i], n++, r.seen, r.fit, r.rows, r.bottomX,
+             r.a, r.phi, r.kappa, r.rms, r.topD, r.botD, r.flat, r.branch, r.branchD, r.branchRows, r.corner, r.cornerL, r.cornerD);
     }
     fclose(f);
   }

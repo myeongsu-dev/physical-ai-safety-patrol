@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.28.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.33.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -44,7 +44,8 @@ line_color = getattr(cam, "BLACK", 0) if cam else 0
 st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "events": [], "t0": 0, "last": {}, "guard": None,
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
-      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None}
+      "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None,
+      "corner": None, "cs": 0, "cn": 0, "cseq": -1}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
@@ -56,8 +57,22 @@ def now():
     return time.ticks_ms()
 
 
+try:  # ESP32는 긴 stdout 쓰기 중 GIL을 놓고 한 글자씩 보내서, 한 번에 써도 두 스레드의 줄이 섞임 (F ok가 깨져 no_ack, 12/04)
+    import _thread
+    tx = _thread.allocate_lock()
+except Exception:
+    tx = None
+
+
 def send(*parts):
-    sys.stdout.write("CMD|" + "|".join(str(p) for p in parts) + "|$\n")  # 한 번에 써야 두 스레드의 줄이 섞이지 않음
+    s = "CMD|" + "|".join(str(p) for p in parts) + "|$\n"
+    if tx:
+        tx.acquire()
+    try:
+        sys.stdout.write(s)
+    finally:
+        if tx:
+            tx.release()
 
 
 # 읽기 오류 알림: 그냥 넘기던 센서 · 비전 모듈 읽기 실패를 CMD|!|read|자리 이유|$로 Pi에 알림 (Pi가 WARNING으로 기록).
@@ -133,7 +148,8 @@ def row_scan():
     f = c[1]
     return {"seen": bool(f & 1), "fit": bool(f & 2), "flat": bool(f & 4), "branch": -1 if f & 8 else 1 if f & 16 else 0,
             "rows": c[2], "bx": -1 if c[3] == 255 else c[3], "a": s16(4) / 100, "phi": s16(6) / 10, "kappa": s16(8) / 10000,
-            "top": c[10] / 4, "bd": c[11] / 4, "bot": c[13] / 4}
+            "top": c[10] / 4, "bd": c[11] / 4, "bot": c[13] / 4, "seq": c[14],
+            "corner": 2 if f & 96 == 96 else -1 if f & 32 else 1 if f & 64 else 0, "cl": bool(f & 128), "cd": c[15] / 4}
 
 
 def rows_cached():
@@ -185,6 +201,7 @@ if imu:
 if cam:
     CHANNELS["line"] = ch_line
     CHANNELS["far"] = lambda: line_xs()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
+    CHANNELS["mid"] = lambda: line_xs()[1]  # 가운데 구역 선 x
     CHANNELS["near"] = lambda: line_xs()[2]  # 아래 구역(발 바로 앞) 선 x
     # 매 줄 찾기 (0xB2, 새 비전 펌웨어): 이어진 줄 수(예전 펌웨어 -1), 선 방향 °, 비켜남 cm(못 맞추면 999), 가지 (-1 왼쪽 · 0 · 1 오른쪽)
     CHANNELS["rows"] = lambda: ch_rows("rows")
@@ -295,7 +312,8 @@ def c_follow(stride, angle, ms):
         raise ValueError("비전 모듈 없음")
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
         gyro["yaw"] = 0.0  # 출발 방향 = 0
-        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None, marker_t=None)
+        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None, marker_t=None,
+                  corner=None, cs=0, cn=0, cseq=-1)
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
@@ -502,6 +520,8 @@ TURN_TABLE = ((0, 0.0), (10, 1.9), (20, 6.2), (30, 12.7), (40, 17.3))
 # 들어갈 때는 최대의 100%, 나올 때는 70% 밑 (경계에서 왔다 갔다 하지 않게)
 PIVOT = (30, 40)
 PIVOT_OUT = 0.7
+SLOW_FRAC = 0.5    # 필요한 도는 속도가 최대 조향의 이 비율을 넘으면(곡선) 보폭을 SLOW_STRIDE로 줄임 (12/03 실기: 보폭 50 그대로 모서리를 지나쳐 선을 놓침)
+SLOW_STRIDE = 30
 # 위 구역 띠가 화면 옆 끝에 닿을 때 제자리로 돌던 것(1.18.0)은 뺌: 아래 칸이 회전 중심보다 약 17 cm 앞이라 제자리 10°에 시야가
 # 옆으로 약 3 cm 쓸려(아래 칸 시야 ±2.5 cm) 오히려 선을 밀어내 첫 U자에서 놓침(2026-11-27 D2). 1.17 동작으로 되돌림
 # 걸을 때 머리(카메라)가 걸음마다 좌우로 흔들림(T15: 약 0.7초 주기, 선 x 가운데 ±15칸 · 먼 ±20칸) → 한 걸음 동안의 평균으로 꺾음
@@ -560,6 +580,15 @@ TURN_MAX_DEG = 120.0
 TURN_PHI_OK = 20.0
 TURN_OFF_OUT = 2.5
 
+# 마커 없는 L자 모서리 (비전 모듈 0xB2 모서리, rowscan.h CORNER_*): 선이 보일 때 강제로 돌지 않고 방향만 기억해 둠
+# (1.32.0 선제 강제 회전은 판 끝 테이프 벌어짐을 L자로 오판해 직선 중 121° 돌았음, 12/04 실기).
+# 한쪽으로만 꺾이고 막대 위로 선이 안 이어지는 모서리가 앞 CORNER_D cm 안에 새 장 CORNER_FRAMES장 연속 같은 쪽으로 보이면
+# 그 방향을 CORNER_MEM_MS 동안 기억해 두고, 실제로 선이 끊겼을 때(search) 그쪽으로 돌며 찾음. 마커 직후(CORNER_MARKER_MS)는 안 함
+CORNER_D = 32.0       # 화면 위쪽(약 28~30 cm)에서 보인 모서리 방향도 기억 (선제 회전 없이 방향만 기억하므로 넉넉히)
+CORNER_FRAMES = 3
+CORNER_MARKER_MS = 4000
+CORNER_MEM_MS = 3500
+
 
 def interp(table, x):
     """표에서 선형 보간 (끝 밖은 끝 값)"""
@@ -613,6 +642,10 @@ def found_again(xs, side):
 def rows_rate(rs, v):
     """매 줄 값으로 도는 속도 °/s (+ 왼쪽), 따라갈 선이 아니면 None. 따라가는 동안 찾는 쪽(side)을 선이 가는 쪽으로 맞춤"""
     searching = st["search"] is not None
+    # 모서리: 따라가는 선에 화면 옆 끝까지 붙은 가지가 보이면 그쪽으로 찾음. 곧은 길의 먼 끝 위치(yt)는 0.3 cm 근처에서 부호가
+    # 흔들려 직각 모서리에서 반대로 120° 돌고 멈췄음 (12/04 실기: 왼쪽 직각에서 오른쪽으로 찾음)
+    if not searching and rs["branch"]:
+        st["side"], st["geo"] = -rs["branch"], True
     if not rows_ok(rs):
         # 맞춤이 끊겨도 선 방향으로 정한 쪽은 그대로 (U자 꼭대기에서 맨 아래 띠가 가운데보다 2칸 오른쪽이라 오른쪽으로 덮어써
         # 반대로 120° 돌았음, 2026-12-02 실기). 새로 출발해 아직 방향을 모를 때만 맨 아래 띠가 있는 쪽으로
@@ -625,7 +658,7 @@ def rows_rate(rs, v):
     k = clamp(rs["kappa"], ROWS_KAPPA_MAX)
     L = max(0.0, rs["top"] - ROWS_D0)
     yt = rs["a"] + tn * L + k / 2 * L * L  # 보이는 선 먼 끝의 옆 위치 (곡률 포함)
-    if abs(yt) > ROWS_SIDE_CM:
+    if abs(yt) > ROWS_SIDE_CM and not rs["branch"] and st["corner"] is None:
         st["side"] = 1 if yt < 0 else -1
         st["geo"] = True
     return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0) + k))
@@ -642,6 +675,28 @@ def rows_integral(rs, dt):
     return -ROWS_KI * st["ia"]
 
 
+def corner_watch(rs, t):
+    """새 장마다 L자 모서리를 세어, 같은 쪽이 CORNER_FRAMES장 이어지면 찾는 방향(side)만 기억 (st corner: (side, 시각)).
+    선이 보이는 동안에는 강제로 돌지 않고, CORNER_MEM_MS 동안 선이 이어지면 기억을 지움"""
+    if st["corner"] is not None and time.ticks_diff(t, st["corner"][1]) > CORNER_MEM_MS:
+        st["corner"] = None
+    if st["search"] is not None or rs is None or rs["seq"] == st["cseq"]:
+        return
+    st["cseq"] = rs["seq"]
+    side = -rs["corner"] if rs["cl"] and rs["corner"] in (-1, 1) and 0 < rs["cd"] <= CORNER_D else 0
+    st["cn"] = st["cn"] + 1 if side and side == st["cs"] else (1 if side else 0)
+    st["cs"] = side
+    if st["cn"] < CORNER_FRAMES:
+        return
+    if st["marker_t"] is not None and time.ticks_diff(t, st["marker_t"]) < CORNER_MARKER_MS:
+        return
+    prev = st["corner"][0] if st["corner"] is not None else 0
+    st["corner"] = (side, t)
+    st["side"], st["geo"] = side, True
+    if prev != side:
+        send("E", time.ticks_diff(t, st["t0"]), "corner", side)
+
+
 def tick_follow(stride, amax):
     """필요한 도는 속도의 한 걸음 평균을 조향 표(TURN_TABLE)로 바꿈. 조향 +와 yaw +는 왼쪽, 옆 +는 오른쪽.
     매 줄 찾기(0xB2)가 있으면 rows_rate, 예전 비전 펌웨어면 세 구역(need_rate).
@@ -654,8 +709,11 @@ def tick_follow(stride, amax):
     except Exception as e:
         report("rows", e)
         rs = None
+    corner_watch(rs, t)
     if rs is not None:
         r = rows_rate(rs, v)
+        if st["corner"] is not None:
+            st["side"] = st["corner"][0]
     else:
         try:
             xs = locked(line_xs)
@@ -680,6 +738,8 @@ def tick_follow(stride, amax):
             st["search"] = (t, gyro["yaw"])
             st["win"] = []
             st["mid_x"] = -1
+            st["corner"] = None
+            send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         t0, y0 = st["search"]
         turned, lost_ms = gyro["yaw"] - y0, time.ticks_diff(t, t0)
         if abs(turned) > SEARCH_MAX_DEG or lost_ms > SEARCH_MS:
@@ -713,7 +773,7 @@ def tick_follow(stride, amax):
         dog.move(PIVOT[0], a)
         return
     st["steer"] = a = int(round(clamp(steer_for(rate), amax)))
-    dog.move(stride, a)
+    dog.move(stride if abs(rate) < SLOW_FRAC * top else min(stride, SLOW_STRIDE), a)
 
 
 def rows_ok(rs):

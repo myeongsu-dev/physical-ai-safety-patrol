@@ -301,6 +301,19 @@ def check_agent(spool):
     dog.inject("E", 9, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)
     assert ag.turn["name"] == route.map_config.DOCK_TURN and ag.dock_phase == "out"
+    # 도크에서 나가는 15의 꺾기: DOCK_OUT_MIN_DEG 전에 가운데 온 선(도크 사각형 선)은 안 받고 더 돎
+    d = ag.turn["dir"]
+    dog.line, dog.yaw = 80.0, 0.0
+    run(ag, clock, config.DOCK_APPROACH_S + 0.3)
+    dog.line = -1.0
+    run(ag, clock, 0.3)
+    dog.line, dog.yaw = 80.0, d * 15.0
+    run(ag, clock, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag.turn is not None and ag.turn["gone"], ag.turn
+    dog.yaw = d * (config.DOCK_OUT_MIN_DEG + 5)
+    run(ag, clock, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag.turn is None and ag.status == "patrol"
+    dog.line, dog.yaw = 80.0, 0.0
     ag.turn = None
     dog.inject("E", 10, "color", 12)
     run(ag, clock, 0.2)
@@ -612,19 +625,20 @@ def check_server(spool):
     assert ag.status == "patrol" and ag.hold is None
 
     # 신호가 오다가 끊김 → 단독 모드. 다음 마커 전까지는 계속 걷고(F 다시 보냄), 마커를 읽으면 멈춤
-    dog.inject("E", 1, "color", 3)
+    dog.inject("E", 1, "color", 2)
     alive(ag, clock, 3)
     assert ag.status == "patrol" and not ag.server_lost
     dog.sent.clear()
     run(ag, clock, config.ALIVE_TIMEOUT_S + config.MOVE_MS / 1000)
     assert ag.server_lost and ag.solo and ag.status == "patrol" and ag.hold is None and F() in dog.sent
-    dog.inject("E", 2, "color", 3)   # 같은 마커가 다시 보임 → 아직
+    dog.inject("E", 2, "color", 2)   # 같은 마커가 다시 보임 → 아직
     run(ag, clock, 0.2)
     assert ag.status == "patrol"
-    dog.inject("E", 3, "color", 7)   # 다음 마커
+    dog.inject("E", 3, "color", 3)   # 다음 마커
     run(ag, clock, 0.2)
     assert ag.status == "idle" and ag.hold == "server" and dog.sent[-1] == ("S",)
-    assert ag.state()["hold"] == "server" and states[-1]["hold"] == "server" and states[-1]["marker"] == 7
+    assert ag.state()["hold"] == "server" and states[-1]["hold"] == "server" and states[-1]["marker"] == 3
+    assert ag.marker_idle and ag.turn is None   # 방향을 안 정하고 섬: 다시 출발할 때 정함
 
     # 다시 붙어도 스스로 안 걸음 → resume으로만
     dog.sent.clear()
@@ -634,6 +648,7 @@ def check_server(spool):
     ag.on_command(protocol.command("resume"))
     run(ag, clock, 0.3)
     assert ag.status == "patrol" and ag.hold is None and dog.sent[-1] == F()
+    assert not ag.marker_idle and ag.prev_marker == 2   # 2 → 3에서 방향을 정함 (3은 직진이라 돌기 예약 없음)
 
     # 끊긴 뒤 다음 마커가 SERVER_STOP_MAX_S 안 나오면 그 자리에서 멈춤
     alive(ag, clock, 2)
@@ -843,6 +858,7 @@ def check_turn(spool):
     # 도는 동안은 선이 LINE_LOST_S 넘게 안 보여도 Pi가 멈추지 않음
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol"}))
     run(ag, clock, 0.3)
+    ag.marker = None   # 사람이 6 앞으로 옮김 (5에서 6으로 거꾸로 가면 동선에 없는 길이라 멈춤)
     dog.inject("E", 1, "color", 6)
     run(ag, clock, 0.3)
     dog.inject("E", 1, "color", 5)
@@ -878,6 +894,13 @@ def check_turn(spool):
     run(ag, clock, 0.3)
     assert ag.status == "idle" and ag.turn is None and ag.marker_idle
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol"}))
+    run(ag, clock, 0.3)
+    assert ag.status == "patrol" and ag.turn["name"] == "right" and not ag.marker_idle
+    # 돌기 전에 서버 wait: 방향을 버리지 않고 다시 출발할 때 정함
+    ag.reporter.inbox.put(("cmd", {"cmd": "wait"}))
+    run(ag, clock, 0.3)
+    assert ag.status == "idle" and ag.hold == "wait" and ag.turn is None and ag.marker_idle
+    ag.reporter.inbox.put(("cmd", {"cmd": "resume"}))
     run(ag, clock, 0.3)
     assert ag.status == "patrol" and ag.turn["name"] == "right" and not ag.marker_idle
 
@@ -946,6 +969,47 @@ def check_turn(spool):
     dog3.sonar = 60.0
     run(ag3, clock3, config.LINE_LOST_S + 0.5)
     assert ag3.status == "idle" and ag3.hold == "line"
+
+    # 12/03 실기 고침: 원래 선이 끝으로 빠지기 전에 모듈이 새 가지로 갈아타면(x가 도는 쪽으로 TURN_JUMP 넘게 뜀) 빠짐으로 봄
+    ag4, dog4, clock4, _, _ = make(spool / "jump")
+    run(ag4, clock4, 0.5)
+    ag4.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+    run(ag4, clock4, 0.3)
+    for m in (7, 6, 5):
+        dog4.inject("E", 1, "color", m)
+        run(ag4, clock4, 0.3)
+    assert ag4.turn["name"] == "right"
+    run(ag4, clock4, config.TURN_APPROACH_S + 0.3)
+    dog4.line, dog4.yaw = 31.0, 0.0
+    run(ag4, clock4, 0.3)
+    dog4.line = 79.0                     # 돌기 첫머리 흔들림(0°): 갈아탐으로 안 봄
+    run(ag4, clock4, 0.3)
+    assert not ag4.turn["gone"]
+    dog4.line, dog4.yaw = 31.0, -(config.TURN_JUMP_DEG + 2)
+    run(ag4, clock4, 0.3)
+    assert not ag4.turn["gone"]
+    dog4.line = 126.0                    # 오른쪽에 새 가지: 끝(x ≤ TURN_EDGE)에 닿지 않았어도 빠짐
+    run(ag4, clock4, 0.3)
+    assert ag4.turn["gone"]
+    dog4.line, dog4.near, dog4.far = 85.0, -1.0, 85.0   # 위 구역에만 보임(먼 그림자 · 물건): 새 선으로 안 받음
+    run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag4.turn is not None and ag4.turn["gone"]
+    dog4.mid = 85.0                      # 가운데에도 같은 x(세로로 곧은 새 선): 받음
+    run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag4.turn is None and ag4.status == "patrol"
+    dog4.near, dog4.mid, dog4.far = None, -1.0, -1.0
+    run(ag4, clock4, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag4.turn is None and ag4.status == "patrol"
+    dog4.yaw = 0.0
+    # 꺾은 바로 뒤 마커(1)를 놓치고 2를 읽음: 1을 지나온 것으로 보고 2에서 right (B 1 → 2 → 6)
+    dog4.inject("E", 1, "color", 2)
+    run(ag4, clock4, 0.3)
+    assert ag4.status == "patrol" and ag4.turn["name"] == "right", ag4.turn
+    ag4.turn = None
+    # B 동선에 없는 마커(10, 5에서 못 꺾고 내려감 등): 안전 정지 hold route
+    dog4.inject("E", 1, "color", 10)
+    run(ag4, clock4, 0.3)
+    assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None
 
 
 def check_logs(d):

@@ -102,7 +102,7 @@ class Agent:
         self.status = "idle"
         self.mode = "normal"
         self.role = None          # 서버가 patrol로 정해 준 순찰 역할 A·B (ROBOT_ID와 별개)
-        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock (patrol·resume으로만 풀림)
+        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock·route (patrol·resume으로만 풀림)
         self.acked = False        # 지금 이동(F)을 보드가 ok 했는지
         self.await_ack = None     # 보드 답을 기다리는 F를 보낸 시각
         self.line_lost_since = None
@@ -277,6 +277,14 @@ class Agent:
     def _decide_turn(self, prev, cur):
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
         self.turn = None
+        way = config.TEST_TURNS.get(str(cur))
+        if way is not None:
+            log.info("마커 %s → %s (TEST_TURNS)", cur, way)
+            if way in ("left", "right"):
+                now = self.clock()
+                self.turn = {"name": way, "dir": 1 if way == "left" else -1, "want_br": -1 if way == "left" else 1,
+                             "t0": now, "at": now + config.TURN_APPROACH_S, "yaw0": None}
+            return
         role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
         zone = None
         if cur is not None and cur == route.map_config.DOCK_MARKER:
@@ -291,6 +299,11 @@ class Agent:
             return
         else:
             zone = _marker_id(self.target) if self.status == "go" else None
+            if (config.OFF_ROUTE_STOP and self.status == "patrol" and prev in route.map_config.MARKERS
+                    and route.next_marker(role, prev, cur) is None):
+                log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
+                self._safe_halt("route")
+                return
             way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
         if way == "follow" and config.TURN_CORNER:
             way = _corner_way(role, prev, cur, self.status, zone) or way
@@ -346,18 +359,33 @@ class Agent:
         x = self.board.line
         turned = t["dir"] * (yaw - t["yaw0"]) if isinstance(yaw, float) else None
         deg = "%.0f" % turned if turned is not None else "?"
+        near, mid, far = (self.board.values.get(k) for k in ("near", "mid", "far"))
+        # line은 아래 → 가운데 → 위 구역 순서로 고른 값. 위 구역에만 보인 것은 먼 그림자 · 물건일 수 있어 새 선으로 안 받음
+        # (12/03 영상: B 2 · C 4에서 화면 맨 위 어두운 것을 38° · 74°에 잡고 놓침)
+        # 가운데 구역도 비었는지 봐야 함: 세로로 곧은 새 선은 가운데 · 위 x가 같아 x == far만으로는 버려짐. mid 없는 보드(1.30 전)는 -1이라 예전 판정
+        far_only = (isinstance(near, float) and near < 0 and x >= 0 and x == far
+                    and not (isinstance(mid, float) and mid >= 0))
         if now - t["tl"] >= 0.2:
             t["tl"] = now
-            log.debug("  돌기 %s %.1fs: %s°, 선 x=%s, 빠짐=%s", t["name"], now - t["ts"], deg, x, t["gone"])
+            log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
-        if not t["gone"] and (x < 0 or edge):
+        # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
+        lx = t.get("lx")
+        # 돌기 첫머리(TURN_JUMP_DEG 전)는 몸이 흔들려 원래 선이 가운데로 돌아오기도 해서 안 봄 (12/03 B 5: 0°에서 34 → 79)
+        jump = (config.TURN_JUMP > 0 and lx is not None and x >= 0 and -t["dir"] * (x - lx) >= config.TURN_JUMP
+                and (turned is None or turned >= config.TURN_JUMP_DEG))
+        if x >= 0:
+            t["lx"] = x
+        if not t["gone"] and (x < 0 or edge or jump):
             t["gone"] = True
-            log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f, %s°)", t["name"], x, deg)
-        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF:
+            log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
+        # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
+        early = self.dock_phase == "out" and turned is not None and turned < config.DOCK_OUT_MIN_DEG
+        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early and not far_only:
             if t["cs"] is None:
                 t["cs"] = now
             elif now - t["cs"] >= config.TURN_LINE_HOLD_S:
-                log.info("갈림길 %s 돌기 끝: 선 잡음 (x=%.0f, %s°, %.1fs) → 선 따라가기", t["name"], x, deg, now - t["ts"])
+                log.info("갈림길 %s 돌기 끝: 선 잡음 (x=%.0f, 아래 %s, %s°, %.1fs) → 선 따라가기", t["name"], x, near, deg, now - t["ts"])
                 self.turn = None
                 self._move(force=True)
                 return
@@ -520,6 +548,7 @@ class Agent:
                     self.hold = "lap_done"
             elif self.solo and self.status in MOVING and not _same(val, self.solo["from"]):
                 self._solo_stop("다음 마커 %s" % val)
+                self.marker_idle = new   # 방향을 안 정하고 섬: 다시 출발할 때 이 마커에서 정함 (12/03 실기: 12에서 서고 직진)
             elif new and self.status in MOVING and not self.hold:
                 cur_id = _marker_id(val)
                 if self.status == "patrol" and self.wait_start:
@@ -549,6 +578,8 @@ class Agent:
             log.warning("보드가 선을 못 찾음 (%s° 돌아 봄)", val)
             if self.status in MOVING:
                 self._safe_halt("line")
+        elif ch in ("corner", "search", "turn"):
+            log.info("보드 이벤트 %s=%s (yaw=%s, line=%s)", ch, val, self.board.values.get("yaw"), self.board.line)
 
     def _pi_guard(self):
         """F(선 따라가기)는 보드가 초음파로 멈추지 않을 수 있어 Pi도 봄: 14cm 안 3번 연속 → 정지, 18cm 밖 → 재개"""
@@ -648,8 +679,11 @@ class Agent:
             zone = msg.get("zone")
             self._start(cmd, target=config.DOCK_MARKER if zone is None else zone)
         elif cmd == "wait":
+            # 마커를 읽고 돌기 전(다가가는 중)에 서면 그 마커의 방향을 다시 출발할 때 정함 (12/03 실기: C가 12에서 wait, 풀리면 직진할 뻔)
+            pending = self.turn is not None and self.clock() < self.turn["at"]
             self._halt("idle")
             self.hold = "wait"
+            self.marker_idle = self.marker_idle or pending
             self.dog.send("P")
         elif cmd == "guide":
             first = self.status != "guide"
