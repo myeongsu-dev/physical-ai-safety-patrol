@@ -254,6 +254,16 @@ export function robotStop(msg) {
   return { hold, reason: hold ? HOLD_TEXT[hold] ?? hold : null };
 }
 
+// 관리자 정지 요청의 화면 상태. sentAt: 정지 요청을 보낸 시각(ms), msg: 로봇 state, now: 지금(ms)
+//   - null: 보낸 요청이 없거나, 로봇이 실제로 멈춤 (state의 hold, robotStop). 멈춘 뒤에는 카드가 "멈춤"과 이유를 보여 준다
+//   - "sent": 요청은 보냈고 로봇이 아직 멈추지 않음
+//   - "late": 보낸 지 STOP_WAIT_MS가 지나도 멈추지 않음 (로봇이 못 받았을 수 있음. 다시 보내거나 현장 확인)
+export const STOP_WAIT_MS = 10000;
+export function stopRequestView(sentAt, msg, now) {
+  if (sentAt == null || robotStop(msg)) return null;
+  return now - sentAt >= STOP_WAIT_MS ? "late" : "sent";
+}
+
 // 서버가 세운 대기 (hold "wait"). 멈춤이 아니라 순찰 중으로 센다
 export function robotWaiting(msg) {
   return !!msg && msg.status === "idle" && msg.hold === "wait";
