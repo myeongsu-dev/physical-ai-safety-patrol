@@ -1,7 +1,7 @@
 // 미션맵 지도 (바탕만). 대시보드 계획 페이지의 관제 지도를 옮긴 것.
 // 배치는 미션맵 약도 그대로, 코너는 직각, QR 대신 마커 번호.
-// 좌표는 약도 이미지를 옮긴 값(2000 x 1600 기준, 맵 v5)이라 server/map_config.py의 xy(원본 사진 기준)와는 다르다.
-// 마커 번호는 같다 (1~16).
+// 좌표는 약도 이미지를 옮긴 값(2000 x 1600 기준, 맵 v5). 마커 1~15의 좌표는 mapdata.js · server/map_config.py의 xy와 같다
+// (selfcheck.mjs가 비교한다).
 //
 // 바탕(baseMap)에는 경보 위치, 로봇 위치, 대피 화살표를 그리지 않는다. 받은 데이터로 위에 얹는 층은 아래 fireLayer · guideLayer · robotLayer.
 
@@ -70,9 +70,10 @@ function bolt(x, y) {
 const DOCK_AREA = { x: 705, y: 1150, w: 650, h: 435 };
 const DOCK_RING = { x1: 770, y1: 1185, x2: 1290, y2: 1545 };
 // 고리 진행 방향 (시계 반대): 북쪽 변 서쪽, 서쪽 변 남쪽, 남쪽 변 동쪽(줄 자리 사이), 동쪽 변 북쪽
+// 남쪽 변 화살표는 줄 자리(DOCK_SLOTS) 사이 빈칸에 둔다 (줄이 차도 이름표에 안 가림)
 const DOCK_ARROWS = [
   [885, 1185, "W"], [1160, 1185, "W"], [770, 1365, "S"],
-  [940, 1545, "E"], [1080, 1545, "E"], [1220, 1545, "E"], [1290, 1340, "N"],
+  [915, 1545, "E"], [1065, 1545, "E"], [1215, 1545, "E"], [1290, 1340, "N"],
 ];
 function ringArrow(x, y, dir) {
   const a = { E: 0, S: 90, W: 180, N: -90 }[dir];
@@ -103,8 +104,9 @@ export function baseMap(under = "") {
   s += `<rect class="map-dock-ring" x="${x1}" y="${y1}" width="${x2 - x1}" height="${y2 - y1}" rx="36" fill="none" stroke="#16263d" stroke-width="56"/>`;
   s += `<path d="M${x1},${y1} H${x2} V${y2} H${x1}Z" fill="none" stroke="${C.one}" stroke-width="5" stroke-dasharray="20 12" filter="url(#map-glow)"/>`;
   for (const [x, y, dir] of DOCK_ARROWS) s += ringArrow(x, y, dir);
-  s += pill((x1 + x2) / 2, (y1 + y2) / 2 + 30, "충전 스테이션");
-  s += bolt((x1 + x2) / 2, (y1 + y2) / 2 - 40);
+  // 번개 · 이름표는 고리 안쪽 아래로: 15에서 불나면 "화재" 글자가 15 바로 아래(고리 안쪽 위)에 들어감 (fireLabelAt)
+  s += bolt((x1 + x2) / 2, (y1 + y2) / 2 + 30);
+  s += pill((x1 + x2) / 2, (y1 + y2) / 2 + 100, "충전 스테이션");
 
   // 구역
   for (const [id, r] of Object.entries(ZONES)) {
@@ -132,8 +134,8 @@ export function baseMap(under = "") {
 // 지난 마커 위치에 그린다. 같은 마커에 여러 대면 옆으로 나란히.
 // 끊긴 로봇은 회색 점선으로 마지막 위치에 그린다.
 // 도크 줄에 선 로봇(dock "queue")은 충전 고리 위에 줄 순서(dockPos)대로.
-// 1번은 남동쪽 모서리(줄 맨 앞), 2~4번은 남쪽 변을 따라 서쪽으로
-const DOCK_SLOTS = [[1290, 1490], [1150, 1539], [1010, 1539], [870, 1539]];
+// 1번은 남동쪽 모서리(줄 맨 앞), 2~4번은 남쪽 변을 따라 서쪽으로. 이름표(폭 116) 사이에 고리 화살표 자리를 남김
+const DOCK_SLOTS = [[1290, 1490], [1140, 1539], [990, 1539], [840, 1539]];
 export function robotLayer(robots) {
   const byMarker = {};
   const queued = [];
