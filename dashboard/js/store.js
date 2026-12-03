@@ -38,6 +38,9 @@ export function createStore() {
     // 마커 못 읽음 정지 (server #111 NO_MARKER_STOP_S): 로봇 이름 → { marker, quiet_s, since, held }.
     // 서버가 그 로봇에 stop을 보내고 marker_alert를 한 번 보낸다. 로봇 hold가 풀리면 지운다
     markerAlerts: {},
+    // 전체 정지 (server #121 POST /fleet/stop). 서버가 {"kind": "halt", "on"}로 알려 주고, 붙을 때 첫 묶음에도 넣는다.
+    // 켜져 있는 동안 서버는 어떤 출발도 받지 않는다. 예전 서버는 안 보내서 false 그대로
+    halted: false,
     // 다시 붙은 뒤 첫 묶음 맞추기 (startResync · finishResync). null이면 맞추는 중 아님
     resync: null,
   };
@@ -89,6 +92,8 @@ export function apply(store, msg, now = Date.now()) {
       exits: Array.isArray(msg.exits) ? msg.exits : [],
       arrows: Array.isArray(msg.arrows) ? msg.arrows : [],
     };
+  } else if (msg.kind === "halt") {
+    store.halted = msg.on === true;
   } else if (msg.kind === "marker_alert") {
     // {"kind": "marker_alert", robot, marker(마지막으로 읽은 마커), quiet_s(못 읽은 초)}
     if (!msg.robot) return;
