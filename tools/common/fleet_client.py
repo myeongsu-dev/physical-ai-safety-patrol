@@ -154,6 +154,7 @@ class Client:
         self._thread.start()
         first.wait(6)
         if self.ws is None:
+            self.close()   # 다시 붙기를 계속하는 스레드와 기록 파일을 남기지 않음
             raise ConnectionError("서버 /ws에 붙지 못함: " + self.server)
 
     def close(self):

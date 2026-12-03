@@ -65,7 +65,9 @@ def run(c, todo, a):
     if a.restart_pi:
         for r in names:
             restart_pi(r, a.pi_host)
-        time.sleep(3)
+        # 에이전트가 빨리 다시 켜지면 서버는 끊김(7초)을 못 봐서, 바로 보면 다시 켜지기 전 state로 붙어 있다고 봄.
+        # 보드 · 카메라를 다시 잡을 때까지 기다린 뒤에 봄
+        time.sleep(10)
         if not c.wait_for(lambda: all(c.state(r).get("online") for r in names), 30):
             raise RuntimeError("Pi를 다시 켠 뒤 30초 안에 안 붙음")
     if a.forget or a.restart_pi:
