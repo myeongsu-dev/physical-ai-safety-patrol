@@ -77,6 +77,7 @@ PHOTO_DIR = Path(__file__).resolve().parent / "photos"
 DB_PATH = Path(__file__).resolve().parent / "events.sqlite3"
 DASHBOARD_DIR = ROOT / "dashboard"
 RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, 이 간격으로
+RESTORE_WAIT_S = 3      # 서버를 다시 켰을 때 대피 중이었으면, 로봇 state를 이만큼 받은 뒤 화살표를 다시 보냄
 RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
 PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
@@ -148,6 +149,8 @@ class Server:
         self.client = None
         self.sent = []      # mqtt=False일 때 보낸 것 (시험용)
         self.use_mqtt = mqtt
+        self.restore_evac_at = None   # 서버를 다시 켜 대피를 이어 갈 때, 화살표를 다시 보낼 시각
+        self.restore_state()
 
     # ---------- MQTT ----------
     def connect(self):
@@ -216,7 +219,8 @@ class Server:
                 self.note_marker(robot, msg)
                 if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
                     self.traffic._drop(robot)
-                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
+                # 전체 정지 중엔 위치만 기억 (stop보다 먼저 떠난 state로 wait · dock을 보내고 tick이 resume으로 풀어 로봇이 걸었음)
+                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal" and not self.halted))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
             self.linked[robot] = True
@@ -237,9 +241,10 @@ class Server:
             if msg["type"] == "flame" and m in map_config.MARKERS:
                 where = self.flame_at(robot, m)
                 self.flame_where[e["id"]] = where       # 마커 없이 화재 확정할 때 씀
-                if self.mode == "evacuate" and self.add_fire(where):
-                    log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
-                    self.start_evac(self.fires)         # 불이 번짐: 그 자리도 피해서 다시 안내
+                with self.lock:                         # 관리자의 대피 해제(set_mode)와 엇갈리지 않게
+                    if self.mode == "evacuate" and self.add_fire(where):
+                        log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
+                        self.start_evac(self.fires)     # 불이 번짐: 그 자리도 피해서 다시 안내
 
     WALKING = ("patrol", "go", "dock")
 
@@ -282,10 +287,14 @@ class Server:
             self.update_alert(robot)
             self.check_no_marker(robot)
         with self.lock:
+            if self.restore_evac_at is not None and self.clock() >= self.restore_evac_at and self.mode == "evacuate":
+                self.restore_evac_at = None
+                log.warning("서버 다시 켬: 대피 안내를 다시 보냄 (불 %s)", self.fires)
+                self.start_evac(self.fires)
             if self.mode == "normal" and not self.halted:
                 self.rejoin()
                 self.resume_pending()
-            if self.mode == "normal":
+            if self.mode == "normal" and not self.halted:     # 전체 정지 중엔 기다리던 로봇도 풀지 않음
                 self.send_traffic(self.traffic.tick())
             # 대피 해제 뒤 다시 출발할 로봇(pending)이 있는 동안은 자동 출발 안 함: 그 로봇은 아직 guide 상태라
             # 역할이 빈 것처럼 보여 도크 로봇에게 같은 역할을 줌 (12/03 시뮬레이션: A · C가 같은 A 코스)
@@ -355,14 +364,16 @@ class Server:
     def rejoin(self):
         """연결이 끊겨 섰다가(hold server) 다시 붙은 로봇을 한 대씩 다시 출발. 오래 끊겼던 로봇은 사람이 직접.
         서버를 다시 켜 기록이 없는데 wait으로 서 있는 로봇(교통 정리가 세운 것)도 같이:
-        wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬"""
+        wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬.
+        normal인데 guide로 서 있는 로봇(대피 해제 대기 중 서버를 다시 켬 · 대기 중 끊겼다 붙음)도 같음"""
         now = self.clock()
         if now - self.last_rejoin < RESUME_GAP_S:
             return
         for robot in sorted(self.fleet.robots):
             s = self.fleet.robots[robot]
-            orphan = s.get("hold") == "wait" and robot not in self.traffic.waiting \
-                and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait일 수 있음
+            orphan = ((s.get("hold") == "wait" and robot not in self.traffic.waiting)
+                      or (s.get("hold") == "guide" and robot not in self.pending)) \
+                and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait · guide일 수 있음
             if not self.fleet.online(robot) or not (s.get("hold") == "server" or orphan) or not self.fleet.in_field(robot) \
                     or robot in self.need_human \
                     or now - self.rejoined.get(robot, -1e9) < RESUME_RETRY_S:
@@ -454,6 +465,7 @@ class Server:
                 if robot in self.guided:      # 대피 화살표를 띄우고 이미 서 있음: stop을 보내면 엣지가 화살표를 끔 (팀장님 리뷰)
                     continue
                 self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
+        self.save_state()
         log.warning("전체 정지 %s", "켬" if self.halted else "풂")
         self.hub.push({"kind": "halt", "on": self.halted})
 
@@ -491,24 +503,26 @@ class Server:
             if not fire:
                 raise ValueError("fire가 비었음")
             fire = [dispatch.fire_item(f) for f in fire]            # bool · "7" · 없는 번호 · 안 이어진 길은 ValueError
-        was = self.mode
-        self.mode = mode
-        if mode != was:
-            with self.lock:
+        with self.lock:   # MQTT 스레드(대피 중 새 불꽃) · 1초 tick(대피 해제 대기 출발)과 대피 상태를 같이 건드림 (검수 16번)
+            was = self.mode
+            self.mode = mode
+            self.restore_evac_at = None
+            if mode != was:
                 self.traffic.reset()
-        if mode == "normal":
-            self.evac, self.fire, self.fires = None, None, []
-        self.publish(protocol.MODE_TOPIC, {"mode": mode})
-        self.hub.push({"kind": "mode", "mode": mode})
-        if mode == "evacuate":
-            for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
-                self.add_fire(f)
-            if not self.fires:
-                for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+            if mode == "normal":
+                self.evac, self.fire, self.fires = None, None, []
+            self.publish(protocol.MODE_TOPIC, {"mode": mode})
+            self.hub.push({"kind": "mode", "mode": mode})
+            if mode == "evacuate":
+                for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
                     self.add_fire(f)
-            self.start_evac(self.fires)
-        elif was == "evacuate":
-            self.end_evac()
+                if not self.fires:
+                    for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+                        self.add_fire(f)
+                self.start_evac(self.fires)
+            elif was == "evacuate":
+                self.end_evac()
+            self.save_state()
 
     def add_fire(self, where):
         """불 더하기 (마커 또는 두 마커 사이 길 (a, b)). 새로 더했으면 True"""
@@ -519,6 +533,7 @@ class Server:
         if self.fire is None:
             self.fire = where if isinstance(where, int) else where[0]
         log.warning("불 위치 %s (지금 불: %s)", where, self.fires)
+        self.save_state()
         return True
 
     def flame_at(self, robot, marker):
@@ -566,12 +581,41 @@ class Server:
             if hold not in ("guide", None):
                 log.info("대피 끝, %s는 %s로 멈춰 있어 풀지 않음", robot, hold)
                 continue
-            if self.halted:
+            if self.halted:                   # 전체 정지 중: guide로 두지 않고 stop (정지를 풀어도 사람이 출발시킬 때까지 섬)
+                self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
                 continue
             log.info("대피 끝, %s 다시 출발 대기 (다음 마커 예약되면 출발)", robot)
             if robot not in self.pending:
                 self.pending.append(robot)
         self.guided.clear()
+
+    def save_state(self):
+        """대피 · 불 위치 · 전체 정지를 기록 파일에 남김 (서버를 다시 켜도 이어 가게, 검수 15번)"""
+        self.events.set_value("server", {"mode": self.mode, "halted": self.halted,
+                                         "fires": [f if isinstance(f, int) else list(f) for f in self.fires],
+                                         "heading": dict(self.fleet.heading)})   # 대피 화살표는 방향이 있어야 줌
+
+    def restore_state(self):
+        """서버를 다시 켤 때: 전체 정지는 그대로, 대피 중이었으면 대피 모드로 이어 가고 RESTORE_WAIT_S 뒤 화살표를 다시 보냄
+        (그사이 로봇 위치를 받음). 기록이 없거나(:memory:) 깨졌으면 normal로 시작"""
+        s = self.events.get_value("server")
+        if not isinstance(s, dict):
+            return
+        self.halted = bool(s.get("halted"))
+        if s.get("mode") == "evacuate":
+            self.mode = "evacuate"
+            # 다시 켠 서버는 로봇이 마커를 바꿀 때만 방향을 앎. 대피 중엔 로봇이 서 있으니 저장한 방향으로
+            # (없으면 화살표 대신 stop을 받아 화살표가 꺼짐: 12/03 재시작 시뮬레이션)
+            heading = s.get("heading")
+            if isinstance(heading, dict):
+                self.fleet.heading.update({r: h for r, h in heading.items() if isinstance(r, str) and isinstance(h, str)})
+            for f in s.get("fires") or []:
+                try:
+                    self.add_fire(f)
+                except (ValueError, TypeError):
+                    log.warning("저장된 불 위치 버림: %r", f)
+            self.restore_evac_at = self.clock() + RESTORE_WAIT_S
+        log.warning("서버 다시 켬: 모드 %s, 불 %s, 전체 정지 %s", self.mode, self.fires, self.halted)
 
     def is_admin(self, password):
         if not self.admin_password:
@@ -1245,6 +1289,55 @@ def selfcheck():
     srv.traffic.reserved[12] = {"robot": "C", "at": now[0], "from": 15}
     st("C", 15, "idle", phase="queue")
     assert 12 not in srv.traffic.reserved, srv.traffic.reserved
+    # 검수 15번: 서버를 다시 켜도 대피 · 불 위치 · 전체 정지를 이어 감
+    db = Path(tempfile.mkdtemp()) / "ev.sqlite3"
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    st("A", 4, role="A"); st("A", 9, role="A"); st("B", 8, role="B"); st("B", 7, role="B")
+    srv.set_mode("evacuate", fire=6); srv.halt_all(True)
+    assert {"A", "B"} <= srv.guided, srv.guided
+    assert "A" in srv.guided, srv.guided
+    srv.events.db.close()
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    assert srv.mode == "evacuate" and srv.fires == [6] and srv.halted and srv.evac is None
+    st("A", 4, "guide", hold="guide", role="A"); st("A", 9, "guide", hold="guide", role="A")
+    st("B", 7, "guide", hold="guide", role="B")              # 다시 켠 뒤 마커가 안 바뀜: 방향은 저장한 것으로
+    assert srv.fleet.roles.get("B") == "B"                    # 현장에 서 있는 로봇도 역할 복구
+    srv.tick()
+    assert not srv.guided                                     # 아직 RESTORE_WAIT_S 안 됨: 로봇 위치를 더 받음
+    now[0] += RESTORE_WAIT_S; st("A", 9, "guide", hold="guide", role="A"); srv.tick()
+    assert srv.evac and srv.evac["fires"] == [6] and {"A", "B"} <= srv.guided, (srv.evac, srv.guided)
+    assert not any(m.get("cmd") == "stop" for _, m in srv.sent), srv.sent
+    assert any(t == "potent/A/cmd" and m.get("cmd") == "guide" for t, m in srv.sent)
+    assert not any(m.get("cmd") == "resume" for _, m in srv.sent)
+    # 정지 중 대피 해제: 화살표 로봇은 stop (정지를 풀어도 저절로 안 나감)
+    srv.sent.clear(); srv.set_mode("normal")
+    assert ("potent/A/cmd", {"cmd": "stop"}) in srv.sent and srv.pending == [], (srv.sent, srv.pending)
+    srv.halt_all(False)
+    srv.events.db.close()
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    assert srv.mode == "normal" and not srv.halted and srv.fires == []
+    # 대피 해제 대기 중 서버를 다시 켬: normal인데 guide로 선 로봇은 rejoin이 다시 출발시킴
+    st("A", 4, "idle", hold="guide", role="A"); st("A", 9, "idle", hold="guide", role="A")
+    srv.fleet.roles["A"] = "A"; now[0] += RESUME_GAP_S + 1; srv.tick()
+    assert ("potent/A/cmd", {"cmd": "resume"}) in srv.sent, srv.sent
+    # 전체 정지 직후 늦게 온 state(마커 바뀜)로 교통 정리가 wait · resume · dock을 보내지 않음 (재시작 시뮬레이션에서 찾음)
+    srv.halt_all(False); srv.sent.clear(); srv.fleet.roles["A"] = "A"
+    st("A", 4, role="A"); st("A", 9, role="A"); srv.traffic.reserved[14] = {"robot": "Z", "at": now[0], "from": 13}
+    srv.halt_all(True); srv.sent.clear()
+    st("A", 14, role="A", hold=None); srv.traffic.waiting["A"] = 13; now[0] += 1; srv.tick()
+    assert not [m for _, m in srv.sent if m.get("cmd") in ("wait", "resume", "dock", "patrol")], srv.sent
+    srv.halt_all(False); srv.traffic.reserved.clear(); srv.traffic.waiting.clear()
+    # 검수 16번: 대피 상태는 lock 안에서만 바뀜 (다른 스레드가 lock을 쥔 동안 set_mode는 기다림)
+    held, done = threading.Event(), threading.Event()
+    def holder():
+        with srv.lock:
+            held.set()
+            time.sleep(0.3)
+    th = threading.Thread(target=holder); th.start(); held.wait()
+    tm = threading.Thread(target=lambda: (srv.set_mode("evacuate"), done.set())); tm.start()
+    assert not done.wait(0.15) and srv.mode == "normal", "set_mode가 lock 없이 바꿈"
+    th.join(); tm.join(); assert done.is_set() and srv.mode == "evacuate"
+    srv.set_mode("normal")
     print("api ok")
 
 

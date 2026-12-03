@@ -29,7 +29,20 @@ class EventLog:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(events)")}
         if "false_alarm" not in cols:                  # 예전 기록 파일이면 칸만 더함
             self.db.execute("ALTER TABLE events ADD COLUMN false_alarm INTEGER")
+        self.db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.db.commit()
+
+    def get_value(self, key):
+        """서버를 다시 켜도 남길 값 (대피 · 전체 정지). 없으면 None"""
+        with self.lock:
+            row = self.db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_value(self, key, value):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                            (key, json.dumps(value, ensure_ascii=False)))
+            self.db.commit()
 
     def add(self, robot, msg):
         """potent/{robot}/event 하나 저장. 대시보드로 보낼 dict(kind·id·robot 포함)를 돌려준다."""

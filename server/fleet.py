@@ -62,7 +62,10 @@ class Fleet:
             self.dock_queue.append(robot)                  # 사각형에 들어옴: 줄 맨 뒤
         self.robots[robot] = {**msg, "seen": self.clock()}
         role = msg.get("role")        # 서버를 다시 켰을 때: 순찰 중인 로봇이 알려 주는 역할로 복구
-        out = msg.get("status") in ON_DUTY or msg.get("hold") in STOPPED   # 끊겨서 선 로봇도 역할을 맡은 채
+        # 끊겨서 선 로봇, 현장에 서 있는 로봇(대피 안내 · 정지 등)도 역할을 맡은 채. 충전 복귀(dock) 중이면 아님 (on_duty와 같은 기준)
+        # (서버를 다시 켰을 때 stop으로 선 로봇의 역할을 비었다고 봐 도크 로봇이 같은 코스로 나감: 12/03 재시작 시뮬레이션)
+        out = msg.get("status") in ON_DUTY or msg.get("hold") in STOPPED \
+            or (self.in_field(robot) and msg.get("status") != "dock")
         if role in protocol.ROLES and out and role not in self.roles:
             self.roles[role] = robot
 
