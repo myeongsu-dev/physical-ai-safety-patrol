@@ -12,7 +12,7 @@ state에 hold 칸이 아예 없는 Pi(예전 버전)도 정지 이유를 알 수
 로봇 이름(A~D, ROBOT_ID)과 역할은 별개다. 역할별 마커 순서는 server/map_config.py.
 셀프 체크: python -m server.fleet
 
-TODO: 상태(대기·순찰·막힘 정지·과열 확인·출동·대피 안내·복귀) 바꾸기, 지난 마커 수로 구역 계산
+TODO: 상태(대기·순찰·막힘 정지·출동·대피 안내·복귀) 바꾸기, 지난 마커 수로 구역 계산
 """
 import os
 import time

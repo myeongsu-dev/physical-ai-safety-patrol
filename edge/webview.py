@@ -72,8 +72,6 @@ def collect(agent, stats, fps):
         "agent": {"state": agent.state(), "status": agent.status, "hold": agent.hold, "mode": agent.mode,
                   "acked": agent.acked, "target": agent.target, "resume_to": agent.resume_to,
                   "blocked": agent.blocked and {k: v for k, v in agent.blocked.items() if k != "since"},
-                  "heat": agent.heat and {"temps": agent.heat["temps"], "flame": agent.heat["flame"],
-                                          "flame_hit": agent.heat["flame_hit"], "reported": agent.heat["reported"]},
                   "helmet_votes": list(agent.helmet_vote.hist)},
         "board": {"port": getattr(dog, "port", "fake"), "connected": dog.connected, "fake": type(dog).__name__ != "DogLink",
                   "opens": getattr(dog, "opens", None), "quiet_breaks": getattr(dog, "quiet_breaks", None),
@@ -89,7 +87,6 @@ def collect(agent, stats, fps):
                   "dets_age_s": _age(now, dets.get("ts"))},
         "mqtt": {"host": f"{config.MQTT_HOST}:{config.MQTT_PORT}", "connected": getattr(rep, "connected", None),
                  "outbox": len(getattr(rep, "outbox", []) or [])},
-        "temp_c": agent.temp_c,
         "pi": stats.snapshot(),
     }
 

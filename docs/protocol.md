@@ -29,20 +29,20 @@
 
 | 토픽 | 방향 · 주기 | 내용 |
 |---|---|---|
-| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `temp_c`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `dock_phase`(도크, 아래), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
+| `potent/{로봇}/state` | Pi → 서버, 1초마다 | `marker`(지난 마커), `status`, `role`(받은 순찰 역할, 없으면 `null`), `battery`(%, 최근 3초 평균), `sonar_cm`, `version`(git 커밋), `hold`(다시 걷지 않는 이유, 없으면 `null`), `dock_phase`(도크, 아래), `alive_ts_ms` · `alive_hold_ms`(서버 신호 왕복, 아래), `health`(로봇 상태, 아래) |
 | `potent/{로봇}/event` | Pi → 서버, 생길 때 | `type`, `ts`(초), `ts_ms`(감지한 순간, Pi 시각 ms), 값, `conf`(신뢰도), `photo`(Pi는 `null`로 보냄. 서버가 사진을 붙임) |
 | `potent/{로봇}/cmd` | 서버 → Pi | `cmd` + 필요한 값 |
 | `potent/mode` | 서버 → 전체 | `{"mode": "normal"}` · `{"mode": "evacuate"}` |
 | `potent/server/alive` | 서버 → 전체, 1초마다 (retain 없음) | `{"ts": 1763343312.4, "ts_ms": 1763343312412, "mode": "normal"}`. 서버가 살아 있다는 신호 (`ALIVE_TOPIC`). `ts_ms`는 서버 시각(ms 정수) |
 | 사진 | Pi → 서버, HTTP | 이벤트를 사진 없이 먼저 보낸 뒤 `POST /photos` (form: `file`, `robot`, `ts_ms`=그 이벤트의 `ts_ms`) → `{"url", "event": 붙인 이벤트 번호 또는 null}`. 서버가 그 이벤트의 `photo`를 채워 화면에 다시 보냄. 사진이 먼저 닿으면 60초 기억했다가 붙임 |
 
-이벤트 `type`: `obstacle`(통로 막힘) · `floor_object`(바닥 물건) · `helmet`(안전모 미착용) · `heat`(과열 의심) · `flame`(불꽃)
+이벤트 `type`: `obstacle`(통로 막힘) · `floor_object`(바닥 물건) · `helmet`(안전모 미착용) · `flame`(불꽃)
 
 state `dock_phase`: 도크 출입구(마커 15) 기준. `out`(도크 줄에서 나가는 중, 12를 지나면 `null`) · `in`(12에서 15를 지나 도크 사각형으로 들어가는 중) · `queue`(사각형 위 줄에 섬) · `null`(현장). 15를 읽었을 때 지난 마커가 12면 들어오는 중, 지난 마커 없이(줄에서 출발) 읽으면 나가는 중입니다. 사각형 위에는 마커가 없어서, 들어온 로봇은 앞 로봇에 막히거나(초음파) `DOCK_WALK_S`가 지나면 멈춥니다.
 
 state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
 
-state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error` · `ack_ms` · `d_gap_ms`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version` · `ms`) · `thermo`(`ok`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled` · `loop_ms`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
+state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error` · `ack_ms` · `d_gap_ms`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version` · `ms`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled` · `loop_ms`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
 
 지연 측정 값 (모르면 `null`):
 - `health.board.ack_ms`: 마지막 `F`를 보내고 보드 `ok`를 처리하기까지
@@ -69,7 +69,7 @@ state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_
 
 서버가 끊긴 동안 Pi는 이벤트를 쌓아 두었다가 다시 붙으면 보냅니다.
 
-**서버 신호 끊김(단독 모드)**: Pi는 `potent/server/alive`가 5초 안 오면 걷던 중이면 다음 마커까지 가서 멈추고 `hold: "server"`로 알립니다 (다음 마커가 20초 안에 안 나오면 그 자리에서 멈춤). 막힘·과열 확인 중이었으면 끝나도 걷지 않습니다. 신호가 다시 와도 스스로 걷지 않고 서버의 `resume`·`patrol`을 기다립니다. 신호를 한 번도 받지 못한 Pi(예전 서버)는 이 감시를 하지 않습니다. 신호의 `mode`가 Pi의 모드와 다르면 Pi는 그 모드로 맞춥니다.
+**서버 신호 끊김(단독 모드)**: Pi는 `potent/server/alive`가 5초 안 오면 걷던 중이면 다음 마커까지 가서 멈추고 `hold: "server"`로 알립니다 (다음 마커가 20초 안에 안 나오면 그 자리에서 멈춤). 막힘 정지 중이었으면 풀려도 걷지 않습니다. 신호가 다시 와도 스스로 걷지 않고 서버의 `resume`·`patrol`을 기다립니다. 신호를 한 번도 받지 못한 Pi(예전 서버)는 이 감시를 하지 않습니다. 신호의 `mode`가 Pi의 모드와 다르면 Pi는 그 모드로 맞춥니다.
 
 ## 3. 서버 ↔ 대시보드
 

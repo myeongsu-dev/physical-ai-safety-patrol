@@ -45,7 +45,7 @@ export function setServer(store, status, now = Date.now()) {
 }
 
 // 서버 메시지 하나를 반영한다
-// 과열(heat)은 온도 센서가 없어 빼기로 함 (팀 결정 12/01). 예전 서버 · Pi가 보내도 화면에 넣지 않는다
+// 과열(heat)은 온도 센서가 없어 뺌 (팀 결정 12/01). 서버 DB에 남은 예전 기록도 화면에 넣지 않는다
 export const DROPPED_TYPES = ["heat"];
 
 export function apply(store, msg, now = Date.now()) {

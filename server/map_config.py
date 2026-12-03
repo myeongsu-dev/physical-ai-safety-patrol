@@ -88,7 +88,7 @@ NO_MARKER_STOP_S = int(os.getenv("NO_MARKER_STOP_S", "20"))     # 걷는 중(pat
 # 규칙 1: 다음 마커 예약. 로봇이 마커를 찍으면 동선상 다음 마커를 예약하고, 다른 로봇이 이미 있거나 예약했으면 그 자리 wait.
 # 규칙 2: SINGLE_LANES(한 줄 길)는 한 번에 한 대만. 들어오는 로봇 먼저, 다 들어온 뒤 출발.
 # 대피 중에는 쓰지 않는다 (guide가 로봇을 세움). 팀 결정이 바뀌면 아래 값만 고친다.
-PRIORITY = ("dock", "go", "patrol")   # 앞일수록 먼저. dock = 충전 복귀, go = 과열 확인 출동, patrol = 순찰
+PRIORITY = ("dock", "go", "patrol")   # 앞일수록 먼저. dock = 충전 복귀, go = 관리자가 보낸 출동, patrol = 순찰
 TIE_WINDOW_S = 0.5                    # 이 시간 안에 같은 마커를 원하면 동시로 보고 TIE_BREAK 순서로 정함
 TIE_BREAK = ("priority", "battery", "name")   # priority: PRIORITY 순, battery: 배터리 낮은 로봇 먼저, name: 이름 순
 SINGLE_LANES = [(12, 15)]             # 한 줄 길 (도크 길). 12는 길 입구. 이어진 두 마커가 모두 들어 있으면 그 구간

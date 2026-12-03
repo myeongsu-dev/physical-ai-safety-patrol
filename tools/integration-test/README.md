@@ -18,11 +18,11 @@
 | 어디 | 할 일 |
 |---|---|
 | 노트북 | Mosquitto(포트 1883)와 `python -m server.api`를 켬. 브라우저로 `http://localhost:8000/` 대시보드를 열어 둠 |
-| Pi 5 | `.env`에 `ROBOT_ID`, `MQTT_HOST`(노트북 주소). 포트는 비우면 알아서 찾음. `python -m edge.agent --drive`(머리 카메라 · 온도 · AI 없이) |
+| Pi 5 | `.env`에 `ROBOT_ID`, `MQTT_HOST`(노트북 주소). 포트는 비우면 알아서 찾음. `python -m edge.agent --drive`(머리 카메라 · AI 없이) |
 | MechDog | `firmware/dog/main.py`, 비전 모듈 `patrol_cam`. 검은 테이프 위에 세움. 미션맵이 없으면 테이프 1~2m. Wi-Fi 끊김 동안 30초쯤 걸으니 테이프가 짧으면 손으로 시작점에 옮김 |
 | Wi-Fi 끊기 | Pi에 SSH 창을 하나 열고 `sudo systemd-run sh -c 'nmcli radio wifi off; sleep 15; nmcli radio wifi on'`을 쳐 둠. 시험이 물을 때 Enter. SSH는 끊겨도 Wi-Fi는 15초 뒤 다시 켜짐 |
 
-먼저 Pi에서 `python -m edge.hwcheck dog`가 PASS인지 봅니다. `--drive`와 "보드가 `F`에 ok해야 `patrol`"은 PR #19(`edge/patrol-communication`)에 있습니다. 그 전 `dev`에서는 `python -m edge.agent --fake-cam --fake-thermo`로 켜고, `patrol` 상태가 보드 응답을 뜻하지 않으니 "선 따라 걷기" 질문으로 확인합니다.
+먼저 Pi에서 `python -m edge.hwcheck dog`가 PASS인지 봅니다. `--drive`와 "보드가 `F`에 ok해야 `patrol`"은 PR #19(`edge/patrol-communication`)에 있습니다. 그 전 `dev`에서는 `python -m edge.agent --fake-cam`로 켜고, `patrol` 상태가 보드 응답을 뜻하지 않으니 "선 따라 걷기" 질문으로 확인합니다.
 
 ## 실행
 
@@ -51,7 +51,7 @@ python tools/integration-test/itest.py patrol_line --server http://192.168.0.10:
 | 이름 | 내용 |
 |---|---|
 | `t.state(로봇=None)` | 대시보드가 받은 로봇 state (`online`, `status`, `battery`, `marker`, `role`, `seen_ago` …) |
-| `t.event(종류, 로봇=None)` | 대시보드가 받은 이벤트 목록 (`obstacle`, `heat`, `flame` …) |
+| `t.event(종류, 로봇=None)` | 대시보드가 받은 이벤트 목록 (`obstacle`, `helmet`, `flame` …) |
 | `t.mode` | `normal` · `evacuate` |
 | `t.cmd(명령, 로봇=None, **값)` | `POST /robots/{로봇}/cmd` (`stop`, `resume`, `guide` …) |
 | `t.http(방식, 경로, body=None, **쿼리)` | 서버 HTTP 그대로 (`/robots/A/patrol`, `/mode`, `/status` …) |
