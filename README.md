@@ -87,7 +87,7 @@ git push -u origin edge/flame-report       # 3. GitHub에서 dev로 PR
 | `common` | 약속 셀프 체크 |
 | `firmware` · `edge` · `server` · `ml` | 파이썬 문법 |
 | `dashboard` | 없음 |
-| `tools` | 도구별 셀프 체크 (Pi 전원 시험, 통합 시험), 주행 시험 도구는 파이썬 문법만 |
+| `tools` | 도구별 셀프 체크 (Pi 전원 시험, 통합 테스트, 주행 테스트 여러 대 출발), Pi 주행 시험 도구 · 공통 도구는 문법만 |
 
 검사를 더할 때는 `ci.yml`은 그대로 두고 **자기 파트의 `check.sh`에 명령을 한 줄씩 추가**합니다. 올리기 전에 `bash edge/check.sh`처럼 로컬에서 먼저 돌려 봅니다. 로봇·GPU·데이터가 필요한 검사는 CI에 넣지 않습니다.
 

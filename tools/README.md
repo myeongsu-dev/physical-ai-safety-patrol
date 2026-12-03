@@ -6,8 +6,9 @@
 
 | 폴더 | 종류 | 어디서 | 하는 일 | 결과가 남는 곳 | 상태 |
 |---|---|---|---|---|---|
-| `drive-test/` | 주행 테스트 | 로봇 Pi | 보드에 직접 명령해 선 따라가기, 걷는 속도, 도는 속도를 잼 (edge agent 끔) | Pi `~/test_logs/<시험>/` | 사용 중 |
-| `integration-test/` | 통합 테스트 | 서버 PC | 서버 HTTP · `/ws`로 대시보드부터 MechDog까지 돌리고 단계마다 PASS/FAIL | 터미널 결과표 (PR에 붙임) | 사용 중 |
+| `drive-test/` | 주행 테스트 | 서버 PC · 로봇 Pi | 서버 PC: 여러 대를 원하는 순서 · 코스로 내보냄 (`fleet_run.py`, 강제 출발 가능). Pi: 보드에 직접 명령해 선 따라가기, 걷는 속도, 도는 속도를 잼 (edge agent 끔) | 터미널, Pi `~/test_logs/<시험>/` | 사용 중 |
+| `integration-test/` | 통합 테스트 | 서버 PC | 서버 HTTP · `/ws`로 대시보드부터 MechDog까지 돌리고 단계마다 PASS/FAIL. 로봇은 몇 대든 | 터미널 결과표 (PR에 붙임) | 사용 중 |
+| `common/` | 상태 보기 · 기록 | 서버 PC | 두 테스트가 같이 씀. 상태 변화 출력 · `/ws` 기록(`watch.py`), Pi 로그 받기(`pilog.sh`) | 터미널, 지정한 파일 | 사용 중 |
 | `cam-capture/` | 데이터 수집 | 로봇 Pi | 전면 카메라로 학습용 사진을 찍고 자동 라벨 초안을 만듦 | Pi `~/captures/<세션>/` | 사용 중 |
 | `pi-power-test/` | 장비 시험 | Pi | 보조배터리로 Pi가 AI 추론까지 버티는지 판정 | `pi-power-test/results/` | 끝난 시험 |
 
