@@ -80,6 +80,8 @@ RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, �
 RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
 PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
+ROBOT_NAME = re.compile(r"^[A-Za-z0-9]{1,16}$")   # 사진을 올린 로봇 이름 (ROBOT_ID). 파일 이름에 들어가 폴더 밖으로 못 나가게
+PHOTO_MAX_BYTES = 5 * 1024 * 1024                  # 사진 한 장 최대 크기 (Pi 사진은 수십~수백 KB)
 
 
 class Hub:
@@ -624,6 +626,11 @@ def create_app(server):
             raise HTTPException(400, "ts_ms는 정수(ms)")
         if key is not None and not robot:
             raise HTTPException(400, "ts_ms를 보낼 때는 robot도")
+        if robot and not ROBOT_NAME.match(robot):          # 12/03 검수: robot이 파일 이름에 들어가 폴더 밖 저장 가능
+            raise HTTPException(400, "robot은 영문 · 숫자 1~16자")
+        body = await file.read(PHOTO_MAX_BYTES + 1)
+        if len(body) > PHOTO_MAX_BYTES:
+            raise HTTPException(413, f"사진은 {PHOTO_MAX_BYTES // (1024 * 1024)}MB까지")
         name = Path(file.filename or "").name
         if not PHOTO_NAME.match(name):
             name = f"{robot or 'X'}_{time.strftime('%m%d_%H%M%S')}.jpg"
@@ -631,7 +638,9 @@ def create_app(server):
         dst, i = server.photo_dir / name, 2
         while dst.exists():
             dst, i = server.photo_dir / f"{Path(name).stem}_{i}{Path(name).suffix}", i + 1
-        dst.write_bytes(await file.read())
+        if dst.resolve().parent != server.photo_dir.resolve():   # 혹시 모를 폴더 밖 저장을 한 번 더 막음
+            raise HTTPException(400, "사진 이름이 잘못됨")
+        dst.write_bytes(body)
         url = "/photos/" + dst.name
         return {"url": url, "event": server.attach_photo(robot, key, url) if key is not None else None}
 
@@ -822,6 +831,13 @@ def selfcheck():
                               data={"robot": "A", "ts_ms": "abc"}).status_code == 400
                 assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
                               data={"ts_ms": "1"}).status_code == 400
+                # robot 값 검사 · 크기 제한 (12/03 검수): 이상한 robot은 400, 큰 파일은 413, 사진 폴더 밖에 안 생김
+                for bad in ("../x", "A/B", "..", "A B", "가"):
+                    assert c.post("/photos", files={"file": ("bad name!.jpg", b"x", "image/jpeg")},
+                                  data={"robot": bad}).status_code == 400, bad
+                assert c.post("/photos", files={"file": ("big.jpg", b"0" * (PHOTO_MAX_BYTES + 1), "image/jpeg")},
+                              data={"robot": "A"}).status_code == 413
+                assert all(p.parent == srv.photo_dir for p in Path(tmp).rglob("*.jpg"))
                 # 대피 모드
                 assert c.post("/mode", json={"mode": "evacuate"}).json() == {"mode": "evacuate"}
                 assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
@@ -1118,7 +1134,7 @@ def selfcheck():
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, auto_start=False)
         health = {"board": {"ok": False, "version": "dog-1.18.2", "age_s": 3.2, "line": -1, "sonar_cm": 60.0, "error": "x"},
                   "cam": {"ok": True, "fps": 14, "age_s": 0.04}, "model": {"ready": False, "version": None},
-                  "thermo": {"ok": True}, "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
+                  "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
                                                  "undervolt": False, "throttled": False},
                   "web": "http://192.168.0.141:8080"}
         srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None,
