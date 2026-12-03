@@ -307,10 +307,14 @@ def c_detect(a):
 
 
 def c_mqtt(a):
+    import tempfile
+
     from common import protocol
     from edge.reporter import Reporter
 
-    r = Reporter()
+    # 운영 서비스(potent-edge)가 켜져 있어도 서로 끊지 않게 MQTT client id와 spool을 따로
+    spool = tempfile.mkdtemp(prefix="potent-hwcheck-")
+    r = Reporter(spool_dir=spool, client_id=f"potent-hwcheck-{config.ROBOT_ID}-{os.getpid()}")
     r.start()
     for _ in range(20):
         if r.connected:
@@ -350,7 +354,7 @@ def c_flow(a):
     dog = FakeDog()
     ok = True
     with tempfile.TemporaryDirectory() as spool:
-        rep = Reporter(robot, spool_dir=spool)
+        rep = Reporter(robot, spool_dir=spool, client_id=f"potent-hwcheck-flow-{robot}-{os.getpid()}")
         ag = Agent(dog, FakeCamera(), rep, model=None, version="flow")
         ag.start()
         done = threading.Event()

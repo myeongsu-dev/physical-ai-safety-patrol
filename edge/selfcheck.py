@@ -1,4 +1,5 @@
 """edge 셀프 체크. 장치·브로커 없이 PC에서 판단 흐름을 확인. 실행: python -m edge.selfcheck → "edge ok" """
+import json
 import tempfile
 from pathlib import Path
 
@@ -295,7 +296,21 @@ def check_agent(spool):
     run(ag, clock, 0.2)
     dog.inject("E", 13, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)
-    dog.inject("E", 14, "stop", 12.0)
+    # 15에서 꺾기 전·꺾는 중 초음파는 앞 로봇이 아님 → 보통 막힘 (경보), 풀리면 같은 쪽으로 다시 꺾음
+    want = ag.turn["name"]
+    dog.sonar = 10.0
+    dog.inject("E", 14, "stop", 10.0)
+    run(ag, clock, 0.2)
+    assert ag.status == "blocked" and ag.dock_phase == "in" and [e[0] for e in events[n:]] == ["obstacle"], events[n:]
+    dog.sonar = 60.0                                    # 비킴 (18cm 밖)
+    run(ag, clock, 0.2)
+    assert ag.status == "dock" and ag.turn and ag.turn["name"] == want and ag.dock_until is None
+    # 꺾기를 마치면 DOCK_WALK_S를 그때부터 잼. 사각형을 걷다 막히면 경보 없이 줄에 섬
+    ag.turn = None
+    run(ag, clock, 0.2)
+    assert ag.dock_until is not None and ag.status == "dock"
+    n = len(events)
+    dog.inject("E", 15, "stop", 12.0)
     run(ag, clock, 0.2)
     assert ag.status == "idle" and ag.dock_phase == "queue" and len(events) == n
     # zone을 주면 그 마커
@@ -894,6 +909,8 @@ def check_turn(spool):
         run(ag2, clock2, 0.3)
         assert ag2.status == "dock"
     assert ag2.dock_phase == "in"
+    ag2.turn = None                     # 15에서 꺾기 끝 → 사각형 걷기
+    run(ag2, clock2, 0.3)
     dog2.inject("E", 1, "stop", 10.0)
     run(ag2, clock2, 0.3)
     assert ag2.status == "idle" and ag2.target is None and ag2.hold == "lap_done" and ag2.dock_phase == "queue"
@@ -1043,6 +1060,194 @@ def check_led_id(spool):
     assert [c for c in dog.sent if c[0] == "L"] == [("L", "char", config.ROBOT_ID)], dog.sent
 
 
+def check_stability(spool):
+    """heartbeat는 메인 반복이 살아 있을 때만, 포트 찾기·쓰기 실패에 안 죽음, 도크 출입 시간 상한,
+    명령 실패 뒤 blocked 정리, 디스크 실패·깨진 outbox, hwcheck client id, 카메라 포트 다시 찾기"""
+    import sys
+    import threading
+    import types
+
+    from edge import camera, dog_link, ports
+    from edge.dog_link import DogLink
+
+    class Ser:
+        def __init__(self, fail=None):
+            self.lines, self.fail = [], fail
+
+        def write(self, b):
+            if self.fail:
+                raise self.fail
+            self.lines.append(b)
+
+        def close(self):
+            pass
+
+    # heartbeat: 메인 반복이 돌기 전(None)·도는 중이면 보냄, MAIN_STALL_S 넘게 멈추면 끊음, 다시 돌면 다시 보냄
+    link = DogLink(port="COMX")
+    link.ser = Ser()
+    t = 1000.0
+    assert link._hb_once(False, now=t) is False and len(link.ser.lines) == 1          # 아직 안 돎 → 보냄
+    link.main_beat = t
+    link._last_tx = 0.0
+    assert link._hb_once(False, now=t + 0.5) is False and len(link.ser.lines) == 2
+    link._last_tx = 0.0
+    assert link._hb_once(False, now=t + config.MAIN_STALL_S + 0.1) is True and len(link.ser.lines) == 2
+    assert link.hb_paused == 1 and link._hb_once(True, now=t + config.MAIN_STALL_S + 0.3) is True and link.hb_paused == 1
+    link.main_beat = t + 5
+    link._last_tx = 0.0
+    assert link._hb_once(True, now=t + 5.1) is False and len(link.ser.lines) == 3
+    # 쓰기 시간 초과 → 보내기 실패, 포트 닫음 (dog-rx가 다시 엶)
+    link.ser = Ser(fail=TimeoutError("Write timeout"))   # pyserial SerialTimeoutException 자리 (send는 모든 예외를 받음)
+    assert link.send("S") is False and link.ser is None
+    # agent 메인 반복이 돌 때마다 beat
+    ag, dog, clock, events, _ = make(spool / "beat")
+    b = dog.beats
+    run(ag, clock, 0.5)
+    assert dog.beats - b == 5
+
+    # 포트 찾기 예외에도 _try_open이 예외를 내지 않음 · 열 때 write_timeout
+    # CI에는 pyserial이 없음 (selfcheck는 표준 라이브러리만): _try_open의 import serial에 가짜 모듈을 줌
+    saved_find, saved_serial = ports.find, sys.modules.get("serial")
+
+    def boom():
+        raise OSError("USB 목록 읽기 실패")
+
+    opened = []
+
+    class FakeSerial:
+        def __init__(self):
+            self.port = self.baudrate = self.timeout = self.write_timeout = None
+            self.dtr = self.rts = True
+
+        def open(self):
+            opened.append(self.write_timeout)
+
+    try:
+        ports.find = boom
+        auto = DogLink(port="auto")
+        auto._try_open()
+        assert auto.ser is None
+        sys.modules["serial"] = types.SimpleNamespace(Serial=FakeSerial)
+        fixed = DogLink(port="COMX")
+        fixed._try_open()
+        assert fixed.ser is not None and opened == [config.DOG_WRITE_TIMEOUT_S]
+    finally:
+        ports.find = saved_find
+        if saved_serial is None:
+            sys.modules.pop("serial", None)
+        else:
+            sys.modules["serial"] = saved_serial
+    assert dog_link.ports is ports
+
+    # 도크 들어가기: 15에서 꺾기가 끝나지 않고 DOCK_IN_MAX_S를 넘으면 안전 정지 hold dock
+    saved = config.DOCK_IN_MAX_S, config.DOCK_OUT_MAX_S
+    config.DOCK_IN_MAX_S, config.DOCK_OUT_MAX_S = 3.0, 4.0
+    try:
+        ag, dog, clock, events, _ = make(spool / "dock")
+        ag.reporter.inbox.put(("cmd", protocol.command("dock")))
+        run(ag, clock, 0.2)
+        for m in (12, config.DOCK_MARKER):
+            dog.inject("E", 1, "color", m)
+            run(ag, clock, 0.2)
+        assert ag.dock_phase == "in" and ag.turn
+        run(ag, clock, 2.5)
+        assert ag.status == "dock" and ag.hold is None          # 아직 상한 안
+        run(ag, clock, 1.0)
+        assert ag.status == "idle" and ag.hold == "dock" and ag.resume_to == "dock" and dog.sent[-1] == ("S",)
+        # 막혀 서 있던 시간은 세지 않음: 다시 출발하면 새로, 막힌 동안은 안 셈
+        ag.reporter.inbox.put(("cmd", protocol.command("resume")))
+        run(ag, clock, 0.2)
+        assert ag.status == "dock" and ag.hold is None and ag.dock_moved < 0.5
+        # (꺾기는 안전 정지로 지워짐 → 사각형 걷기로 봄) 앞 로봇에 닿아 줄에 섬
+        dog.sonar = 10.0
+        run(ag, clock, 0.4)
+        assert ag.status == "idle" and ag.dock_phase == "queue"
+        # 줄에서 나가기: 막혀 서 있던 시간은 세지 않음
+        dog.sonar = 60.0
+        ag.reporter.inbox.put(("cmd", protocol.command("patrol", role="A")))
+        run(ag, clock, 2.0)
+        assert ag.dock_phase == "out" and ag.status == "patrol"
+        dog.sonar = 10.0
+        run(ag, clock, 0.4)
+        assert ag.status == "blocked"
+        moved = ag.dock_moved
+        run(ag, clock, 5.0)
+        assert ag.status == "blocked" and ag.dock_moved == moved
+        dog.sonar = 60.0
+        run(ag, clock, 0.2)
+        assert ag.status == "patrol" and ag.hold is None
+        # 12를 못 읽고 걸은 시간이 DOCK_OUT_MAX_S를 넘으면 안전 정지
+        run(ag, clock, 1.0)
+        assert ag.hold is None
+        run(ag, clock, 1.0)
+        assert ag.status == "idle" and ag.hold == "dock" and ag.dock_phase == "out", (ag.status, ag.hold, ag.dock_moved)
+    finally:
+        config.DOCK_IN_MAX_S, config.DOCK_OUT_MAX_S = saved
+
+    # 막힘 중 resume이 실패하면 blocked를 지움 → 10초 뒤 가짜 '사람 장애물' 보고가 안 나감
+    ag, dog, clock, events, _ = make(spool / "cant")
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 0.3)
+    ag.status = "blocked"
+    ag.blocked = {"since": clock.t, "person": True, "reported": False, "turn": None}
+    ag.board.commands = ["V"]                               # 보드가 F를 지원하지 않음 → 걸을 수 없음
+    ag.on_command(protocol.command("resume"))
+    assert ag.status == "idle" and ag.blocked is None and ag.hold == "not_ready"
+    run(ag, clock, 12.0)
+    assert not [e for e in events if e[0] == "obstacle"], events
+
+    # 보낼 통: 디스크에 못 써도 예외 없이 이벤트는 메모리에서 계속, 사진은 빼고
+    r = Reporter("B", spool_dir=spool / "disk")
+    r.outbox_file = spool / "disk" / "없는폴더" / "outbox.jsonl"
+    r.photo_dir = spool / "disk" / "photos.jsonl"           # 폴더가 아니라 파일 → 사진 저장 실패
+    r.photo_dir.write_text("", encoding="utf-8")
+    assert r.report_event("flame", jpeg=SOI + b"f" + EOI, marker=3) is None
+    assert r.save_failed and r.outbox[-1]["type"] == "flame" and "_photo_file" not in r.outbox[-1]
+    assert r.flush_one(publish=lambda t, p: True) and not r.outbox and not r.photos
+    # 보내는 스레드는 예외에도 안 죽음
+    r2 = Reporter("B", spool_dir=spool / "thread")
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("일부러")
+        r2.outbox.clear()
+        r2._closing.set()
+        return True
+
+    r2.outbox, r2.connected, r2.flush_one = [{"type": "helmet"}], True, flaky
+    th = threading.Thread(target=r2._flush_loop, daemon=True)
+    th.start()
+    th.join(5)
+    assert not th.is_alive() and len(calls) == 2
+    # 깨진 outbox: 읽을 수 있는 줄만 남기고 원래 파일은 .bad-시각으로
+    d = spool / "bad"
+    d.mkdir(parents=True)
+    good = protocol.event("helmet", marker=3)
+    (d / "outbox.jsonl").write_bytes((json.dumps(good) + "\n{깨짐\n3\n").encode("utf-8") + b"\xff\xfe\n")
+    r3 = Reporter("B", spool_dir=d)
+    assert r3.outbox == [good] and len(list(d.glob("outbox.jsonl.bad-*"))) == 1
+    assert Reporter("B", spool_dir=d).outbox == [good]
+    # MQTT client id: 운영은 potent-edge-로봇, hwcheck는 따로
+    assert r3.client_id == "potent-edge-B" and Reporter("B", spool_dir=d, client_id="x").client_id == "x"
+
+    # 카메라: auto면 다시 찾고, 적은 포트는 그대로
+    saved_cam = ports.cam_port
+    found = iter(["/dev/ttyACM0", "/dev/ttyACM1"])
+    try:
+        ports.cam_port = lambda: next(found)
+        c = camera.Camera("auto")
+        assert c.port == "/dev/ttyACM0"
+        c._refind()
+        assert c.port == "/dev/ttyACM1"
+        fixed = camera.Camera("/dev/ttyACM5")
+        fixed._refind()
+        assert fixed.port == "/dev/ttyACM5"
+    finally:
+        ports.cam_port = saved_cam
+
+
 if __name__ == "__main__":
     import logging
 
@@ -1060,4 +1265,6 @@ if __name__ == "__main__":
         check_web(Path(d) / "w")
         check_logs(Path(d) / "l")
         check_latency(Path(d) / "lat")
+        logging.disable(logging.ERROR)  # 디스크 실패 · 보내기 스레드 예외 시험은 일부러 ERROR를 냄
+        check_stability(Path(d) / "stab")
     print("edge ok")

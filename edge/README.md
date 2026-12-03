@@ -5,10 +5,10 @@
 | 파일 | 하는 일 |
 |---|---|
 | `agent.py` | 판단 · 보드 명령 · 서버 명령 처리 (실행 진입점) |
-| `dog_link.py` | 보드와 `CMD` 주고받기 (USB 시리얼, DTR·RTS 끈 채 열기, 0.8초마다 살아 있음 알림, 끊기면 다시 열기). `FakeDog`는 보드 오류·무응답·끊김·선 유실도 흉내 |
-| `camera.py` | XIAO 머리 카메라. 시리얼 JPEG 또는 UVC. 밀린 장은 버리고 가장 최근 장만 |
+| `dog_link.py` | 보드와 `CMD` 주고받기 (USB 시리얼, DTR·RTS 끈 채 열기, 0.8초마다 살아 있음 알림 — 단 메인 반복이 `MAIN_STALL_S`(1.5초) 넘게 멈추면 끊어 보드가 2초 감시로 멈춤, 쓰기는 `DOG_WRITE_TIMEOUT_S`(0.5초)까지만, 끊기면 다시 열기). `FakeDog`는 보드 오류·무응답·끊김·선 유실도 흉내 |
+| `camera.py` | XIAO 머리 카메라. 시리얼 JPEG 또는 UVC. 밀린 장은 버리고 가장 최근 장만. `CAM_PORT`가 auto면 끊길 때마다 포트를 다시 찾음 |
 | `detect.py` | YOLO 추론. 통합 모델(`0 fire`·`1 head`·`2 helmet`·`3 person`) 하나를 `models/safety/버전/`에서 불러 한 장에 한 번 추론. 클래스별 기준(`HELMET_CONF`·`FLAME_CONF`). 5장 중 3장 확정 |
-| `reporter.py` | MQTT state·event 보내기, cmd·mode 받기, 사진 `POST /photos`. 끊긴 동안 이벤트·사진을 쌓아 둠 |
+| `reporter.py` | MQTT state·event 보내기, cmd·mode 받기, 사진 `POST /photos`. 끊긴 동안 이벤트·사진을 쌓아 둠. 디스크에 못 써도 제어는 계속(이벤트는 메모리, 사진은 빼고), 깨진 outbox는 `.bad-시각`으로 옮기고 새로 시작 |
 | `config.py` | `.env` 읽기와 기준값 (45℃, 5장 중 3장, 14·18cm …) |
 | `hwcheck.py` | 장치 하나씩 확인 (포트, 보드, 선 위치, 짧은 주행, 카메라, 추론 속도, MQTT, 브로커 + 가짜 보드 흐름) |
 | `PATROL.md` | 서버 → Pi → MechDog 순찰 통신·선 따라가기 시험 순서, Pi 설치, 서버 명령 보내기 |
@@ -23,7 +23,7 @@
 
 | 상황 | Pi가 하는 일 | 보고 |
 |---|---|---|
-| 순찰 (`patrol`·`go`·`dock`) | 보드에 `F` 선 따라가기, 15초 끝나기 전에 다시 보냄. `go`는 `zone` 마커, `dock`은 `zone`이 없으면 도크 출입구(`DOCK_MARKER`, 기본 15)에서 `DOCK_TURN` 쪽으로 사각형에 들어가 선을 따라 걷다가, 앞 로봇에 막히거나(초음파, 경보 없음) `DOCK_WALK_S`(12초)가 지나면 줄에 섬(`dock_phase` `queue`). 줄에서 `patrol`을 받으면 15까지 가서 같은 쪽으로 꺾어 줄기로 나감. 갈림길에서 어느 쪽으로 갈지는 아직 못 정함(보드 `F`는 보이는 선만 따라감) | state `status` |
+| 순찰 (`patrol`·`go`·`dock`) | 보드에 `F` 선 따라가기, 15초 끝나기 전에 다시 보냄. `go`는 `zone` 마커, `dock`은 `zone`이 없으면 도크 출입구(`DOCK_MARKER`, 기본 15)에서 `DOCK_TURN` 쪽으로 사각형에 들어가 선을 따라 걷다가, 꺾기를 마친 뒤 앞 로봇에 막히거나(초음파, 사람이 안 보일 때만, 경보 없음) `DOCK_WALK_S`(12초)가 지나면 줄에 섬(`dock_phase` `queue`). 15 근처에서 꺾기 전·꺾는 중 막힘은 보통 막힘으로 보고, 풀리면 다시 꺾음. 들어가기·나가기에 걸은 시간이 `DOCK_IN_MAX_S`(30초)·`DOCK_OUT_MAX_S`(40초)를 넘으면 안전 정지(`hold` `dock`). 줄에서 `patrol`을 받으면 15까지 가서 같은 쪽으로 꺾어 줄기로 나감. 갈림길에서 어느 쪽으로 갈지는 아직 못 정함(보드 `F`는 보이는 선만 따라감) | state `status` |
 | 막힘 (보드 `E stop`, 또는 Pi가 초음파 14cm 안 3번 연속) | 사진을 안전모 모델로 봄. 사람이면 기다림(10초 넘게 서 있으면 보고), 아니면 보고 + 음성 1번. 18cm 밖이면 다시 걸음 | `obstacle` + 사진 |
 | 안전모 | 순찰 중 매 장 추론, 맨머리(`head`)가 최근 5장 중 3장 → 보고 + 음성 2번 (30초 안 반복 안 함) | `helmet` + 사진 |
 | 불꽃 | 대피 안내 중이 아니면 매 장 추론, `fire`가 최근 5장 중 3장 → 보고 (30초 안 반복 안 함). 멈추지 않음, 화재 확정은 관리자 | `flame` + 사진 |
@@ -38,7 +38,7 @@ state는 1초마다, 그리고 새 마커를 읽은 순간과 멈춘 순간에 �
 
 state의 `status`: `idle`(대기) · `patrol`(순찰) · `blocked`(막힘 정지) · `go`(출동) · `guide`(대피 안내) · `dock`(복귀)
 
-state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
+state의 `hold`: 다시 걷지 않는 이유. 없으면 `null`, 있으면 `stop` · `wait` · `guide`(서버 명령) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입 시간 초과) · `exit`(프로그램 종료). 서버 `patrol`·`resume`으로만 풀리고, 서버는 `null`일 때만 자동 출발시킴
 
 ## 실행
 
@@ -70,7 +70,7 @@ python -m edge.hwcheck line              # 걷지 않고 선 위치 (left·strai
 python -m edge.hwcheck drive             # 로봇이 움직임: 짧게 선 따라 걷고 멈춤
 python -m edge.hwcheck cam               # 초당 장 수 (목표 15), cam_check.jpg
 python -m edge.hwcheck detect           # 초당 장 수 (목표 10), --imgsz 320/640 비교
-python -m edge.hwcheck mqtt              # 서버 노트북 브로커와 연결
+python -m edge.hwcheck mqtt              # 서버 노트북 브로커와 연결 (운영 서비스와 다른 client id · 임시 spool이라 서비스가 켜져 있어도 됨)
 python -m edge.hwcheck flow              # 브로커 + 가짜 보드로 patrol·stop·resume 흐름 (시험용 로봇 이름 flowtest)
 ```
 
