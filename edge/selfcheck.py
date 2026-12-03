@@ -1063,9 +1063,9 @@ def check_led_id(spool):
 def check_stability(spool):
     """heartbeat는 메인 반복이 살아 있을 때만, 포트 찾기·쓰기 실패에 안 죽음, 도크 출입 시간 상한,
     명령 실패 뒤 blocked 정리, 디스크 실패·깨진 outbox, hwcheck client id, 카메라 포트 다시 찾기"""
+    import sys
     import threading
-
-    import serial
+    import types
 
     from edge import camera, dog_link, ports
     from edge.dog_link import DogLink
@@ -1097,7 +1097,7 @@ def check_stability(spool):
     link._last_tx = 0.0
     assert link._hb_once(True, now=t + 5.1) is False and len(link.ser.lines) == 3
     # 쓰기 시간 초과 → 보내기 실패, 포트 닫음 (dog-rx가 다시 엶)
-    link.ser = Ser(fail=serial.SerialTimeoutException("Write timeout"))
+    link.ser = Ser(fail=TimeoutError("Write timeout"))   # pyserial SerialTimeoutException 자리 (send는 모든 예외를 받음)
     assert link.send("S") is False and link.ser is None
     # agent 메인 반복이 돌 때마다 beat
     ag, dog, clock, events, _ = make(spool / "beat")
@@ -1106,7 +1106,8 @@ def check_stability(spool):
     assert dog.beats - b == 5
 
     # 포트 찾기 예외에도 _try_open이 예외를 내지 않음 · 열 때 write_timeout
-    saved_find, saved_serial = ports.find, serial.Serial
+    # CI에는 pyserial이 없음 (selfcheck는 표준 라이브러리만): _try_open의 import serial에 가짜 모듈을 줌
+    saved_find, saved_serial = ports.find, sys.modules.get("serial")
 
     def boom():
         raise OSError("USB 목록 읽기 실패")
@@ -1126,12 +1127,16 @@ def check_stability(spool):
         auto = DogLink(port="auto")
         auto._try_open()
         assert auto.ser is None
-        serial.Serial = FakeSerial
+        sys.modules["serial"] = types.SimpleNamespace(Serial=FakeSerial)
         fixed = DogLink(port="COMX")
         fixed._try_open()
         assert fixed.ser is not None and opened == [config.DOG_WRITE_TIMEOUT_S]
     finally:
-        ports.find, serial.Serial = saved_find, saved_serial
+        ports.find = saved_find
+        if saved_serial is None:
+            sys.modules.pop("serial", None)
+        else:
+            sys.modules["serial"] = saved_serial
     assert dog_link.ports is ports
 
     # 도크 들어가기: 15에서 꺾기가 끝나지 않고 DOCK_IN_MAX_S를 넘으면 안전 정지 hold dock
