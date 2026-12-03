@@ -75,8 +75,17 @@ class Traffic:
         return route.next_marker(role, self.prev.get(robot), self.cur.get(robot), self.kind(robot),
                                  self.intent.get(robot, {}).get("zone"))
 
+    def _at_check(self, robot):
+        """복귀(dock) 중인데 아직 배터리 확인 지점(A 13 · B 8)에 있음: 여기서 나가려면 도크 길을 잡아야 함"""
+        role = self.fleet.role_of(robot) or self.fleet.robots.get(robot, {}).get("role")
+        rp = map_config.BATTERY_CHECK.get(role)
+        return self.kind(robot) == "dock" and rp is not None and self.cur.get(robot) == rp["marker"]
+
     def blocked_by(self, robot, marker):
         """robot이 marker로 가면 안 되는 이유가 되는 로봇 (없으면 None)"""
+        owner = self.lanes.get(DOCK_LANE)
+        if self._at_check(robot) and owner not in (None, robot):
+            return owner                           # 확인 지점에서 도크 길이 빌 때까지 (7 · 12까지 가서 서면 나가는 로봇과 엇갈려 막힘)
         if marker != map_config.DOCK_MARKER:
             for other, m in self.cur.items():
                 if other != robot and m == marker:
@@ -94,6 +103,8 @@ class Traffic:
         return None
 
     def _take(self, robot, marker):
+        if self._at_check(robot):
+            self.lanes[DOCK_LANE] = robot          # 확인 지점에서 기다리다 길이 빔: 도크 길을 잡고 출발
         self.reserved[marker] = {"robot": robot, "at": self.clock(), "from": self.cur.get(robot)}
         lane = lane_of(self.cur.get(robot), marker)
         if lane is not None:
@@ -116,7 +127,7 @@ class Traffic:
             return []
         who = self.blocked_by(robot, nxt)
         r = self.reserved.get(nxt)
-        if who is not None and r and r["robot"] == who and self.cur.get(who) == r["from"] \
+        if who is not None and r and r["robot"] == who and self.cur.get(who) == r["from"] and who != self.lanes.get(DOCK_LANE) \
                 and self.clock() - r["at"] <= map_config.TIE_WINDOW_S and self.rank(robot) < self.rank(who) \
                 and lane_of(self.cur.get(robot), nxt) is None:
             # 거의 같이 원했는데 내가 먼저인 경우: 상대는 아직 출발 전이니 상대를 세우고 내가 감
@@ -143,7 +154,10 @@ class Traffic:
                 or self.fleet.battery(robot) is None or self.fleet.battery(robot) > map_config.BATTERY_RETURN:   # 배터리를 모르면 복귀 판단 안 함
             return []
         if self.lanes.get(DOCK_LANE) not in (None, robot):
-            log.info("%s 복귀할 때인데 도크 길을 %s가 쓰는 중 → 한 바퀴 더", robot, self.lanes[DOCK_LANE])
+            # 한 바퀴 더 돌면 배터리가 BATTERY_STOP_PCT 아래로 떨어져 현장에서 섬 (12/03 시뮬레이션: 18%에서 한 바퀴 더 → 1%).
+            # 복귀로 바꾸고 _plan이 wait을 보냄. 길이 비면 tick이 dock을 보냄 (복귀가 출발보다 먼저: PRIORITY)
+            log.info("%s 복귀할 때인데 도크 길을 %s가 쓰는 중 → 확인 지점에서 기다림", robot, self.lanes[DOCK_LANE])
+            self.intent[robot] = protocol.command("dock")
             return []
         log.info("%s 배터리 %s%% → 도크로", robot, s.get("battery"))
         self.lanes[DOCK_LANE] = robot
@@ -371,11 +385,25 @@ if __name__ == "__main__":
     assert state(t, "B", 8, role="B", battery=10) == []
     state(t, "B", 9, role="B", battery=10)
     assert state(t, "B", 8, role="B", battery=10) == [("B", {"cmd": "dock"})] and t.next_marker("B") == 7
-    # 도크 길을 다른 로봇이 쓰는 중이면 복귀하지 않고 한 바퀴 더
+    # 도크 길을 다른 로봇이 쓰는 중이면 한 바퀴 더 돌지 않고 확인 지점에서 wait, 길이 비면 dock (12/03 시뮬레이션)
     t = fresh(); f.roles.update({"A": "A", "B": "C"})
     t.lanes[DOCK_LANE] = "C"
     state(t, "A", 14, role="A", battery=10)
-    assert state(t, "A", 13, role="A", battery=10) == [] and t.kind("A") == "patrol" and t.next_marker("A") == 12
+    assert state(t, "A", 13, role="A", battery=10) == [("A", {"cmd": "wait"})] and t.kind("A") == "dock"
+    assert t.waiting == {"A": 12} and 12 not in t.reserved and t.lanes[DOCK_LANE] == "C"
+    assert t.tick() == []                                           # 길이 아직 C
+    t.reserved[12] = {"robot": "C", "at": now[0], "from": 15}       # 나가는 C가 12를 예약해도 A가 끼어들지 않음
+    assert t._plan("A") == [("A", {"cmd": "wait"})] and t.reserved[12]["robot"] == "C"
+    del t.lanes[DOCK_LANE]; del t.reserved[12]
+    assert t.tick() == [("A", {"cmd": "dock"})] and t.lanes[DOCK_LANE] == "A" and t.reserved[12]["robot"] == "A"
+    assert not t.can_depart()
+    # B도 같음: 8에서 기다림 (7까지 가서 서면 15에서 나가는 B 코스 로봇과 7 · 12에서 엇갈림)
+    t = fresh(); f.roles.update({"B": "B"})
+    t.lanes[DOCK_LANE] = "C"
+    state(t, "B", 9, role="B", battery=10)
+    assert state(t, "B", 8, role="B", battery=10) == [("B", {"cmd": "wait"})] and t.waiting == {"B": 7}
+    del t.lanes[DOCK_LANE]
+    assert t.tick() == [("B", {"cmd": "dock"})] and t.lanes[DOCK_LANE] == "B"
 
     # 4) 출발: 도크 길을 잡고 12를 예약. 출발한 로봇이 12를 지나 고리로 나가면 길이 풀림
     t = fresh(); f.roles.update({"A": "A"})
