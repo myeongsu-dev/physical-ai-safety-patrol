@@ -10,7 +10,6 @@
 | `integration-test/` | 시연 · 통합 | 서버 PC | 서버 HTTP · `/ws`로 대시보드부터 MechDog까지 돌리고 단계마다 PASS/FAIL | 터미널 결과표 (PR에 붙임) | 사용 중 |
 | `cam-capture/` | 데이터 수집 | 로봇 Pi | 전면 카메라로 학습용 사진을 찍고 자동 라벨 초안을 만듦 | Pi `~/captures/<세션>/` | 사용 중 |
 | `pi-power-test/` | 장비 시험 | Pi | 보조배터리로 Pi가 AI 추론까지 버티는지 판정 | `pi-power-test/results/` | 끝난 시험 |
-| `mechdog-test/` | 기능 시험 | PC 브라우저 (블루투스) | 기능정의서 F-01~F-13을 반복 시험하고 CSV로 남김 | `mechdog-test/results/` | 정리 예정 (팀 확인 중) |
 
 ## 새 시험 · 시연을 넣을 곳
 
