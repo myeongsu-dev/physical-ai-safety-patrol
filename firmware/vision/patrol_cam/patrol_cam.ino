@@ -537,6 +537,16 @@ static esp_err_t markerHandler(httpd_req_t *req) {
   return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+// 저장값 · 선 찾기 상태 보기: GET /info (읽기만, 열쇠 없음). USB INFO의 설정 부분과 같은 이름
+static esp_err_t infoHandler(httpd_req_t *req) {
+  char b[240];
+  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d\n",
+           thr, (int)WiFi.getTxPower(), host, netN, (int)WiFi.RSSI(), geom.pitch, geom.camH, geom.back,
+           rres.rows, rres.phi, rres.a, rres.branch);
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_sendstr(req, b);
+}
+
 // 영상 · 굽기 웹 서버 (Wi-Fi가 붙든 직접 띄우든 같은 서버)
 static void startHttpd() {
   if (httpd) return;
@@ -548,6 +558,8 @@ static void startHttpd() {
   up.uri = "/update"; up.method = HTTP_POST; up.handler = updateHandler;
   httpd_uri_t mk = {};
   mk.uri = "/marker"; mk.method = HTTP_GET; mk.handler = markerHandler;
+  httpd_uri_t inf = {};
+  inf.uri = "/info"; inf.method = HTTP_GET; inf.handler = infoHandler;
   httpd_uri_t wf = {}, wl = {};
   wf.uri = "/wifi"; wf.method = HTTP_POST; wf.handler = wifiHandler;
   wl.uri = "/wifi"; wl.method = HTTP_GET; wl.handler = wifiListHandler;
@@ -555,6 +567,7 @@ static void startHttpd() {
     httpd_register_uri_handler(httpd, &u);
     httpd_register_uri_handler(httpd, &up);
     httpd_register_uri_handler(httpd, &mk);
+    httpd_register_uri_handler(httpd, &inf);
     httpd_register_uri_handler(httpd, &wf);
     httpd_register_uri_handler(httpd, &wl);
   }
