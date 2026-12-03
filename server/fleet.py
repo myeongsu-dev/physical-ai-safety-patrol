@@ -1,7 +1,11 @@
 """로봇 상태와 순찰 역할(A/B) 부여 (서버가 관리)
 
 서버가 메카독마다 순찰 역할(A: 바깥 큰 고리, B: 안쪽 길 포함 고리)을 정해 주며 출발시킨다.
-출발은 서버 자동: 빈 역할이 있으면 도크에서 쉬는 로봇 중 배터리가 가장 많은 로봇을 내보낸다 (auto_assign(auto=True)).
+출발은 서버 자동: 빈 역할이 있으면 도크 줄 맨 앞 로봇을 내보낸다 (auto_assign(auto=True)).
+도크는 15(출입구) 아래 사각형 선이고 로봇은 그 위에 줄지어 선다. 뒤 로봇은 앞 로봇을 지나갈 수 없으니
+줄 맨 앞만 나갈 수 있다. 줄 순서는 Pi가 state에 실어 보내는 dock_phase로 센다: "in"(15에서 사각형으로 들어감)이면
+줄 맨 뒤, "out"(줄에서 나감)이면 줄에서 뺀다. 서버를 켤 때 이미 서 있는 로봇의 순서는 .env DOCK_ORDER(맨 앞부터, 예 A,B,C,D),
+없으면 이름 순.
 순찰 시작 · 충전 뒤 모두 같다. 서버는 짐작하지 않고 Pi가 state에 실어 보내는 hold(정지 이유)를 본다.
 hold가 있으면(관리자 stop, 선 놓침, 보드 끊김 ...) 사람이 patrol · resume을 직접 보내기 전까지 내보내지 않는다.
 state에 hold 칸이 아예 없는 Pi(예전 버전)도 정지 이유를 알 수 없으니 내보내지 않는다.
@@ -10,6 +14,7 @@ state에 hold 칸이 아예 없는 Pi(예전 버전)도 정지 이유를 알 수
 
 TODO: 상태(대기·순찰·막힘 정지·과열 확인·출동·대피 안내·복귀) 바꾸기, 지난 마커 수로 구역 계산
 """
+import os
 import time
 
 from common import protocol  # 메시지 이름·형식은 여기서만 가져온다
@@ -35,6 +40,8 @@ class Fleet:
         self.started = {}   # 로봇 → patrol을 보낸 시각
         self.heading = {}   # 로봇 → 보는 방향(N·E·S·W). 마커가 바뀔 때 지난 마커 → 새 마커 방향으로 추정
         self.saw_marker = set()   # 마커를 한 번이라도 보고한 로봇
+        self.dock_queue = []      # 도크 사각형에 들어온 순서 (맨 앞부터). 처음 서 있던 로봇은 DOCK_ORDER로
+        self.dock_order0 = [n.strip() for n in os.getenv("DOCK_ORDER", "").split(",") if n.strip()]
 
     # ---------- 상태 받기 ----------
     def update_state(self, robot, msg):
@@ -44,7 +51,15 @@ class Fleet:
         if prev in map_config.MARKERS and new in map_config.MARKERS and prev != new:
             self.heading[robot] = route.compass(prev, new)
         if new in map_config.MARKERS:
-            self.saw_marker.add(robot)
+            if new == map_config.DOCK_MARKER:
+                self.saw_marker.discard(robot)        # 마지막이 도크 출입구면 Pi를 다시 켜 None이어도 도크로 봄
+            else:
+                self.saw_marker.add(robot)
+        phase, old_phase = msg.get("dock_phase"), self.robots.get(robot, {}).get("dock_phase")
+        if phase in ("in", "out") and phase != old_phase and robot in self.dock_queue:
+            self.dock_queue.remove(robot)
+        if phase == "in" and old_phase != "in":
+            self.dock_queue.append(robot)                  # 사각형에 들어옴: 줄 맨 뒤
         self.robots[robot] = {**msg, "seen": self.clock()}
         role = msg.get("role")        # 서버를 다시 켰을 때: 순찰 중인 로봇이 알려 주는 역할로 복구
         out = msg.get("status") in ON_DUTY or msg.get("hold") in STOPPED   # 끊겨서 선 로봇도 역할을 맡은 채
@@ -67,10 +82,26 @@ class Fleet:
     def at_dock(self, robot):
         """도크에 있다고 볼 수 있나. 켜고 아직 마커를 못 읽었으면(None, 한 번도 본 적 없음) 도크로 본다
         (서버와 Pi를 같이 켤 때는 로봇을 도크에 둔다). 순찰 중 Pi만 다시 켜져 None이면 도크가 아님."""
-        marker = self.robots[robot].get("marker")
-        if marker is None:
+        s = self.robots[robot]
+        phase, marker = s.get("dock_phase"), s.get("marker")
+        if phase == "queue":
+            return True
+        if phase in ("in", "out"):
+            return False                                   # 도크 사각형을 걷는 중
+        if marker not in map_config.MARKERS:       # 아직 못 읽음 · 지도에 없는 마커(잘못 읽음)
             return robot not in self.saw_marker
         return marker == map_config.DOCK_MARKER
+
+    def dock_line(self):
+        """도크에 선 연결된 로봇을 줄 맨 앞부터. 들어온 순서, 그다음 처음부터 서 있던 로봇(DOCK_ORDER, 이름 순)"""
+        here = [n for n in self.robots if self.online(n) and self.robots[n].get("status") in ("idle", "dock")
+                and self.at_dock(n)]
+
+        def key(n):
+            if n in self.dock_queue:
+                return (1, self.dock_queue.index(n), n)
+            return (0, self.dock_order0.index(n) if n in self.dock_order0 else len(self.dock_order0), n)
+        return sorted(here, key=key)
 
     def in_field(self, robot):
         """현장에 나가 있나 (도크에서 쉬는 중이 아님)"""
@@ -106,7 +137,8 @@ class Fleet:
         """비어 있는 역할을 쉬는 로봇에게 나눠 주고 출발시킨다. 배터리가 많은 로봇부터 A, B 순서로.
         둘 다 hold(정지 이유)가 없는 로봇만. hold는 patrol · resume을 직접 보내야 풀린다 (POST /robots/…)
         auto=False (POST /fleet/start): 연결된 로봇 중 배터리가 BATTERY_RETURN 초과면 내보냄
-        auto=True (서버가 1초마다): 도크에서 쉬고(idle · dock) 배터리 BATTERY_START 이상인 로봇만
+        auto=True (서버가 1초마다): 도크 줄 맨 앞 로봇만, 쉬고(idle · dock) 배터리 BATTERY_START 이상일 때.
+            맨 앞이 안 되면(배터리 · hold) 아무도 안 내보냄 (뒤 로봇은 앞을 지나갈 수 없음)
         exclude: 내보내면 안 되는 로봇 (도크 · 출동 지점으로 가는 중), limit: 한 번에 내보낼 최대 대수 (도크 길은 한 대씩이라 1)"""
         busy = {name for name in self.roles.values() if self.on_duty(name) or self.lost(name)}   # 끊긴 로봇 역할도 안 비움
         free_roles = [r for r in protocol.ROLES if self.roles.get(r) not in busy]
@@ -123,7 +155,11 @@ class Fleet:
                 return (s.get("status") in ("idle", "dock") and self.at_dock(n)
                         and s.get("battery", 0) >= map_config.BATTERY_START)
             return s.get("battery", 0) > map_config.BATTERY_RETURN
-        ready = sorted(filter(ready, self.robots), key=lambda n: (-self.robots[n].get("battery", 0), n))
+        if auto:
+            line = self.dock_line()
+            ready = line[:1] if line and ready(line[0]) else []
+        else:
+            ready = sorted(filter(ready, self.robots), key=lambda n: (-self.robots[n].get("battery", 0), n))
         out = []
         for role, robot in list(zip(free_roles, ready))[:limit]:
             out += self.assign(robot, role)
@@ -133,9 +169,9 @@ class Fleet:
 if __name__ == "__main__":
     now = [1000.0]
     f = Fleet(clock=lambda: now[0])
-    f.update_state("A", {"status": "idle", "battery": 60, "marker": 16, "hold": None})
-    f.update_state("B", {"status": "idle", "battery": 90, "marker": 16, "hold": None})
-    f.update_state("C", {"status": "idle", "battery": 20, "marker": 16})   # 배터리 부족 → 제외
+    f.update_state("A", {"status": "idle", "battery": 60, "marker": 15, "hold": None})
+    f.update_state("B", {"status": "idle", "battery": 90, "marker": 15, "hold": None})
+    f.update_state("C", {"status": "idle", "battery": 20, "marker": 15})   # 배터리 부족 → 제외
     sent = f.auto_assign()
     assert sent == [("potent/B/cmd", {"cmd": "patrol", "role": "A"}),
                     ("potent/A/cmd", {"cmd": "patrol", "role": "B"})], sent
@@ -164,39 +200,49 @@ if __name__ == "__main__":
     g = Fleet(clock=lambda: now[0])
     g.update_state("D", {"status": "patrol", "battery": 70, "role": "B"})
     assert g.roles == {"B": "D"}
-    # 서버 자동 출발: 도크(16)에서 쉬고 배터리 BATTERY_START 이상인 로봇만, 배터리 많은 순
+    # 서버 자동 출발: 도크 줄 맨 앞 한 대만 (줄 순서: 처음 서 있던 로봇은 이름 순)
     h = Fleet(clock=lambda: now[0])
-    h.update_state("A", {"status": "idle", "battery": 70, "marker": 16, "hold": None})
-    h.update_state("B", {"status": "idle", "battery": 95, "marker": 16, "hold": None})
+    h.update_state("A", {"status": "idle", "battery": 70, "marker": 15, "hold": None})
+    h.update_state("B", {"status": "idle", "battery": 95, "marker": 15, "hold": None})
     h.update_state("C", {"status": "idle", "battery": 99, "marker": 6, "hold": None})    # 길 중간에서 멈춤 → 제외
-    h.update_state("D", {"status": "idle", "battery": 40, "marker": 16, "hold": None})   # 충전 덜 됨 → 제외
-    assert h.auto_assign(auto=True) == [("potent/B/cmd", {"cmd": "patrol", "role": "A"}),
-                                        ("potent/A/cmd", {"cmd": "patrol", "role": "B"})]
+    h.update_state("D", {"status": "idle", "battery": 40, "marker": 15, "hold": None})   # 충전 덜 됨 → 제외
+    assert h.dock_line() == ["A", "B", "D"]
+    assert h.auto_assign(auto=True) == [("potent/A/cmd", {"cmd": "patrol", "role": "A"})]
     # 보드 응답을 기다리는 동안(아직 idle) 1초 뒤 다시 불러도 또 보내지 않음
     now[0] += 1
     assert h.auto_assign(auto=True) == []
     # START_GRACE_S가 지나도 순찰로 안 바뀌면 그 역할은 비었다고 보고 다시 고름
     now[0] += START_GRACE_S
     for n, b in (("A", 70), ("B", 95), ("C", 99), ("D", 40)):
-        h.update_state(n, {"status": "idle", "battery": b, "marker": 16 if n != "C" else 6, "hold": None})
-    assert len(h.auto_assign(auto=True)) == 2
+        h.update_state(n, {"status": "idle", "battery": b, "marker": 15 if n != "C" else 6, "hold": None})
+    assert len(h.auto_assign(auto=True)) == 1
     # 내보내면 안 되는 로봇은 빼고
     now[0] += START_GRACE_S
-    h.update_state("A", {"status": "idle", "battery": 70, "marker": 16, "hold": None})
+    h.update_state("A", {"status": "idle", "battery": 70, "marker": 15, "hold": None})
     h.update_state("B", {"status": "patrol", "battery": 95, "marker": 3, "role": "A"})
-    h.update_state("D", {"status": "idle", "battery": 80, "marker": 16, "hold": None})
-    assert h.auto_assign(auto=True, exclude={"D"}) == [("potent/A/cmd", {"cmd": "patrol", "role": "B"})]
+    h.update_state("D", {"status": "idle", "battery": 80, "marker": 15, "hold": None})
+    assert h.auto_assign(auto=True, exclude={"A"}) == []      # 맨 앞이 못 나가면 뒤(D)도 못 나감
+    assert [t for t, _ in h.auto_assign(auto=True, exclude={"D"})] == ["potent/A/cmd"]
     # 정지 이유(hold)가 있거나 hold 칸이 없는 로봇(예전 Pi)은 안 내보냄
     k = Fleet(clock=lambda: now[0])
-    k.update_state("A", {"status": "idle", "battery": 99, "marker": 16, "hold": "line"})   # 도크 나가자마자 선 놓침
-    k.update_state("B", {"status": "idle", "battery": 98, "marker": 16})                  # hold 칸 없음
-    k.update_state("C", {"status": "idle", "battery": 97, "marker": 16, "hold": "no_ack"}) # 보드가 답 안 함
-    assert k.auto_assign(auto=True) == [] and k.auto_assign() == []
-    k.update_state("A", {"status": "idle", "battery": 99, "marker": 16, "hold": None})    # 사람이 확인하고 풂
+    k.update_state("A", {"status": "idle", "battery": 99, "marker": 15, "hold": "line"})   # 도크 나가자마자 선 놓침
+    k.update_state("B", {"status": "idle", "battery": 98, "marker": 15})                  # hold 칸 없음
+    k.update_state("C", {"status": "idle", "battery": 97, "marker": 15, "hold": "no_ack"}) # 보드가 답 안 함
+    assert k.auto_assign(auto=True) == [] and k.auto_assign() == []   # 맨 앞 A가 hold라 뒤도 안 나감
+    k.update_state("A", {"status": "idle", "battery": 99, "marker": 15, "hold": None})    # 사람이 확인하고 풂
     assert k.auto_assign(auto=True)[0] == ("potent/A/cmd", {"cmd": "patrol", "role": "A"})
-    # 충전 끝난 가짜 로봇은 status dock으로 도크에 있음
-    k.update_state("D", {"status": "dock", "battery": 100, "marker": 16, "hold": None})
-    assert k.auto_assign(auto=True) == [("potent/D/cmd", {"cmd": "patrol", "role": "B"})]
+    # 줄 순서: 들어온(dock_phase in) 순서대로 맨 뒤에 붙음. 처음부터 서 있던 로봇(B, C)이 앞
+    assert k.dock_line()[0] == "A"                       # 방금 내보낸 A는 걸음을 떼기 전까지 줄 맨 앞
+    k.update_state("A", {"status": "patrol", "battery": 99, "marker": None, "hold": None, "dock_phase": "out", "role": "A"})
+    k.update_state("B", {"status": "idle", "battery": 98, "marker": 15, "hold": None})
+    k.update_state("C", {"status": "idle", "battery": 97, "marker": 15, "hold": None})
+    k.update_state("D", {"status": "dock", "battery": 30, "marker": 15, "hold": None, "dock_phase": "in"})
+    assert not k.at_dock("D") and k.dock_line() == ["B", "C"]
+    k.update_state("D", {"status": "idle", "battery": 30, "marker": 15, "hold": None, "dock_phase": "queue"})
+    assert k.dock_line() == ["B", "C", "D"]
+    assert k.auto_assign(auto=True) == [("potent/B/cmd", {"cmd": "patrol", "role": "B"})]
+    k.update_state("B", {"status": "patrol", "battery": 98, "marker": None, "hold": None, "dock_phase": "out", "role": "B"})
+    assert k.dock_line() == ["C", "D"]
     # 처음 켜서 마커를 아직 못 읽음(None) → 도크로 봄. 마커를 본 적 있는 로봇이 None이면(Pi만 재부팅) 아님
     j = Fleet(clock=lambda: now[0])
     j.update_state("A", {"status": "idle", "battery": 90, "marker": None, "hold": None})
@@ -204,13 +250,18 @@ if __name__ == "__main__":
     j.update_state("B", {"status": "patrol", "battery": 90, "marker": 6, "hold": None})
     j.update_state("B", {"status": "idle", "battery": 90, "marker": None, "hold": None})
     assert not j.at_dock("B") and j.auto_assign(auto=True) == []
+    j.update_state("C", {"status": "idle", "battery": 90, "marker": 17, "hold": None})   # 지도에 없는 마커 = 못 읽음
+    assert j.at_dock("C")
+    j.update_state("D", {"status": "idle", "battery": 90, "marker": 15, "hold": None})   # 15를 본 뒤 Pi 재시작 → 도크
+    j.update_state("D", {"status": "idle", "battery": 90, "marker": None, "hold": None})
+    assert j.at_dock("D")
     # 연결 끊김 (#39): 현장에서 끊긴 로봇의 역할은 비우지 않음. 도크에서 쉬다 끊긴 로봇은 상관없음
     m = Fleet(clock=lambda: now[0])
-    m.update_state("A", {"status": "idle", "battery": 90, "marker": 16, "hold": None})
+    m.update_state("A", {"status": "idle", "battery": 90, "marker": 15, "hold": None})
     assert m.auto_assign(auto=True, limit=1) == [("potent/A/cmd", {"cmd": "patrol", "role": "A"})]
     m.update_state("A", {"status": "patrol", "battery": 88, "marker": 11, "hold": None, "role": "A"})
     now[0] += ONLINE_SEC + 1
-    m.update_state("C", {"status": "idle", "battery": 95, "marker": 16, "hold": None})
+    m.update_state("C", {"status": "idle", "battery": 95, "marker": 15, "hold": None})
     assert m.lost("A") and not m.lost("C")
     assert m.auto_assign(auto=True) == [("potent/C/cmd", {"cmd": "patrol", "role": "B"})]   # A 역할은 그대로
     # 다시 붙어 hold server로 서 있어도 역할을 맡은 채 (서버가 resume할 때까지)

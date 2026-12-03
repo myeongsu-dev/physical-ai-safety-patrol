@@ -269,10 +269,15 @@ export function linkAlertText(a) {
   return `${robotLabel(a.robot)} 연결 끊김, ${where != null ? `마커 ${where}로 가 주세요` : "로봇 위치를 확인해 주세요"}`;
 }
 
-// 로봇 위치를 글자로. 예: "A 경로 · 마커 8", "충전 스테이션", "마커 14"
-// 충전 중인지는 서버가 알려 주지 않아서 짐작하지 않는다
+// 로봇 위치를 글자로. 예: "A 경로 · 마커 8", "충전 스테이션", "충전 스테이션 2번째", "마커 14"
+// 충전 중인지는 서버가 알려 주지 않아서 짐작하지 않는다.
+// dock_phase (Pi, 도크 출입구 15 기준): queue 줄에 섬 · out 줄에서 나가는 중 · in 줄로 들어가는 중. dock_pos: 서버가 센 줄 순서
 export function robotPlace(msg) {
-  if (!msg || msg.marker == null) return "-";
+  if (!msg) return "-";
+  if (msg.dock_phase === "queue") return Number.isInteger(msg.dock_pos) ? `충전 스테이션 ${msg.dock_pos}번째` : "충전 스테이션";
+  if (msg.dock_phase === "out") return "충전 스테이션에서 나가는 중";
+  if (msg.dock_phase === "in") return "충전 스테이션으로 들어가는 중";
+  if (msg.marker == null) return "-";
   if (msg.marker === DOCK_MARKER) return "충전 스테이션";
   if (msg.status === "patrol" && msg.role) return `${msg.role} 경로 · 마커 ${msg.marker}`;
   return `마커 ${msg.marker}`;

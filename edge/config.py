@@ -39,9 +39,12 @@ CAM_PORT = _get("CAM_PORT", "auto")             # XIAO: 시리얼 경로면 JPEG
 CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는 무관
 I2C_BUS = _get("I2C_BUS", 1, _int)              # Pi 5 GPIO 2·3 = I2C 1번
 THERMO_ADDR = _get("THERMO_ADDR", 0x5A, _int)   # GY-906(MLX90614) 기본 주소
-DOCK_MARKER = _get("DOCK_MARKER", 16, _int)     # 충전 스테이션 마커. 서버 dock에 zone이 없으면 여기까지 감 (새 맵 12-15-16)
+DOCK_MARKER = _get("DOCK_MARKER", 15, _int)     # 도크 출입구 마커 (server/map_config.DOCK_MARKER와 같게). dock이면 여기서 사각형으로 들어감
+DOCK_TURN = _get("DOCK_TURN", "")               # 15에서 사각형 ↔ 줄기로 꺾는 쪽 left · right. 비우면 server/map_config.DOCK_TURN
+DOCK_APPROACH_S = _get("DOCK_APPROACH_S", 1.0, float)  # 15에서 꺾기 전 더 걷는 시간 (TURN_APPROACH_S 대신. 15가 T자 바로 위라 3초면 지나침, 12/03 실기)
+DOCK_WALK_S = _get("DOCK_WALK_S", 12.0, float)  # 사각형에 들어가 걷는 최대 시간. 그 전에 앞 로봇에 막히면(초음파) 그 뒤에서 섬
 START_MARKER = _get("START_MARKER", 0, _int)    # 0이 아니면 이 마커를 처음 인식하기 전까지 갈림길 꺾기 없이 선만 따라감
-PATROL_LAPS = _get("PATROL_LAPS", 0, _int)      # 0이 아니면 지정한 바퀴 수 완료 시 충전 스테이션(DOCK_MARKER)으로 복귀
+PATROL_LAPS = _get("PATROL_LAPS", 0, _int)      # 0이 아니면 지정한 바퀴 수 완료 시 도크(DOCK_MARKER)로 복귀
 
 # ---------- 서버 ----------
 MQTT_HOST = _get("MQTT_HOST", "localhost")

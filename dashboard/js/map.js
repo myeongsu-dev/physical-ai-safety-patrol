@@ -17,17 +17,17 @@ export const VIEWBOX = "40 40 1920 1330";
 // 순찰 통로 (x1, y1, x2, y2)
 export const SEGMENTS = [
   [340, 160, 1650, 160], [1650, 160, 1650, 890], [1650, 890, 340, 890], [340, 890, 340, 160],
-  [340, 553, 1650, 553], [773, 160, 773, 553], [1220, 160, 1220, 553], [1000, 553, 1000, 1268],
+  [340, 553, 1650, 553], [773, 160, 773, 553], [1220, 160, 1220, 553], [1000, 553, 1000, 1163],
 ];
 
 // 마커 번호 위치
-// 마커 1~16 배치 (11/27 회의). 위 줄 1~4, 가운데 줄 5~9 (7은 가운데 갈림길),
-// 아래 줄 10~14 (12는 가운데 갈림길), 15는 아래 줄기, 16은 충전 스테이션
+// 마커 1~15 배치 (11/27 회의). 위 줄 1~4, 가운데 줄 5~9 (7은 가운데 갈림길),
+// 아래 줄 10~14 (12는 가운데 갈림길), 15는 줄기 끝 도크 출입구 (아래는 도크 사각형 = 충전 스테이션, 마커 없음)
 export const MARKER_POS = {
   1: [340, 160], 2: [773, 160], 3: [1220, 160], 4: [1650, 160],
   5: [340, 553], 6: [773, 553], 7: [1000, 553], 8: [1220, 553], 9: [1650, 553],
   10: [340, 890], 11: [670, 890], 12: [1000, 890], 13: [1325, 890], 14: [1650, 890],
-  15: [1000, 1090], 16: [1000, 1268],
+  15: [1000, 1090],
 };
 
 // 구역 (랙이 있는 칸)
@@ -114,13 +114,29 @@ export function baseMap(under = "") {
 // 길 중간에 멈춘 로봇(stopped)은 주황 테두리
 // 지난 마커 위치에 그린다. 같은 마커에 여러 대면 옆으로 나란히.
 // 끊긴 로봇은 회색 점선으로 마지막 위치에 그린다.
+// 도크 줄에 선 로봇(dock "queue")은 충전 스테이션 칸 안에 줄 순서(dockPos)대로 두 줄로
+const DOCK_SLOTS = [[935, 1205], [1060, 1205], [935, 1285], [1060, 1285]];
 export function robotLayer(robots) {
   const byMarker = {};
+  const queued = [];
   for (const r of robots) {
+    if (r.dock === "queue") {
+      queued.push(r);
+      continue;
+    }
     if (!(r.marker in MARKER_POS)) continue;
     (byMarker[r.marker] ??= []).push(r);
   }
   let s = "";
+  queued.sort((a, b) => (a.dockPos ?? 99) - (b.dockPos ?? 99)).forEach((r, i) => {
+    const [x, y] = DOCK_SLOTS[i % DOCK_SLOTS.length];
+    const color = !r.online ? C.off : C.cyan;
+    const dash = r.online ? "" : ' stroke-dasharray="8 6"';
+    s += `<g class="robot robot-dock">`;
+    s += `<rect x="${x - 58}" y="${y - 25}" width="116" height="50" rx="25" fill="#062033" stroke="${color}" stroke-width="5"${dash}/>`;
+    s += `<text x="${x}" y="${y + 9}" font-size="26" font-weight="700" text-anchor="middle" fill="#fff">${esc(r.name)}</text>`;
+    s += "</g>";
+  });
   for (const [marker, list] of Object.entries(byMarker)) {
     const [mx, my] = MARKER_POS[marker];
     list.forEach((r, i) => {
@@ -191,7 +207,7 @@ function points(list) {
 // 불난 마커의 "화재" 글자는
 //   - 기본은 원 아래 (위에 쓰면 그 마커에 선 로봇 표시에 가려진다)
 //   - 아래가 바깥벽이면(15) 원 오른쪽
-//   - 충전 스테이션 안(16)이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
+//   - 충전 스테이션 안이면 스테이션 왼쪽 벽 밖 (오른쪽에는 "충전 스테이션" 이름표가 있음)
 const FLOOR_BOTTOM = 1128; // 바깥벽 안쪽 선 y (baseMap)
 const DOCK_LEFT = 863;     // 충전 스테이션 왼쪽 x (baseMap)
 // 글자는 지도 폭에 맞춰 커지므로(css .map-label) 원에서 멀어지는 쪽으로 자라게 기준선을 잡는다
@@ -319,7 +335,7 @@ export function guideLayer(evac) {
 }
 
 // 마커 자리를 글로 (경보 팝업의 위치 글). 비상구 앞 · 갈림길 · 충전 스테이션은 이름으로, 나머지는 옆 구역으로
-const PLACE_NAME = { 5: "비상구 1 앞", 9: "비상구 2 앞", 7: "가운데 갈림길 (위)", 12: "가운데 갈림길 (아래)", 15: "충전 스테이션 길", 16: "충전 스테이션" };
+const PLACE_NAME = { 5: "비상구 1 앞", 9: "비상구 2 앞", 7: "가운데 갈림길 (위)", 12: "가운데 갈림길 (아래)", 15: "충전 스테이션 출입구" };
 export function markerPlaceText(marker) {
   const p = MARKER_POS[marker];
   if (!p) return "";
@@ -331,12 +347,12 @@ export function markerPlaceText(marker) {
 
 // 작은 지도(경보 팝업)의 "경보" 글자 자리. 기본은 원 위 (작은 지도에는 로봇 표시가 없음).
 // 큰 지도의 "화재"는 로봇 표시를 피해 fireLabelAt (원 아래)
-//   15 · 16번: 위에 다른 마커가 가까워 원 왼쪽
+//   15번: 위에 다른 마커가 가까워 원 왼쪽
 //   5 · 9번(출구): 위에 비상구 이름이 있어 원 아래 ("출구" 글자보다 더 아래)
 // gap: 마커 중심에서 글자까지 거리 (SVG 단위)
 function labelAt(marker, gap) {
   const [x, y] = MARKER_POS[marker];
-  if (marker === 15 || marker === 16) return `x="${x - gap}" y="${y}" text-anchor="end" dominant-baseline="central"`;
+  if (marker === 15) return `x="${x - gap}" y="${y}" text-anchor="end" dominant-baseline="central"`;
   if (marker === 5 || marker === 9) return `x="${x}" y="${y + gap + 24}" text-anchor="middle" dominant-baseline="hanging"`;
   return `x="${x}" y="${y - gap}" text-anchor="middle"`;
 }

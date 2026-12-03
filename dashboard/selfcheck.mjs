@@ -267,6 +267,9 @@ assert.ok(!fake._snapshot().some((m) => m.kind === "evac"), "평상시로 돌아
 assert.equal(robotPlace({ marker: 8, status: "patrol", role: "A" }), "A 경로 · 마커 8");
 assert.equal(robotPlace({ marker: DOCK_MARKER, status: "idle", role: null }), "충전 스테이션");
 assert.equal(robotPlace({ marker: 14, status: "dock" }), "마커 14");
+assert.equal(robotPlace({ marker: DOCK_MARKER, status: "idle", dock_phase: "queue", dock_pos: 2 }), "충전 스테이션 2번째");
+assert.equal(robotPlace({ marker: null, status: "patrol", dock_phase: "out" }), "충전 스테이션에서 나가는 중");
+assert.equal(robotPlace({ marker: DOCK_MARKER, status: "dock", dock_phase: "in" }), "충전 스테이션으로 들어가는 중");
 assert.equal(robotPlace(undefined), "-");
 // 화면 이름: A~D → MD-1~MD-4, 모르는 이름은 그대로
 assert.deepEqual(["A", "B", "C", "D", "E"].map(robotLabel), ["MD-1", "MD-2", "MD-3", "MD-4", "E"]);
@@ -372,8 +375,8 @@ assert.deepEqual(Object.keys(MARKER_POS).map(Number), Object.keys(MARKERS).map(N
     assert.equal(fireLayer([]), "");
     assert.equal(fireLayer([6, 7]).match(/class="fire-marker"/g).length, 2, "맨 바깥 [6, 7]은 불 두 개 (길이 아님)");
     assert.equal(fireLayer([[6, 7]]).match(/class="fire-path"/g).length, 1, "[[6, 7]]은 6-7 사이 길");
-    // 꺾인 통로도 길이 기준 가운데 (15-16은 꺾이지 않으면 그 사이 한가운데)
-    for (const [a, b] of [[6, 7], [12, 15], [15, 16]]) {
+    // 꺾인 통로도 길이 기준 가운데 (12-15는 꺾이지 않으면 그 사이 한가운데)
+    for (const [a, b] of [[6, 7], [12, 15]]) {
       const pts = corridorPoints(a, b);
       if (!pts) continue;
       const m = fireLayer([[a, b]]).match(/class="fire-mid" cx="(\d+)" cy="(\d+)"/);
@@ -943,7 +946,6 @@ class FakeAudioContext {
   assert.equal(at(7), "1000 633 middle hanging", "원 아래 (위는 로봇 표시 자리)");
   assert.equal(at(12), "1000 970 middle hanging");
   assert.equal(at(15), "1080 1090 start central", "아래가 바깥벽이면 오른쪽");
-  assert.equal(at(16), "845 1268 end central", "충전 스테이션이면 왼쪽 벽 밖");
 }
 
 // ---------- 불꽃 감지 팝업은 최우선 ----------
@@ -1313,6 +1315,11 @@ class FakeAudioContext {
 
   // 지도: 멈춘 로봇은 주황 테두리
   assert.ok(robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: true }]).includes("#ff9f1a"));
+  // 도크 줄에 선 로봇은 충전 스테이션 칸 안에 줄 순서대로 (1번째가 왼쪽 위)
+  const dockSvg = robotLayer([{ name: "MD-2", marker: 15, online: true, dock: "queue", dockPos: 2 },
+    { name: "MD-1", marker: 15, online: true, dock: "queue", dockPos: 1 }]);
+  assert.equal((dockSvg.match(/robot-dock/g) ?? []).length, 2);
+  assert.ok(dockSvg.indexOf("MD-1") < dockSvg.indexOf("MD-2") && dockSvg.includes('x="935" y="1214"'));
   assert.ok(!robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: false }]).includes("#ff9f1a"));
 
   // 화면: 로봇 카드 "멈춤" + 현장 확인 필요, hold가 오면 이유. 안전 현황은 그대로

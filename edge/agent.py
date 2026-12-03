@@ -114,6 +114,8 @@ class Agent:
         self.turn = None          # 갈림길에서 돌기: {"name", "dir": +1 왼쪽·-1 오른쪽, "at": 돌기 시작 시각, "yaw0": 돌기 시작 yaw,
                                   #  "ts": M 보낸 시각, "gone": 원래 선이 빠졌는지, "cs": 선이 가운데 들어온 시각}
         self.target = None        # go·dock 목표 구역(마커)
+        self.dock_phase = None    # 도크 출입구(15) 기준: "out" 줄에서 나가는 중 · "in" 사각형으로 들어가는 중 · "queue" 줄에 섬
+        self.dock_until = None    # "in"일 때 사각형을 따라 걷다 멈출 시각 (그 전에 앞 로봇에 막히면 거기서 멈춤)
         self.start_marker = config.START_MARKER or None  # 코스 시작 전 대기 마커 (None이면 바로 코스 주행)
         self.patrol_laps = config.PATROL_LAPS            # 순찰 바퀴 수 (0이면 무한)
         self.wait_start = bool(self.start_marker)        # True면 start_marker 인식 전까지 선만 따라감
@@ -211,6 +213,7 @@ class Agent:
         self._vision(now)
         self._keepalive(now)
         self._sync_led(now)
+        self._watch_dock(now)
         if now >= self.next_state:
             self.next_state = now + 1.0
             self.reporter.publish_state(self.state())
@@ -232,6 +235,7 @@ class Agent:
         status = self.status if self.status not in MOVING or self.acked else "idle"
         return {"marker": self.marker, "status": status, "role": self.role, "battery": self.battery,
                 "sonar_cm": self.board.sonar_cm, "temp_c": self.temp_c, "version": self.version,
+                "dock_phase": self.dock_phase,   # 도크 출입구(15) 기준 out · in · queue (없으면 None)
                 "hold": self.hold,   # 다시 걷지 않는 이유 (없으면 None → null). 서버는 이것이 None일 때만 자동 출발
                 # 서버 신호 왕복: 서버가 (state 받은 시각 - alive_ts_ms - alive_hold_ms)로 Pi 시계 없이 지연을 잼
                 "alive_ts_ms": self.alive_ts_ms,
@@ -275,20 +279,29 @@ class Agent:
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
         self.turn = None
         role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
-        if role not in protocol.ROLES or cur is None:
+        zone = None
+        if cur is not None and cur == route.map_config.DOCK_MARKER:
+            # 도크 출입구: 역할과 상관없이 사각형 ↔ 줄기로 꺾음 (.env DOCK_TURN이 있으면 그 값)
+            way = config.DOCK_TURN if config.DOCK_TURN in ("left", "right") else route.turn_at(role, prev, cur)
+            phase = route.dock_phase(prev, cur, self.status)
+            if self.dock_phase != "in":
+                self.dock_phase = phase
+        elif role not in protocol.ROLES or cur is None:
             return
-        zone = _marker_id(self.target) if self.status == "go" else None
-        if self.status == "go" and zone is None:
+        elif self.status == "go" and _marker_id(self.target) is None:
             return
-        way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
+        else:
+            zone = _marker_id(self.target) if self.status == "go" else None
+            way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
         if way == "follow" and config.TURN_CORNER:
             way = _corner_way(role, prev, cur, self.status, zone) or way
         log.info("마커 %s (전 %s, 역할 %s, %s) → %s", cur, prev, role, self.status, way)
         if way in ("left", "right"):
             now = self.clock()
+            wait = config.DOCK_APPROACH_S if cur == route.map_config.DOCK_MARKER else config.TURN_APPROACH_S
             self.turn = {"name": way, "dir": 1 if way == "left" else -1,
                          "want_br": -1 if way == "left" else 1,
-                         "t0": now, "at": now + config.TURN_APPROACH_S, "yaw0": None}
+                         "t0": now, "at": now + wait, "yaw0": None}
 
     def _line_turn(self):
         """돌기 끝을 선(line)으로 정할 수 있는지: line 채널을 받고 있을 때"""
@@ -487,13 +500,20 @@ class Agent:
         elif ch == "color":
             if val in ("-", ""):
                 return
+            if _marker_id(val) not in route.map_config.MARKERS:
+                log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)
+                return
             new = not _same(val, self.marker)
             if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
                 self.prev_marker = self.marker
                 self.marker_idle = self.status not in MOVING
             self.marker = val
-            if self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
+            if new and _marker_id(val) != route.map_config.DOCK_MARKER and self.dock_phase == "out":
+                self.dock_phase = None                     # 줄기로 나감 (12)
+            if self.status == "dock" and self.target is not None and _same(val, self.target)                     and _marker_id(val) == route.map_config.DOCK_MARKER:
+                self._dock_enter()
+            elif self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
                 log.info("목표 %s 도착", self.target)
                 self.target = None
                 self._halt("idle")
@@ -545,8 +565,12 @@ class Agent:
             self.on_clear()
 
     def on_blocked(self, sonar):
-        """F-03: 막힘 정지. 사진을 보고 사람이면 기다리고, 아니면 obstacle 보고 + 음성"""
+        """F-03: 막힘 정지. 사진을 보고 사람이면 기다리고, 아니면 obstacle 보고 + 음성.
+        도크 사각형으로 들어가는 중이면 앞 로봇 뒤에 닿은 것: 경보 없이 줄에 섬"""
         if self.status == "blocked":
+            return
+        if self.dock_phase == "in" and self.status == "dock":
+            self._dock_queued("앞 로봇 %s cm" % sonar)
             return
         self.resume_to = self.status if self.status in MOVING else self.resume_to
         self.status = "blocked"
@@ -629,6 +653,30 @@ class Agent:
             if self.dog.send("L", "arrow", arrow):
                 self.led_shown = ("arrow", arrow)
 
+    # ---------- 도크 사각형 ----------
+    def _dock_enter(self):
+        """복귀 중 도크 출입구(15)에 닿음: DOCK_TURN으로 사각형에 들어가 선을 따라 걷다가 앞 로봇 뒤 · DOCK_WALK_S에서 멈춤"""
+        cur, prev = _marker_id(self.marker), _marker_id(self.prev_marker)
+        self.target = None
+        self.dock_phase = "in"
+        self.dock_until = self.clock() + config.DOCK_WALK_S
+        log.info("도크 출입구 %s 도착 (전 %s) → 사각형으로 들어감, 최대 %ss", cur, prev, config.DOCK_WALK_S)
+        self._decide_turn(prev, cur)
+
+    def _watch_dock(self, now):
+        if self.dock_phase == "in" and self.status == "dock" and self.turn is None                 and self.dock_until is not None and now >= self.dock_until:
+            self._dock_queued("%ss 걸음" % config.DOCK_WALK_S)
+
+    def _dock_queued(self, why):
+        """도크 사각형에서 멈춰 줄에 섬. 다음 출발은 서버가 patrol로 (줄 맨 앞부터)"""
+        log.info("도크 줄에 섬 (%s)", why)
+        self.blocked, self.dock_until = None, None
+        self.resume_to = None
+        self._halt("idle")
+        self.dock_phase = "queue"
+        if self.patrol_laps > 0 and self.laps_done >= self.patrol_laps:
+            self.hold = "lap_done"
+
     def _start(self, status, target):
         """서버가 걷게 할 때 (patrol·resume·go·dock): 보드·측정값·선을 확인하고 F. 안 되면 멈춘 채 idle"""
         why = self._cant_move()
@@ -639,6 +687,13 @@ class Agent:
                 self._halt("idle")
             self.hold = "battery" if self._battery_low() else (self.hold or "not_ready")
             return
+        if self.dock_phase == "queue" and status in ("patrol", "go"):
+            # 줄에서 출발: 마커 없는 사각형을 따라 15까지 감. 15를 새 마커로 읽어 지난 마커 없이 방향(DOCK_TURN)을 정하게
+            log.info("도크 줄에서 출발 → 출입구 %s로", route.map_config.DOCK_MARKER)
+            self.dock_phase = "out"
+            self.marker, self.prev_marker, self.marker_idle = None, None, False
+        elif self.dock_phase == "in" and status != "dock":
+            self.dock_phase, self.dock_until = None, None
         self.solo, self.turn = None, None
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None

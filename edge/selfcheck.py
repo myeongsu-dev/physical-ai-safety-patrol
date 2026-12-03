@@ -200,7 +200,7 @@ def check_agent(spool):
     run(ag, clock, 1.2)
     assert ag.status == "patrol" and ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS) in dog.sent
     assert states[-1]["battery"] == 50 and states[-1]["sonar_cm"] == 50.0 and states[-1]["version"] == "test"
-    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold",
+    assert set(states[-1]) == {"marker", "status", "role", "battery", "sonar_cm", "temp_c", "version", "hold", "dock_phase",
                                "alive_ts_ms", "alive_hold_ms", "health"}
 
     # 마커: 새 마커를 읽으면 1초를 기다리지 않고 state를 바로 보냄. 같은 마커가 다시 와도 더 보내지 않음
@@ -266,18 +266,51 @@ def check_agent(spool):
     run(ag, clock, 0.2)
     assert ag.status == "idle" and ag.target is None
 
-    # dock: 서버는 zone 없이 보냄 → 충전 스테이션(DOCK_MARKER)까지 가서 멈춤. 가는 길의 다른 마커에서는 안 멈춤
+    # dock: 서버는 zone 없이 보냄 → 도크 출입구(DOCK_MARKER 15)까지 감. 가는 길의 다른 마커에서는 안 멈춤
     ag.reporter.inbox.put(("cmd", protocol.command("dock")))
     run(ag, clock, 0.2)
     assert ag.status == "dock" and ag.target == config.DOCK_MARKER and dog.sent[-1][0] == "F"
-    for m in (12, 15):
-        dog.inject("E", 7, "color", m)
-        run(ag, clock, 0.2)
-        assert ag.status == "dock"
+    dog.inject("E", 7, "color", 12)
+    run(ag, clock, 0.2)
+    assert ag.status == "dock" and ag.dock_phase is None
+    dog.inject("E", 7, "color", 17)                     # 지도에 없는 마커(잘못 읽음)는 무시
+    run(ag, clock, 0.2)
+    assert int(float(ag.marker)) == 12
+    # 15(지난 마커 12): 사각형으로 꺾어 들어감 (in), 멈추지 않음
     dog.inject("E", 8, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)
-    assert ag.status == "idle" and ag.target is None and dog.sent[-1] == ("S",)
-    assert states[-1]["marker"] == config.DOCK_MARKER and states[-1]["status"] == "idle"
+    assert ag.status == "dock" and ag.target is None and ag.dock_phase == "in"
+    assert ag.turn["name"] == route.map_config.DOCK_TURN and states[-1]["dock_phase"] == "in"
+    # 앞이 비었으면 DOCK_WALK_S 걷고 줄에 섬 (돌기는 끝났다고 봄)
+    ag.turn = None
+    run(ag, clock, config.DOCK_WALK_S + 0.5)
+    assert ag.status == "idle" and ag.dock_phase == "queue" and ag.hold is None and dog.sent[-1] == ("S",)
+    assert states[-1]["marker"] == config.DOCK_MARKER and states[-1]["dock_phase"] == "queue"
+    # 줄에서 출발: 15를 새로 읽어 지난 마커 없이 줄기로 꺾음 (out), 12를 지나면 도크 밖
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol", role="A")))
+    run(ag, clock, 0.2)
+    assert ag.status == "patrol" and ag.dock_phase == "out" and ag.marker is None
+    dog.inject("E", 9, "color", config.DOCK_MARKER)
+    run(ag, clock, 0.2)
+    assert ag.turn["name"] == route.map_config.DOCK_TURN and ag.dock_phase == "out"
+    ag.turn = None
+    dog.inject("E", 10, "color", 12)
+    run(ag, clock, 0.2)
+    assert ag.dock_phase is None and ag.turn["name"] == "left"   # A: 12에서 11 쪽
+    ag.turn = None
+    # 다시 복귀: 15에서 들어가다 앞 로봇에 막히면 경보 없이 줄에 섬
+    n = len(events)
+    ag.reporter.inbox.put(("cmd", protocol.command("dock")))
+    run(ag, clock, 0.2)
+    dog.inject("E", 11, "color", 13)
+    run(ag, clock, 0.2)
+    dog.inject("E", 12, "color", 12)
+    run(ag, clock, 0.2)
+    dog.inject("E", 13, "color", config.DOCK_MARKER)
+    run(ag, clock, 0.2)
+    dog.inject("E", 14, "stop", 12.0)
+    run(ag, clock, 0.2)
+    assert ag.status == "idle" and ag.dock_phase == "queue" and len(events) == n
     # zone을 주면 그 마커
     ag.on_command(protocol.command("dock", zone=15))
     assert ag.target == 15
@@ -864,35 +897,36 @@ def check_turn(spool):
         run(ag, clock, 0.3)
     assert ag.turn["name"] == "left" and ag.status == "dock"
 
-    # 시작 마커(16) 대기 후 B코스 1바퀴 순찰 뒤 충전 스테이션(16) 자동 복귀
+    # 시작 마커(15) 대기 후 B코스 1바퀴 순찰 뒤 도크(15) 자동 복귀
     ag2, dog2, _, clock2, _, _ = make(spool / "lap")
-    ag2.start_marker = 16
+    ag2.start_marker = 15
     ag2.patrol_laps = 1
     run(ag2, clock2, 0.5)
     ag2.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
     run(ag2, clock2, 0.3)
     assert ag2.wait_start and ag2.status == "patrol"
-    # 16번 마커 인식 전에는 다른 마커를 봐도 갈림길 회전 없이 선만 따라감
+    # 15번 마커 인식 전에는 다른 마커를 봐도 갈림길 회전 없이 선만 따라감
     dog2.inject("E", 1, "color", 12)
     run(ag2, clock2, 0.3)
     assert ag2.wait_start and ag2.turn is None
-    # 16번 마커 인식 → B코스 순찰 시작, 한 바퀴(8 → 7)까지 patrol 유지
-    for m in (16, 15, 12, 7, 6, 5, 1, 2, 6, 7, 8, 3, 4, 9, 8):
+    # 15번 마커 인식 → B코스 순찰 시작, 한 바퀴(8 → 7)까지 patrol 유지
+    for m in (15, 12, 7, 6, 5, 1, 2, 6, 7, 8, 3, 4, 9, 8):
         dog2.inject("E", 1, "color", m)
         run(ag2, clock2, 0.3)
         assert ag2.status == "patrol" and not ag2.wait_start
     # 8 → 7에서 1바퀴 완료 → dock 전환 + 도크 방향 left 회전
     dog2.inject("E", 1, "color", 7)
     run(ag2, clock2, 0.3)
-    assert ag2.status == "dock" and ag2.target == 16 and ag2.turn["name"] == "left"
-    # 12 → 15 → 16 도착 시 충전 스테이션에서 정지
+    assert ag2.status == "dock" and ag2.target == 15 and ag2.turn["name"] == "left"
+    # 12 → 15에서 도크 사각형으로 들어가 줄에 섬
     for m in (12, 15):
         dog2.inject("E", 1, "color", m)
         run(ag2, clock2, 0.3)
         assert ag2.status == "dock"
-    dog2.inject("E", 1, "color", 16)
+    assert ag2.dock_phase == "in"
+    dog2.inject("E", 1, "stop", 10.0)
     run(ag2, clock2, 0.3)
-    assert ag2.status == "idle" and ag2.target is None and ag2.hold == "lap_done"
+    assert ag2.status == "idle" and ag2.target is None and ag2.hold == "lap_done" and ag2.dock_phase == "queue"
 
     # 앞 장애물(LINE_HIDDEN_CM 안)에 선이 가려진 동안은 선 유실 정지 안 함
     ag3, dog3, _, clock3, _, _ = make(spool / "hidden")

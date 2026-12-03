@@ -5,7 +5,8 @@
 1. 다음 마커 예약: 로봇이 마커를 찍으면 동선상 다음 마커를 그 로봇 몫으로 예약한다.
    다른 로봇이 그 마커에 있거나 이미 예약했으면 그 자리에서 wait. 비면 풀어 준다
    (순찰은 resume, 복귀 · 출동은 dock · go를 다시 보냄. Pi는 wait 뒤 resume을 받으면 순찰로 돌아가기 때문).
-   충전 스테이션(DOCK_MARKER)에는 여러 대가 있어도 된다.
+   도크 출입구(DOCK_MARKER 15)는 예약하지 않는다. 도크 사각형에 선 로봇이 모두 15를 마지막 마커로 갖고 있어서다.
+   15를 지나는 것은 도크 길(12-15) 잠금으로 한 대씩 막는다.
 2. 한 줄 길(SINGLE_LANES, 도크 길)은 한 번에 한 대만. 출발은 길이 비었을 때 한 대씩,
    복귀(SERVER_DOCK)는 배터리 확인 지점(A 13, B 8)에서 길이 비었을 때만 dock을 보낸다. 안 비었으면 한 바퀴 더 돈다.
 3. 같은 마커를 TIE_WINDOW_S 안에 두 대가 원하면 TIE_BREAK 순서(PRIORITY → 배터리 낮은 쪽 → 이름)로 정한다.
@@ -179,8 +180,11 @@ class Traffic:
         k = self.kind(robot)
         target = map_config.DOCK_MARKER if k == "dock" else self.intent.get(robot, {}).get("zone")
         acked = self.clock() - self.sent_at.get(robot, -1e9) >= START_GRACE_S
-        if k in ("dock", "go") and (moved and marker == target or status == "idle" and hold is None and acked):
+        queued = k == "dock" and status == "idle" and hold is None and s.get("dock_phase") == "queue"
+        if k in ("dock", "go") and (moved and marker == target and k == "go" or queued
+                                    or status == "idle" and hold is None and acked):
             # 도착했거나, Pi가 정지 이유 없이 idle(도착 · 다시 켜짐)을 보냄 → 더는 가는 중이 아님
+            # dock은 15에 닿아도 아직 사각형으로 들어가는 중(dock_phase in)이라, 줄에 서서 idle을 보낼 때 도착
             # (교통 정리로 세운 로봇은 hold=wait이라 여기 안 옴. 명령을 보내고 START_GRACE_S 안의 idle은
             #  보드가 F에 ok 하기 전이라 도착이 아님)
             self.intent.pop(robot, None)
@@ -189,16 +193,16 @@ class Traffic:
                 self.lanes = {l: o for l, o in self.lanes.items() if o != robot}
             return []
         if self.lanes.get(DOCK_LANE) == robot and marker in (map_config.DOCK_MARKER, None) \
-                and status in ("idle", "dock") and hold not in (None, "wait"):
-            # 출발하려던 로봇이 충전 스테이션에서 정지 이유와 함께 멈춤 (선 못 찾음 등): 도크 길을 풀어 복귀 로봇이 들어오게
-            log.warning("%s 충전 스테이션에서 멈춤 (%s) → 도크 길 풂", robot, hold)
+                and status in ("idle", "dock") and hold not in (None, "wait") and not self.in_dock_way(robot):
+            # 출발하려던 로봇이 도크에서 정지 이유와 함께 멈춤 (선 못 찾음 등): 도크 길을 풀어 복귀 로봇이 들어오게
+            log.warning("%s 도크에서 멈춤 (%s) → 도크 길 풂", robot, hold)
             del self.lanes[DOCK_LANE]
             self._drop(robot)
             return []
         if not moved:
             return []
         if marker == map_config.DOCK_MARKER:
-            return []                             # 충전 스테이션에서 쉼. 다음 출발은 서버가 departed로
+            return []                             # 도크 출입구: 들어가는 중이거나 줄에 섬. 다음 출발은 서버가 departed로
         if robot in self.waiting:                 # 기다리라고 했는데 마커가 바뀜 (wait이 늦게 닿음): 다시 판단
             del self.waiting[robot]
         return self._maybe_dock(robot, marker) + self._plan(robot)
@@ -239,9 +243,14 @@ class Traffic:
         """서버가 도크 · 출동 지점으로 보내 아직 도착 안 한 로봇 (자동 출발 대상에서 뺌)"""
         return {r for r, m in self.intent.items() if m.get("cmd") in ("dock", "go")}
 
+    def in_dock_way(self, robot):
+        """도크 사각형 · 줄기를 걷다가(dock_phase out · in) 선 로봇: 출입구(15)를 막고 있을 수 있음"""
+        return self.fleet.robots.get(robot, {}).get("dock_phase") in ("out", "in")
+
     def can_depart(self):
-        """도크 길이 비어 출발시켜도 되나"""
-        return self.lanes.get(DOCK_LANE) is None
+        """도크 길이 비어 출발시켜도 되나. 출입구 근처에서 나가거나 들어오다 선 로봇이 있으면 안 됨 (12/03 실기: A가 15에서
+        선을 놓쳐 섰는데 길이 풀려 B가 나가 A에 부딪힘)"""
+        return self.lanes.get(DOCK_LANE) is None and not any(self.in_dock_way(r) for r in self.fleet.robots)
 
     def departed(self, robot):
         """서버가 도크의 로봇을 출발시킴: 도크 길을 잡고 첫 마커를 예약"""
@@ -292,10 +301,10 @@ if __name__ == "__main__":
         f.robots.clear(); f.roles.clear(); f.heading.clear()
         return Traffic(f)
 
-    assert shortest_path(7, 16) == [7, 12, 15, 16] and shortest_path(16, 16) == [16]
+    assert shortest_path(7, 15) == [7, 12, 15] and shortest_path(15, 15) == [15]
     assert lane_of(12, 15) == DOCK_LANE and lane_of(13, 12) is None
 
-    # 다음 마커: A는 13 → 12, B는 8 → 7 → 6 (같은 7이라도 지난 마커로 구분), 출발은 16 → 15
+    # 다음 마커: A는 13 → 12, B는 8 → 7 → 6 (같은 7이라도 지난 마커로 구분), 출발은 15 → 12
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
     state(t, "B", 8, role="B"); state(t, "B", 7, role="B")
     assert t.next_marker("B") == 6
@@ -306,8 +315,8 @@ if __name__ == "__main__":
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
     state(t, "A", 14, role="A"); assert state(t, "A", 13, role="A") == [] and t.reserved[12]["robot"] == "A"
     now[0] += 5
-    state(t, "B", 16, role="B")
-    assert state(t, "B", 15, role="B") == [("B", {"cmd": "wait"})] and t.waiting == {"B": 12}
+    state(t, "B", 15, role="B", status="idle")                         # 도크 줄
+    assert t.departed("B") == [("B", {"cmd": "wait"})] and t.waiting == {"B": 12}
     assert state(t, "A", 12, role="A") == [] and t.tick() == []          # A가 12에 있음 → 아직
     state(t, "A", 11, role="A")
     assert t.tick() == [("B", {"cmd": "resume"})] and t.reserved[12]["robot"] == "B"
@@ -339,8 +348,9 @@ if __name__ == "__main__":
     assert out == [("A", {"cmd": "dock"})] and t.lanes[DOCK_LANE] == "A" and not t.can_depart()
     assert t.reserved[12]["robot"] == "A"
     state(t, "A", 12, role="A", status="dock"); assert t.reserved[15]["robot"] == "A" and not t.can_depart()
-    state(t, "A", 15, role="A", status="dock"); assert not t.can_depart()
-    state(t, "A", 16, role="A", status="idle"); assert t.can_depart() and "A" not in t.intent
+    state(t, "A", 15, role="A", status="dock"); assert not t.can_depart()   # 15: 사각형으로 들어가는 중
+    now[0] += START_GRACE_S
+    state(t, "A", 15, role="A", status="idle"); assert t.can_depart() and "A" not in t.intent   # 줄에 섬
     # 12에 와서야 배터리가 낮아도 거기선 정하지 않음 (확인은 13에서만): 한 바퀴 더
     t = fresh(); f.roles.update({"A": "A"})
     state(t, "A", 14, role="A", battery=80); state(t, "A", 13, role="A", battery=80)
@@ -350,7 +360,8 @@ if __name__ == "__main__":
     state(t, "B", 9, role="B", battery=10); state(t, "B", 8, role="B", battery=10)
     state(t, "B", 7, role="B", status="dock"); assert not t.can_depart()
     state(t, "B", 12, role="B", status="dock"); state(t, "B", 15, role="B", status="dock"); assert not t.can_depart()
-    state(t, "B", 16, role="B", status="idle"); assert t.can_depart()
+    now[0] += START_GRACE_S
+    state(t, "B", 15, role="B", status="idle"); assert t.can_depart()
     # B는 8을 서쪽(9 → 8)으로 올 때만 확인. 동쪽(7 → 8)은 아님
     t = fresh(); f.roles.update({"B": "B"})
     state(t, "B", 7, role="B", battery=10)
@@ -363,9 +374,9 @@ if __name__ == "__main__":
     state(t, "A", 14, role="A", battery=10)
     assert state(t, "A", 13, role="A", battery=10) == [] and t.kind("A") == "patrol" and t.next_marker("A") == 12
 
-    # 4) 출발: 도크 길을 잡고 15를 예약. 출발한 로봇이 12를 지나 고리로 나가면 길이 풀림
+    # 4) 출발: 도크 길을 잡고 12를 예약. 출발한 로봇이 12를 지나 고리로 나가면 길이 풀림
     t = fresh(); f.roles.update({"A": "A"})
-    assert t.departed("A") == [] and not t.can_depart() and t.reserved[15]["robot"] == "A"
+    assert t.departed("A") == [] and not t.can_depart() and t.reserved[12]["robot"] == "A"
     t.note_command("A", protocol.command("patrol", role="A"), own=True)
     state(t, "A", 15, role="A"); state(t, "A", 12, role="A"); assert not t.can_depart()
     state(t, "A", 11, role="A"); assert t.can_depart()
@@ -373,7 +384,7 @@ if __name__ == "__main__":
     # 5) 다른 곳(과열 확인 · 관리자)이 명령을 보내면 기다림을 지움
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
     state(t, "A", 14, role="A"); state(t, "A", 13, role="A")
-    state(t, "B", 16, role="B"); state(t, "B", 15, role="B")
+    state(t, "B", 15, role="B", status="idle"); t.departed("B")
     assert "B" in t.waiting
     t.note_command("B", protocol.command("stop"))
     assert "B" not in t.waiting and t.tick() == []
@@ -389,7 +400,7 @@ if __name__ == "__main__":
     assert t.busy() == {"A"}
     f.update_state("A", {"marker": None, "status": "idle", "hold": None, "battery": 70}); t.on_state("A")
     assert t.busy() == set()
-    # 13에서 dock 직후 ack 기다리는 idle이 와도 12에서 15를 예약하고, 16에 닿으면 도크 길이 풀림
+    # 13에서 dock 직후 ack 기다리는 idle이 와도 12에서 15를 예약하고, 사각형 줄에 서면 도크 길이 풀림
     t = fresh(); f.roles.update({"A": "A"})
     state(t, "A", 14, role="A", battery=10)
     assert state(t, "A", 13, role="A", battery=10) == [("A", {"cmd": "dock"})]
@@ -397,22 +408,31 @@ if __name__ == "__main__":
     state(t, "A", 13, role="A", battery=10, status="idle")
     assert t.kind("A") == "dock"
     state(t, "A", 12, role="A", battery=10, status="dock"); assert t.reserved[15]["robot"] == "A"
-    state(t, "A", 15, role="A", battery=10, status="dock")
-    state(t, "A", 16, role="A", battery=10, status="idle"); assert t.can_depart() and "A" not in t.intent
+    state(t, "A", 15, role="A", battery=10, status="dock"); assert not t.can_depart()
+    now[0] += START_GRACE_S
+    state(t, "A", 15, role="A", battery=10, status="idle"); assert t.can_depart() and "A" not in t.intent
 
-    # 7) 출발하려던 로봇이 충전 스테이션에서 멈추면(hold) 도크 길을 풂
+    # 7) 출발하려던 로봇이 도크에서 멈추면(hold) 도크 길을 풂
     t = fresh(); f.roles.update({"A": "A"})
-    f.update_state("A", {"marker": 16, "status": "idle", "hold": None, "battery": 90}); t.on_state("A")
+    f.update_state("A", {"marker": 15, "status": "idle", "hold": None, "battery": 90}); t.on_state("A")
     t.departed("A"); assert not t.can_depart()
-    f.update_state("A", {"marker": 16, "status": "idle", "hold": "line", "battery": 90}); t.on_state("A")
+    f.update_state("A", {"marker": 15, "status": "idle", "hold": "line", "battery": 90}); t.on_state("A")
     assert t.can_depart()
+
+    # 7-1) 줄에서 나가다 출입구(15)에서 선을 놓쳐 섬(dock_phase out): 길을 풀지 않고, 다음 로봇도 안 내보냄
+    t = fresh(); f.roles.update({"A": "A"})
+    f.update_state("A", {"marker": None, "status": "idle", "hold": None, "battery": 90}); t.on_state("A")
+    t.departed("A")
+    f.update_state("A", {"marker": 15, "status": "idle", "hold": "line", "battery": 90, "dock_phase": "out"}); t.on_state("A")
+    assert not t.can_depart() and t.lanes[DOCK_LANE] == "A"
+    t.lanes.clear(); assert not t.can_depart()                 # 길 기록이 없어도 출입구에 선 로봇이 있으면 안 됨
 
     # 8) 연결 끊김 (#39): 끊긴 로봇의 지금 마커 · 다음 마커는 막힘, 끊긴 동안 보낸 명령으로 예약을 지우지 않음
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
     state(t, "A", 14, role="A"); state(t, "A", 13, role="A")             # A: 13, 다음 12 예약
     now[0] += 20                                                         # A 끊김 (state 없음)
-    state(t, "B", 16, role="B")
-    assert state(t, "B", 15, role="B") == [("B", {"cmd": "wait"})]       # 12는 A가 가서 설 곳
+    state(t, "B", 15, role="B", status="idle")
+    assert t.departed("B") == [("B", {"cmd": "wait"})]                   # 12는 A가 가서 설 곳
     t.note_command("A", protocol.command("stop"))
     assert t.reserved[12]["robot"] == "A" and t.tick() == []
     # A가 12에서 서서(hold server) 다시 붙음 → 위치만 잡고 출발은 rejoin. 11이 비었으니 예약하고 resume
@@ -424,7 +444,7 @@ if __name__ == "__main__":
     state(t, "A", 14, role="A"); state(t, "A", 13, role="A")
     f.update_state("A", {"marker": 13, "status": "idle", "battery": 80, "hold": "server", "role": "A"})
     assert t.on_state("A") == [] and t.reserved[12]["robot"] == "A"
-    state(t, "B", 16, role="B"); assert state(t, "B", 15, role="B") == [("B", {"cmd": "wait"})]
+    state(t, "B", 15, role="B", status="idle"); assert t.departed("B") == [("B", {"cmd": "wait"})]
     assert t.rejoin("A") == [("A", {"cmd": "resume"})] and t.reserved[12]["robot"] == "A"
     # 다음 마커에 다른 로봇이 있으면 안 보냄
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
@@ -443,9 +463,9 @@ if __name__ == "__main__":
     f.update_state("B", {"marker": 6, "status": "idle", "battery": 80, "hold": "server", "role": "B"}); t.on_state("B")
     assert t.rejoin("B") == []
 
-    # 도크에서 전원을 끈 로봇(16, 끊김)은 15를 막지 않음 (#50)
+    # 도크에서 전원을 끈 로봇(15 줄, 끊김)은 15를 막지 않음 (#50)
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
-    f.update_state("B", {"marker": 16, "status": "idle", "battery": 90, "hold": None}); t.on_state("B")
+    f.update_state("B", {"marker": 15, "status": "idle", "battery": 90, "hold": None}); t.on_state("B")
     now[0] += 20
     state(t, "A", 14, role="A", battery=10)
     assert state(t, "A", 13, role="A", battery=10) == [("A", {"cmd": "dock"})]
