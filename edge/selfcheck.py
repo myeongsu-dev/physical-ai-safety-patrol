@@ -245,6 +245,26 @@ def check_agent(spool):
     ag.reporter.inbox.put(("mode", {"mode": "normal"}))
     run(ag, clock, 0.2)
     assert ag.status == "idle" and dog.sent[-1] == ("L", "char", config.ROBOT_ID)
+    ag.reporter.inbox.put(("cmd", protocol.command("resume")))
+    run(ag, clock, 0.2)
+    assert ag.status == "patrol", "순찰 중 대피 → 해제 뒤 resume은 순찰"
+
+    # 충전 복귀 · 출동 중 대피 → 해제 뒤 resume은 하던 일과 목표로 (12/03 검수 3번: 순찰로 돌아가지 않게)
+    for cmd, kw, target in (("dock", {}, config.DOCK_MARKER), ("go", {"zone": 9}, 9)):
+        ag.reporter.inbox.put(("cmd", protocol.command(cmd, **kw)))
+        run(ag, clock, 0.2)
+        assert ag.status == cmd and ag.target == target
+        ag.reporter.inbox.put(("cmd", protocol.command("guide", arrow="up")))
+        run(ag, clock, 0.2)
+        assert ag.status == "guide" and ag.hold == "guide" and ag.resume_to == cmd
+        ag.reporter.inbox.put(("mode", {"mode": "normal"}))
+        ag.reporter.inbox.put(("cmd", protocol.command("resume")))
+        run(ag, clock, 0.2)
+        assert ag.status == cmd and ag.target == target and ag.hold is None, (cmd, ag.status, ag.target)
+        assert dog.sent[-1][0] == "F" or ("F", config.PATROL_STRIDE, config.PATROL_ANGLE, config.MOVE_MS) in dog.sent[-3:]
+    ag.reporter.inbox.put(("cmd", protocol.command("patrol")))
+    run(ag, clock, 0.2)
+    assert ag.status == "patrol" and ag.target is None
 
     # go: 목표 마커에 닿으면 멈춤
     ag.reporter.inbox.put(("cmd", protocol.command("go", zone=7)))

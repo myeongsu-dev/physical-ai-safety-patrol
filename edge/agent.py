@@ -653,6 +653,10 @@ class Agent:
             self.dog.send("P")
         elif cmd == "guide":
             first = self.status != "guide"
+            if self.status in MOVING:
+                # 하던 일(patrol · go · dock)과 목표(target)를 남겨 대피 해제 뒤 resume이 그 일로 돌아가게
+                # (12/03 검수 3번: 충전 복귀 중 대피 → 해제 뒤 순찰로 돌아가 배터리 15% 비상 정지까지 걸음)
+                self.resume_to = self.status
             self._halt("guide")
             self.hold = "guide"
             arrow = msg.get("arrow", "x")
