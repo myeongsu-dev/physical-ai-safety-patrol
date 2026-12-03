@@ -81,7 +81,6 @@ BATTERY_CHECK = {
 BATTERY_RETURN = 35        # 복귀 지점에서 이 값 이하면 도크로 (대시보드 BATTERY_RETURN과 같게)
 BATTERY_START = int(os.getenv("BATTERY_START", "60"))        # 도크에서 이 값 이상이면 서버가 자동 출발 (임시, 실제 배터리 보고 조정)
 BATTERY_EMERGENCY = 15     # 어디서든 이 값 이하면 그 자리 정지 + 서버에 보고
-NO_MARKER_STOP_S = int(os.getenv("NO_MARKER_STOP_S", "20"))     # 걷는 중(patrol·go·dock) 이 초 넘게 새 마커를 못 읽으면 서버가 stop + 대시보드 알림 (12/02 실기: 마커를 못 읽고 벽까지 직진)
 
 
 # ---------- 만났을 때 우선순위 (server/traffic.py가 씀) ----------

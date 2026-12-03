@@ -131,9 +131,6 @@ class Server:
         self.linked = {}    # 로봇 → 지난번에 본 연결 상태 (끊김·다시 붙음을 화면에 알리려고)
         self.alerts = {}    # 로봇 → 사람 호출 경보 (CALL_HUMAN_SEC 넘게 끊김)
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
-        self.marker_seen = {}     # 로봇 → (마지막 마커, 그 마커를 처음 본 시각 또는 걷기 시작한 시각)
-        self.no_marker = set()    # 마커를 못 읽어 서버가 세운 로봇 (새 마커나 걷기 멈춤으로 풀림)
-        self.marker_alerts = {}   # 로봇 → 아직 안 풀린 marker_alert (새로 연 대시보드도 정지 이유를 알게 snapshot에 넣음)
         self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
         self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
@@ -216,7 +213,6 @@ class Server:
                     self.need_human.add(robot)
                 self.fleet.update_state(robot, msg)
                 self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
-                self.note_marker(robot, msg)
                 if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
                     self.traffic._drop(robot)
                 # 전체 정지 중엔 위치만 기억 (stop보다 먼저 떠난 state로 wait · dock을 보내고 tick이 resume으로 풀어 로봇이 걸었음)
@@ -246,36 +242,6 @@ class Server:
                         log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
                         self.start_evac(self.fires)     # 불이 번짐: 그 자리도 피해서 다시 안내
 
-    WALKING = ("patrol", "go", "dock")
-
-    def note_marker(self, robot, msg):
-        """걷는 중 새 마커를 읽으면 시계를 다시 맞춤. 걷기를 멈추면 지움"""
-        m, walking = msg.get("marker"), msg.get("status") in self.WALKING and msg.get("hold") is None
-        old = self.marker_seen.get(robot)
-        if not walking:                       # 멈춰 있는 동안 marker_alert는 남겨 둠 (새로 연 대시보드에도 정지 이유)
-            self.marker_seen.pop(robot, None)
-            self.no_marker.discard(robot)
-        elif old is None or old[0] != m:      # 다시 걷기 시작했거나 새 마커: 정지 이유가 풀림
-            self.marker_seen[robot] = (m, self.clock())
-            self.no_marker.discard(robot)
-            self.marker_alerts.pop(robot, None)
-
-    def check_no_marker(self, robot):
-        """걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop하고 대시보드에 알림"""
-        seen = self.marker_seen.get(robot)
-        if seen is None or robot in self.no_marker or not self.fleet.online(robot):
-            return
-        s = self.fleet.robots.get(robot, {})
-        if s.get("dock_phase") in ("in", "out") and s.get("marker") in (None, map_config.DOCK_MARKER):
-            return          # 도크 사각형(마커 없음)을 걷는 중: 줄에서 15까지 · 15에서 줄 끝까지
-        quiet = self.clock() - seen[1]
-        if quiet > map_config.NO_MARKER_STOP_S:
-            self.no_marker.add(robot)
-            log.warning("%s %.0f초 동안 새 마커 없음 (마지막 %s) → stop", robot, quiet, seen[0])
-            self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
-            self.marker_alerts[robot] = {"kind": "marker_alert", "robot": robot, "marker": seen[0], "quiet_s": round(quiet)}
-            self.hub.push(self.marker_alerts[robot])
-
     def tick(self):
         """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
         self.send_alive()
@@ -285,7 +251,6 @@ class Server:
                 log.warning("%s 연결 끊김 (%d초 넘게 state 없음)", robot, ONLINE_SEC)
                 self.hub.push(self.state_msg(robot))
             self.update_alert(robot)
-            self.check_no_marker(robot)
         with self.lock:
             if self.restore_evac_at is not None and self.clock() >= self.restore_evac_at and self.mode == "evacuate":
                 self.restore_evac_at = None
@@ -484,7 +449,6 @@ class Server:
                 + [{"kind": "mode", "mode": self.mode}, {"kind": "halt", "on": self.halted}]
                 + ([self.evac] if self.evac else [])
                 + list(self.alerts.values())
-                + list(self.marker_alerts.values())
                 + self.events.open_events())
 
     def send_all(self, pairs):
@@ -1199,27 +1163,6 @@ def selfcheck():
             assert c.post("/events/1/check").status_code == 401
             assert c.post("/events/1/check", headers=ok).status_code == 200
             assert c.get("/events").status_code == 200 and c.get("/status").status_code == 200   # 보기는 잠그지 않음
-    # 걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop (12/02 실기: 마커를 못 읽고 벽까지 직진)
-    now = [5000.0]
-    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
-    def stb(m, status="patrol", hold=None):
-        srv.on_mqtt("potent/B/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
-    stb(15); now[0] += 5; stb(12); now[0] += map_config.NO_MARKER_STOP_S - 1; stb(12); srv.tick()
-    assert not [m for t, m in srv.sent if m.get("cmd") == "stop"]
-    now[0] += 2; stb(12); srv.tick(); now[0] += 5; stb(12); srv.tick()
-    assert len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1, srv.sent        # 한 번만
-    stb(12, "idle", "stop"); stb(11); now[0] += 3; srv.tick()
-    assert "B" not in srv.no_marker and len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1
-    # marker_alert는 로봇이 멈춰 있는 동안 snapshot에 남고(새로 연 대시보드), 다시 걸으면 빠짐
-    srv2 = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
-    def stc(m, status="patrol", hold=None):
-        srv2.on_mqtt("potent/C/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
-    stc(12); now[0] += map_config.NO_MARKER_STOP_S + 1; stc(12); srv2.tick()
-    alerts = lambda: [x for x in srv2.snapshot() if x.get("kind") == "marker_alert"]
-    assert [a["robot"] for a in alerts()] == ["C"], srv2.snapshot()
-    stc(12, "idle", "stop"); srv2.tick()
-    assert [a["robot"] for a in alerts()] == ["C"]                                  # 멈춰 있는 동안 남음
-    stc(12, "patrol"); assert alerts() == []                                        # 다시 걸으면 빠짐
     # 12/03 검수 시연 전 필수: 이벤트 서버 값 · 이상한 MQTT · 배터리 None · 출발 규칙 · 전체 정지 · 대피 안내 못 받은 로봇
     now = [9000.0]
     srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
