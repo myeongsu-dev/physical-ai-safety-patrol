@@ -661,8 +661,11 @@ class Agent:
             zone = msg.get("zone")
             self._start(cmd, target=config.DOCK_MARKER if zone is None else zone)
         elif cmd == "wait":
+            # 마커를 읽고 돌기 전(다가가는 중)에 서면 그 마커의 방향을 다시 출발할 때 정함 (12/03 실기: C가 12에서 wait, 풀리면 직진할 뻔)
+            pending = self.turn is not None and self.clock() < self.turn["at"]
             self._halt("idle")
             self.hold = "wait"
+            self.marker_idle = self.marker_idle or pending
             self.dog.send("P")
         elif cmd == "guide":
             first = self.status != "guide"

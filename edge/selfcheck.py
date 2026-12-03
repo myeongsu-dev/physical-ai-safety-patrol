@@ -883,6 +883,13 @@ def check_turn(spool):
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol"}))
     run(ag, clock, 0.3)
     assert ag.status == "patrol" and ag.turn["name"] == "right" and not ag.marker_idle
+    # 돌기 전에 서버 wait: 방향을 버리지 않고 다시 출발할 때 정함
+    ag.reporter.inbox.put(("cmd", {"cmd": "wait"}))
+    run(ag, clock, 0.3)
+    assert ag.status == "idle" and ag.hold == "wait" and ag.turn is None and ag.marker_idle
+    ag.reporter.inbox.put(("cmd", {"cmd": "resume"}))
+    run(ag, clock, 0.3)
+    assert ag.status == "patrol" and ag.turn["name"] == "right" and not ag.marker_idle
 
     # line을 안 받으면 예전처럼: yaw가 TURN_DEG만큼 돌면 F
     ag.board.chans = [c for c in ag.board.chans if c != "line"]   # 보드 D 순서도 같이 (비전 모듈 없는 보드)
