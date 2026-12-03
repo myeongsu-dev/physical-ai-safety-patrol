@@ -421,7 +421,11 @@ cmd("L", "arrow", "right"); assert Tube.px == art("left"); dt.ARROW_FLIP_X = Fal
 cmd("L", "arrow", "right"); assert Tube.px == art("right")
 # 꺾는 화살표 8개: 먼저 간 쪽_꺾는 쪽. up_right는 아래에서 올라와(세로 줄) 오른쪽 끝이 화살촉, down_right는 위아래 뒤집은 것
 turns = [a + "_" + b for a in ("up", "down") for b in ("left", "right")] + [a + "_" + b for a in ("left", "right") for b in ("up", "down")]
-assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 15
+assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 17
+# 순찰 코스 글자 A · B: 그림으로 (drawStr 글자는 이 LED에서 뒤집혀 보임). A는 위가 뾰족, B는 왼쪽 세로줄이 끝까지
+for c in "AB":
+    assert cmd("L", "arrow", c) == "CMD|L|ok|$" and Tube.px == art(c), c
+assert (4, 7) in art("A") and (4, 0) not in art("A") and (4, 0) in art("B") and (4, 7) in art("B")
 for t in turns:
     assert cmd("L", "arrow", t) == "CMD|L|ok|$" and Tube.px == art(t), t
 flip_y = lambda px: {(x, 7 - y) for x, y in px}
