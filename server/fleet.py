@@ -96,9 +96,11 @@ class Fleet:
         return marker == map_config.DOCK_MARKER
 
     def dock_line(self):
-        """도크에 선 연결된 로봇을 줄 맨 앞부터. 들어온 순서, 그다음 처음부터 서 있던 로봇(DOCK_ORDER, 이름 순)"""
-        here = [n for n in self.robots if self.online(n) and self.robots[n].get("status") in ("idle", "dock")
-                and self.at_dock(n)]
+        """도크에 선 로봇을 줄 맨 앞부터. 들어온 순서, 그다음 처음부터 서 있던 로봇(DOCK_ORDER, 이름 순).
+        연결이 끊긴 로봇도 마지막으로 도크에 서 있었으면 자리를 지킴: 몸은 그 자리에 있으니 뒤 로봇이 나갈 수 없음
+        (12/03 검수 ⑭: 끊긴 맨 앞 로봇을 빼고 세어 뒤 로봇이 나가 부딪힐 수 있었음). 출발은 auto_assign · depart가 연결된
+        로봇만 하므로, 끊긴 로봇이 맨 앞이면 아무도 안 나감 (다시 붙거나 사람이 옮길 때까지)"""
+        here = [n for n in self.robots if self.robots[n].get("status") in ("idle", "dock") and self.at_dock(n)]
 
         def key(n):
             if n in self.dock_queue:
@@ -218,6 +220,12 @@ if __name__ == "__main__":
     h.update_state("C", {"status": "idle", "battery": 99, "marker": 6, "hold": None})    # 길 중간에서 멈춤 → 제외
     h.update_state("D", {"status": "idle", "battery": 40, "marker": 15, "hold": None})   # 충전 덜 됨 → 제외
     assert h.dock_line() == ["A", "B", "D"]
+    # 맨 앞 A가 연결이 끊겨도 자리를 지킴 → 뒤 B를 내보내지 않음. 다시 붙으면 A부터
+    t0 = now[0]; now[0] += ONLINE_SEC + 1
+    for n in ("B", "D"):
+        h.update_state(n, {"status": "idle", "battery": h.robots[n]["battery"], "marker": 15, "hold": None})
+    assert not h.online("A") and h.dock_line() == ["A", "B", "D"] and h.auto_assign(auto=True) == []
+    now[0] = t0
     assert h.auto_assign(auto=True) == [("potent/A/cmd", {"cmd": "patrol", "role": "A"})]
     # 보드 응답을 기다리는 동안(아직 idle) 1초 뒤 다시 불러도 또 보내지 않음
     now[0] += 1
