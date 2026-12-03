@@ -9,3 +9,6 @@ python tools/pi-power-test/power_test.py selfcheck
 python -m pip install -q -r server/requirements.txt
 python tools/integration-test/itest.py --selfcheck
 python -c "import ast, glob; [ast.parse(open(f, encoding=\"utf-8\").read(), f) for f in glob.glob(\"tools/drive-test/*.py\")]"  # 로봇이 있어야 도는 도구라 문법만
+python tools/drive-test/fleet_run.py --selfcheck   # 진짜 서버 + 가짜 Pi로 출발 순서 · 거절 · 강제 출발
+python -c "import ast, glob; [ast.parse(open(f, encoding=\"utf-8\").read(), f) for f in glob.glob(\"tools/common/*.py\")]"
+bash -n tools/common/pilog.sh

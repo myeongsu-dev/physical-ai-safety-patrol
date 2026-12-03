@@ -1,10 +1,13 @@
 """통합 시나리오 실행기. 서버를 띄운 PC에서 돌린다 (Pi·MechDog은 평소 프로그램 그대로).
 
-  python tools/integration-test/itest.py <시나리오> [--server http://localhost:8000] [--robot A] [--role A]
+  python tools/integration-test/itest.py <시나리오> [로봇=코스 ...] [--server http://localhost:8000]
+  예: itest.py patrol_line B=A C=B   (로봇을 안 주면 서버에 붙은 로봇 전부를 지금 코스로, 코스가 없으면 A)
   python tools/integration-test/itest.py --selfcheck
 
 시나리오는 scenarios/<이름>.py (이름만 줘도 됨) 또는 파일 경로. 사용법·시나리오 쓰는 법은 README.md.
-모든 단계는 PASS/FAIL로 남고, 하나라도 FAIL이면 그 자리에서 멈춘다. 어떻게 끝나든 로봇에 stop을 보낸다.
+로봇 대수는 정해 두지 않는다. 시나리오에 run_all(t)가 있으면 한 번 부르고(t.robots 전부를 다룸),
+run(t)만 있으면 로봇마다 t.robot · t.role을 바꿔 차례로 부른다.
+모든 단계는 PASS/FAIL로 남고, 하나라도 FAIL이면 그 자리에서 멈춘다. 어떻게 끝나든 시험한 로봇 모두에 stop을 보낸다.
 """
 import argparse
 import importlib.util
@@ -21,6 +24,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent / "common"))
+from fleet_client import pairs  # noqa: E402
 
 
 class Stop(Exception):
@@ -30,8 +35,10 @@ class Stop(Exception):
 class Test:
     """시나리오가 받는 t. 서버 HTTP로 명령하고, 대시보드와 같은 /ws로 상황을 본다."""
 
-    def __init__(self, server, robot="A", role="A", answers=None, out=print, admin_password=None):
-        self.server, self.robot, self.role = server.rstrip("/"), robot, role
+    def __init__(self, server, robots=None, answers=None, out=print, admin_password=None):
+        self.server = server.rstrip("/")
+        self.robots = list(robots or [])   # [(로봇, 코스)]. 비면 run이 서버에 붙은 로봇 전부로 채움
+        self.robot, self.role = self.robots[0] if self.robots else (None, None)   # 지금 시험 중인 로봇
         self.admin_password = admin_password  # 서버 관리자 잠금이 켜져 있으면 X-Admin-Password로 붙임
         self.answers = answers  # 셀프 체크용: 사람 답을 미리 줌
         self.out = out
@@ -41,6 +48,8 @@ class Test:
 
     # ---------- 기록 ----------
     def _record(self, name, ok, detail=""):
+        if len(self.robots) > 1 and self.robot:
+            name = "%s: %s" % (self.robot, name)
         self.results.append((name, "PASS" if ok else "FAIL", detail))
         self.out("  [%s] %s  %s" % ("PASS" if ok else "FAIL", name, detail))
         if not ok:
@@ -152,28 +161,39 @@ def commit():
 def run(mod, t):
     """시나리오 하나를 돌리고 결과 표를 찍는다. 전부 PASS면 0"""
     title = (mod.__doc__ or mod.__name__).strip().splitlines()[0]
-    t.out("시나리오: %s\n서버 %s · 로봇 %s · 역할 %s\n" % (title, t.server, t.robot, t.role))
+    t.out("시나리오: %s\n서버 %s\n" % (title, t.server))
     end = ""
     try:
         t.do("대시보드 피드 연결 (WebSocket /ws)", t.watch)
-        mod.run(t)
+        if not t.robots:   # 로봇을 안 줌: 서버에 붙은 로봇 전부, 코스는 지금 코스(없으면 A)
+            t.robots = [(r["robot"], r.get("role") or "A") for r in t.http("GET", "/status")["robots"] if r.get("online")]
+            t._record("시험할 로봇 (서버에 붙은 로봇)", bool(t.robots), " ".join("%s=%s" % p for p in t.robots) or "없음")
+        t.out("로봇: %s\n" % " ".join("%s=%s" % p for p in t.robots))
+        if hasattr(mod, "run_all"):
+            t.robot, t.role = t.robots[0]
+            mod.run_all(t)
+        else:
+            for t.robot, t.role in t.robots:
+                mod.run(t)
     except Stop:
         end = "FAIL에서 멈춤, 이후 단계는 안 함"
     except KeyboardInterrupt:
         t.results.append(("(중단)", "FAIL", "Ctrl-C"))
         end = "Ctrl-C로 멈춤"
     finally:
-        try:  # 안전: 어떻게 끝나든 로봇을 세움
-            t.cmd("stop")
-        except Exception as e:
-            t.out("  경고: 끝 정지 명령 실패 (%s). 로봇을 직접 세우세요" % e)
+        for robot, _ in t.robots:   # 안전: 어떻게 끝나든 시험한 로봇을 모두 세움
+            try:
+                t.cmd("stop", robot)
+            except Exception as e:
+                t.out("  경고: %s 끝 정지 명령 실패 (%s). 로봇을 직접 세우세요" % (robot, e))
         if t.ws:
             t.ws.close()
     ok = bool(t.results) and all(r[1] == "PASS" for r in t.results) and not end
     t.out("\n## 통합 시나리오: %s\n" % title)
     t.out("- 결과: **%s** (%d단계 중 PASS %d)%s" % ("PASS" if ok else "FAIL", len(t.results),
                                               sum(r[1] == "PASS" for r in t.results), " · " + end if end else ""))
-    t.out("- 시각 %s · 커밋 %s · 로봇 %s\n" % (time.strftime("%Y-%m-%d %H:%M"), commit(), t.robot))
+    t.out("- 시각 %s · 커밋 %s · 로봇 %s\n" % (time.strftime("%Y-%m-%d %H:%M"), commit(),
+                                         " ".join("%s=%s" % p for p in t.robots) or "없음"))
     t.out("| # | 단계 | 결과 | 내용 |\n|---|---|---|---|")
     for i, (name, res, detail) in enumerate(t.results, 1):
         t.out("| %d | %s | %s | %s |" % (i, name, res, detail.replace("|", "/")))
@@ -223,6 +243,7 @@ def selfcheck():
     try:
         t = Test(url, answers=["y"] * 20, out=drop_wifi)
         assert run(load("patrol_line"), t) == 0, t.results
+        assert t.robots == [("A", "A")], t.robots          # 로봇을 안 주면 서버에 붙은 로봇 전부
         assert ("끊김 표시 (서버 → 대시보드)", "PASS") in [r[:2] for r in t.results], t.results
         assert srv.sent[-1] == ("potent/A/cmd", {"cmd": "stop"})
         pi["obey"] = False  # Pi가 순찰 명령을 안 따름 → 순찰 상태에서 FAIL, 그 뒤 단계 없음, 끝에 stop
@@ -234,9 +255,9 @@ def selfcheck():
         t = Test(url, answers=["y", "n"], out=quiet)
         assert run(load("patrol_line"), t) == 1 and t.results[-1][1] == "FAIL"
         srv.admin_password = "pw1234"  # 관리자 잠금: 비밀번호가 맞을 때만 명령이 들어감
-        t = Test(url, out=quiet, admin_password="pw1234")
+        t = Test(url, [("A", "A")], out=quiet, admin_password="pw1234")
         t.do("명령 (비밀번호 맞음)", lambda: t.cmd("stop"))
-        t = Test(url, out=quiet)
+        t = Test(url, [("A", "A")], out=quiet)
         try:
             t.do("명령 (비밀번호 없음)", lambda: t.cmd("stop"))
         except Stop:
@@ -256,10 +277,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("scenario", nargs="?", help="scenarios/ 안의 이름 또는 .py 경로")
     ap.add_argument("--server", default="http://localhost:8000")
-    ap.add_argument("--robot", default="A", help="시험할 로봇 이름 (.env의 ROBOT_ID)")
-    ap.add_argument("--role", default="A", help="순찰 역할 (A 바깥 · B 안쪽)")
+    ap.add_argument("robots", nargs="*", help="로봇=코스 (예: B=A C=B). 안 주면 서버에 붙은 로봇 전부")
     ap.add_argument("--selfcheck", action="store_true")
-    a = ap.parse_args()
+    a = ap.parse_intermixed_args()
+    try:
+        robots = [(r, role or "A") for r, role in pairs(a.robots)]
+    except ValueError as e:
+        ap.error(str(e))
     if a.selfcheck:
         return selfcheck()
     if not a.scenario:
@@ -270,7 +294,7 @@ def main():
         load_dotenv(ROOT / ".env")
     except ImportError:
         pass
-    return run(load(a.scenario), Test(a.server, a.robot, a.role, admin_password=os.getenv("ADMIN_PASSWORD")))
+    return run(load(a.scenario), Test(a.server, robots, admin_password=os.getenv("ADMIN_PASSWORD")))
 
 
 if __name__ == "__main__":
