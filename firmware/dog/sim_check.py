@@ -185,9 +185,9 @@ fresh(); assert run(60, 60)[1] > 0                    # 왼쪽: 왼쪽으로
 fresh(); assert run(98, 90, 80)[1] < 0               # 곧은 선이 몸에 비스듬히 오른쪽으로 뻗음: 선 방향(오른쪽)으로 돎
 # 곡선: 아래 칸이 선 위, 몸은 같은 중심 원 (위 x는 그 기하로 계산한 값). 반지름 100 cm 오른쪽 → 걸으며 조향 약 -16
 fresh(); m = run(121, 98, 80); assert m[0] == 50 and -20 < m[1] < -10, m
-# 반지름 30 cm 오른쪽 (위 칸은 화면 밖): 필요한 도는 속도 약 15°/s → 최대 조향 40이면 걸으며 약 -35
-fresh(40); m = run(-1, 158, 80); assert m[0] == 50 and -40 <= m[1] <= -30, m
-fresh(40); m = run(-1, 2, 80); assert m[0] == 50 and 30 <= m[1] <= 40, m   # 왼쪽도 같게
+# 반지름 30 cm 오른쪽 (위 칸은 화면 밖): 필요한 도는 속도 약 15°/s → 최대 조향 40이면 걸으며 약 -35, 급한 곡선이라 보폭은 SLOW_STRIDE
+fresh(40); m = run(-1, 158, 80); assert m[0] == dt.SLOW_STRIDE and -40 <= m[1] <= -30, m
+fresh(40); m = run(-1, 2, 80); assert m[0] == dt.SLOW_STRIDE and 30 <= m[1] <= 40, m   # 왼쪽도 같게
 # 최대 조향 25(초당 약 9.5°)로는 못 도니 보폭 30 · 조향 40으로 돎, 곡선이 풀리면 다시 걸음
 fresh(25); assert run(-1, 158, 80) == (30, -40)
 assert run(80, 80)[0] == 50
@@ -314,7 +314,7 @@ assert rfollow(phi=-40, a=1.0, n=12, bot=26.0)[1] == -dt.SEARCH_ANGLE and dt.st[
 assert rfollow(phi=-40, a=25.0, n=12)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
 # 찾는 중: 비스듬히 지나가는 선(가로지름)은 지나치고, 선 방향에 가까운 선은 반대쪽이어도 받음
 assert rfollow(phi=70, a=-3, n=40)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
-m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] == 50, m
+m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] in (50, dt.SLOW_STRIDE), m   # 다시 걸음 (급하면 보폭을 줄임)
 fresh(40)
 for _ in range(25):
     rfollow(seen=False, fit=False, n=0, bx=255)

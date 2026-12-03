@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.28.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.29.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -502,6 +502,8 @@ TURN_TABLE = ((0, 0.0), (10, 1.9), (20, 6.2), (30, 12.7), (40, 17.3))
 # 들어갈 때는 최대의 100%, 나올 때는 70% 밑 (경계에서 왔다 갔다 하지 않게)
 PIVOT = (30, 40)
 PIVOT_OUT = 0.7
+SLOW_FRAC = 0.5    # 필요한 도는 속도가 최대 조향의 이 비율을 넘으면(곡선) 보폭을 SLOW_STRIDE로 줄임 (12/03 실기: 보폭 50 그대로 모서리를 지나쳐 선을 놓침)
+SLOW_STRIDE = 30
 # 위 구역 띠가 화면 옆 끝에 닿을 때 제자리로 돌던 것(1.18.0)은 뺌: 아래 칸이 회전 중심보다 약 17 cm 앞이라 제자리 10°에 시야가
 # 옆으로 약 3 cm 쓸려(아래 칸 시야 ±2.5 cm) 오히려 선을 밀어내 첫 U자에서 놓침(2026-11-27 D2). 1.17 동작으로 되돌림
 # 걸을 때 머리(카메라)가 걸음마다 좌우로 흔들림(T15: 약 0.7초 주기, 선 x 가운데 ±15칸 · 먼 ±20칸) → 한 걸음 동안의 평균으로 꺾음
@@ -713,7 +715,7 @@ def tick_follow(stride, amax):
         dog.move(PIVOT[0], a)
         return
     st["steer"] = a = int(round(clamp(steer_for(rate), amax)))
-    dog.move(stride, a)
+    dog.move(stride if abs(rate) < SLOW_FRAC * top else min(stride, SLOW_STRIDE), a)
 
 
 def rows_ok(rs):

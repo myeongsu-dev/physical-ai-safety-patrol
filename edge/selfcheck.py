@@ -301,6 +301,19 @@ def check_agent(spool):
     dog.inject("E", 9, "color", config.DOCK_MARKER)
     run(ag, clock, 0.2)
     assert ag.turn["name"] == route.map_config.DOCK_TURN and ag.dock_phase == "out"
+    # 도크에서 나가는 15의 꺾기: DOCK_OUT_MIN_DEG 전에 가운데 온 선(도크 사각형 선)은 안 받고 더 돎
+    d = ag.turn["dir"]
+    dog.line, dog.yaw = 80.0, 0.0
+    run(ag, clock, config.DOCK_APPROACH_S + 0.3)
+    dog.line = -1.0
+    run(ag, clock, 0.3)
+    dog.line, dog.yaw = 80.0, d * 15.0
+    run(ag, clock, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag.turn is not None and ag.turn["gone"], ag.turn
+    dog.yaw = d * (config.DOCK_OUT_MIN_DEG + 5)
+    run(ag, clock, config.TURN_LINE_HOLD_S + 0.3)
+    assert ag.turn is None and ag.status == "patrol"
+    dog.line, dog.yaw = 80.0, 0.0
     ag.turn = None
     dog.inject("E", 10, "color", 12)
     run(ag, clock, 0.2)

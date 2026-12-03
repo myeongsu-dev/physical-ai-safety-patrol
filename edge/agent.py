@@ -365,7 +365,9 @@ class Agent:
         if not t["gone"] and (x < 0 or edge or jump):
             t["gone"] = True
             log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
-        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF:
+        # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
+        early = self.dock_phase == "out" and turned is not None and turned < config.DOCK_OUT_MIN_DEG
+        if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early:
             if t["cs"] is None:
                 t["cs"] = now
             elif now - t["cs"] >= config.TURN_LINE_HOLD_S:
