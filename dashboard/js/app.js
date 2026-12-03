@@ -2,7 +2,7 @@
 // 지도: 바탕(구역, 통로, 마커, 비상구, 충전 스테이션) 위에 화재 위치, 대피 화살표, (관리자 화면) 로봇 위치를 얹는다.
 
 import {
-  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, startResync, finishResync, markerAlertText, helmetLog, linkAlertList, linkAlertText,
+  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, startResync, finishResync, cancelResync, markerAlertText, helmetLog, linkAlertList, linkAlertText,
 } from "./store.js";
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
@@ -63,7 +63,10 @@ const FIRE_REPEAT_MS = 3000;
 // 화면을 연 직후 서버가 보내는 첫 묶음(이미 있던 경보)은 새 경보로 치지 않는다
 const SNAPSHOT_MS = 500;
 // 다시 붙은 뒤 이만큼 받은 경보를 첫 묶음으로 본다 (서버는 붙자마자 한꺼번에 보냄)
+// 서버가 첫 묶음의 끝을 알려 주지 않아서 시간으로 끊는다. 이보다 늦게 온 열린 경보는 잠깐 지워졌다가 오면 다시 생긴다
+// (이미 본 경보라 팝업 · 경보음은 다시 안 남)
 const RESYNC_MS = 1500;
+let resyncTimer = null;
 
 // 배터리: 25% 이하면 충전 스테이션으로 복귀, 15% 이하면 그 자리에 멈춤 (server/map_config.py)
 const BATTERY_RETURN = 25;
@@ -278,8 +281,10 @@ function stopReason(robot, stop) {
 // 브라우저가 click을 내지 않아 버튼이 안 먹는다. 그래서
 //   - 내용이 같으면 다시 넣지 않고
 //   - 카드 위를 누르고 있는 동안은 미뤘다가 손을 떼면 그린다
+//   - 창 밖에서 손을 떼는 등 pointerup이 안 와도 PRESS_MAX_MS가 지나면 미루지 않는다 (카드가 멈춘 채로 남지 않게)
 let robotsHtml = "";
-const press = { robots: false };
+const PRESS_MAX_MS = 1500;
+const press = { robots: false, at: 0 }; // at: 누른 시각(ms)
 // 진단 정보(버전, Pi 값, 아직 없는 장치, 디버그 링크)를 펼쳐 둔 로봇. 카드를 다시 그려도 유지한다
 const diagOpen = new Set();
 
@@ -342,7 +347,9 @@ function renderRobots(s, serverOpen, now) {
       </li>`;
     })
     .join("");
-  if (html === robotsHtml || press.robots) return;
+  const held = press.robots && now - press.at < PRESS_MAX_MS;
+  if (press.robots && !held) press.robots = false;
+  if (html === robotsHtml || held) return;
   robotsHtml = html;
   document.getElementById("robot-list").innerHTML = html;
 }
@@ -1518,7 +1525,10 @@ document.addEventListener("click", onClick);
 // 불꽃 감지 · 대피 소리는 경보음을 꺼 둬도 나야 하므로, 화면을 누르거나 키를 칠 때마다 소리 장치를 깨워 둔다
 document.addEventListener("pointerdown", (ev) => {
   alarm.unlock();
-  if (ev?.target?.closest?.("#robot-list")) press.robots = true;
+  if (ev?.target?.closest?.("#robot-list")) {
+    press.robots = true;
+    press.at = Date.now();
+  }
 });
 // 손을 떼면(click보다 먼저) 미뤄 둔 카드를 그린다. click은 그 뒤 같은 버튼 자리에서 나므로, 바로 그리지 않고 한 번 미룬다
 for (const type of ["pointerup", "pointercancel"]) {
@@ -1554,14 +1564,19 @@ const conn = connect({
   },
   onStatus: (status) => {
     setServer(store, status);
-    // 다시 붙으면 서버가 보내는 첫 묶음으로 열린 경보 · 사람 호출을 맞춘다 (끊긴 사이 해제된 것 지움)
+    // 다시 붙으면 서버가 보내는 첫 묶음으로 열린 경보 · 사람 호출을 맞춘다 (끊긴 사이 해제된 것 지움).
+    // 타이머는 하나만: RESYNC_MS 안에 끊기면 맞추기를 그만두고, 다시 붙으면 새로 시작한다
+    // (앞 연결의 타이머가 뒤 연결의 맞추기를 일찍 끝내지 않게)
+    clearTimeout(resyncTimer);
+    resyncTimer = null;
     if (status === "open") {
       startResync(store);
-      setTimeout(() => {
+      resyncTimer = setTimeout(() => {
+        resyncTimer = null;
         finishResync(store);
         render();
       }, RESYNC_MS);
-    }
+    } else cancelResync(store);
     if (status === "open" && alertState.openedAt == null) alertState.openedAt = Date.now();
     // 관리자 화면: 서버에 붙을 때마다(다시 붙을 때도) 지난 경보 첫 쪽을 다시 받아 끊긴 동안 해제된 것까지 맞춘다
     if (status === "open" && admin && past.status !== "none") loadPast();

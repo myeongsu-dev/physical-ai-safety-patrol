@@ -114,6 +114,10 @@ export function apply(store, msg, now = Date.now()) {
 export function startResync(store) {
   store.resync = { events: new Set(), links: new Set() };
 }
+// 맞추는 중에 다시 끊기면 그만둔다 (받은 것이 덜 와서 열린 경보를 지울 수 있음)
+export function cancelResync(store) {
+  store.resync = null;
+}
 export function finishResync(store) {
   const r = store.resync;
   if (!r) return;

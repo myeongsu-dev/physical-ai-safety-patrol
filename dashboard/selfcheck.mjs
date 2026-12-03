@@ -1465,7 +1465,7 @@ class FakeAudioContext {
 
 // ---------- 다시 붙으면 끊긴 사이 해제된 경보 · 사람 호출을 지움 (첫 묶음에 없으면) ----------
 {
-  const { createStore, apply, startResync, finishResync } = await import("./js/store.js");
+  const { createStore, apply, startResync, finishResync, cancelResync } = await import("./js/store.js");
   const st = createStore();
   apply(st, { kind: "event", id: 1, type: "obstacle", checked: false });
   apply(st, { kind: "event", id: 2, type: "obstacle", checked: false });
@@ -1477,6 +1477,11 @@ class FakeAudioContext {
   finishResync(st);
   assert.deepEqual([...st.events.keys()].sort(), [2, 3]);
   assert.deepEqual(st.linkAlerts, {});
+  // 맞추는 중 다시 끊기면 그만둠: 그 뒤 finishResync가 불려도 아무것도 안 지움
+  startResync(st);
+  cancelResync(st);
+  finishResync(st);
+  assert.deepEqual([...st.events.keys()].sort(), [2, 3]);
 
   const app = await bootApp("?fake&admin", "resync");
   const { el, fake } = app;
@@ -1498,6 +1503,9 @@ class FakeAudioContext {
 {
   const app = await bootApp("?fake&admin", "card-press");
   const { el, fake } = app;
+  fake.robots.A.marker = 6;
+  fake.halt("A", "stop"); // 세워 둬야 tick에 배터리가 줄지 않아 시험 값이 그대로
+  await tickWait();
   const before = el("robot-list").innerHTML;
   app.pointer({ target: { closest: (sel) => (sel === "#robot-list" ? {} : null) } });
   fake.robots.A.battery = 12; // 카드 내용이 바뀌는 state
@@ -1508,6 +1516,16 @@ class FakeAudioContext {
   await tickWait(5);
   assert.notEqual(el("robot-list").innerHTML, before, "손을 떼면 그림");
   assert.match(el("robot-list").innerHTML, /배터리 12%/);
+  // pointerup이 안 와도(창 밖에서 손을 뗌) 1.5초가 지나면 다시 그림
+  app.pointer({ target: { closest: (sel) => (sel === "#robot-list" ? {} : null) } });
+  fake.robots.A.battery = 11;
+  fake.tick();
+  await tickWait();
+  assert.match(el("robot-list").innerHTML, /배터리 12%/, "누른 직후는 미룸");
+  await tickWait(1600);
+  fake.tick();
+  await tickWait();
+  assert.match(el("robot-list").innerHTML, /배터리 11%/, "1.5초 지나면 pointerup 없이도 그림");
   app.stop();
 }
 
