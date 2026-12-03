@@ -558,7 +558,7 @@ async function bootApp(search, tag, { login } = {}) {
   globalThis.fake.fire("A"); // 아래 지도 확인은 대피 중 그대로
   // 지도: 마커 전부, 구역 5개, 경보·로봇 표시는 없음
   const svg = el("map").innerHTML;
-  assert.equal(el("map").viewBox, "40 40 1920 1330");
+  assert.equal(el("map").viewBox, "40 40 1920 1560");
   for (const n of Object.keys(MARKERS)) assert.ok(svg.includes(`>${n}</text>`), `지도에 마커 ${n} 없음`);
   assert.deepEqual(Object.keys(MARKER_POS), Object.keys(MARKERS), "지도 그림(map.js)과 지도 데이터(mapdata.js)의 마커가 같음");
   for (const z of ["A1", "A2", "A3", "B1", "B2"]) assert.ok(svg.includes(`>${z}</text>`), `지도에 구역 ${z} 없음`);
@@ -938,14 +938,14 @@ class FakeAudioContext {
   app.stop();
 }
 
-// ---------- 지도 "화재" 글자 자리: 기본은 원 아래, 아래가 벽이면 오른쪽, 충전 스테이션이면 왼쪽 ----------
+// ---------- 지도 "화재" 글자 자리: 기본은 원 아래, 아래가 벽이면 오른쪽, 충전 고리 입구면 고리 안쪽 ----------
 {
   const { fireLayer } = await import("./js/map.js");
   // 글자가 지도 폭에 맞춰 커져도 원에서 멀어지는 쪽으로 자라게 기준선을 잡는다 (아래: hanging, 옆: central)
   const at = (m) => fireLayer(m).match(/x="(\d+)" y="(\d+)" text-anchor="(\w+)" dominant-baseline="(\w+)"[^>]*>화재/).slice(1).join(" ");
   assert.equal(at(7), "1000 633 middle hanging", "원 아래 (위는 로봇 표시 자리)");
   assert.equal(at(12), "1000 970 middle hanging");
-  assert.equal(at(15), "1080 1090 start central", "아래가 바깥벽이면 오른쪽");
+  assert.equal(at(15), "1000 1265 middle hanging", "벽 밖 충전 고리 입구면 고리 안쪽 아래");
 }
 
 // ---------- 불꽃 감지 팝업은 최우선 ----------
@@ -1315,11 +1315,11 @@ class FakeAudioContext {
 
   // 지도: 멈춘 로봇은 주황 테두리
   assert.ok(robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: true }]).includes("#ff9f1a"));
-  // 도크 줄에 선 로봇은 충전 스테이션 칸 안에 줄 순서대로 (1번째가 왼쪽 위)
+  // 도크 줄에 선 로봇은 충전 고리 위에 줄 순서대로 (1번째가 남동쪽 모서리)
   const dockSvg = robotLayer([{ name: "MD-2", marker: 15, online: true, dock: "queue", dockPos: 2 },
     { name: "MD-1", marker: 15, online: true, dock: "queue", dockPos: 1 }]);
   assert.equal((dockSvg.match(/robot-dock/g) ?? []).length, 2);
-  assert.ok(dockSvg.indexOf("MD-1") < dockSvg.indexOf("MD-2") && dockSvg.includes('x="935" y="1214"'));
+  assert.ok(dockSvg.indexOf("MD-1") < dockSvg.indexOf("MD-2") && dockSvg.includes('x="1290" y="1499"'));
   assert.ok(!robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: false }]).includes("#ff9f1a"));
 
   // 화면: 로봇 카드 "멈춤" + 현장 확인 필요, hold가 오면 이유. 안전 현황은 그대로
