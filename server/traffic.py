@@ -282,9 +282,12 @@ class Traffic:
         return [(robot, self._release_cmd(robot))]
 
     def reset(self):
-        """대피 시작 · 끝: 예약 · 기다림 · 한 줄 길을 모두 비움 (지금 마커는 기억)"""
+        """대피 시작 · 끝: 예약 · 기다림 · 한 줄 길을 모두 비움 (지금 마커는 기억).
+        하던 일(충전 복귀 dock · 출동 go와 목표)은 남김: 대피가 끝나 다시 출발할 때 같은 일로 보냄.
+        Pi도 guide 때 하던 일을 남겨 resume으로 돌아감 (#122). go를 지우면 Pi는 출동, 서버는 순찰 동선으로
+        예약해 어긋남 (12/03 검수 ④)"""
         self.reserved, self.waiting, self.lanes = {}, {}, {}
-        self.intent = {r: m for r, m in self.intent.items() if m.get("cmd") == "dock"}
+        self.intent = {r: m for r, m in self.intent.items() if m.get("cmd") in ("dock", "go")}
 
 
 if __name__ == "__main__":
@@ -492,4 +495,16 @@ if __name__ == "__main__":
     f.update_state("A", {"battery": 30}); f.update_state("B", {"battery": 90})
     assert t.rank("A") < t.rank("B")
     map_config.TIE_BREAK = saved
+    # 대피 시작 · 끝(reset): 충전 복귀(dock)와 출동(go) 목적은 남고, 다시 출발할 때 같은 명령(go는 목표 포함)으로 보냄
+    t = fresh(); f.roles.update({"A": "A", "B": "B", "C": "A"})
+    state(t, "A", 14, role="A", status="go"); state(t, "A", 13, role="A", status="go")
+    t.note_command("A", protocol.command("go", zone=5), own=False)
+    state(t, "B", 9, role="B", status="dock"); state(t, "B", 8, role="B", status="dock")
+    t.note_command("B", protocol.command("dock"), own=False)
+    state(t, "C", 2, role="A"); state(t, "C", 3, role="A")
+    t.reset()
+    assert t.kind("A") == "go" and t.kind("B") == "dock" and t.kind("C") == "patrol", t.intent
+    assert t._release_cmd("A") == {"cmd": "go", "zone": 5} and t._release_cmd("B") == {"cmd": "dock"}
+    assert t._release_cmd("C") == {"cmd": "resume"}
+    assert t.busy() == {"A", "B"}                       # 자동 출발 대상에서도 계속 빠짐
     print("traffic ok: 우선순위", map_config.PRIORITY, "· 동시", map_config.TIE_WINDOW_S, "초 · 한 줄 길", map_config.SINGLE_LANES)
