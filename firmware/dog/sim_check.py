@@ -346,12 +346,12 @@ fresh(40); rrun(n=10)
 for _ in range(3):
     rfollow(corner=-1, cl=True, cd=20.0)
 assert dt.st["corner"] is not None
-for _ in range(140):                                                                   # 2.8초 > CORNER_MEM_MS
+for _ in range(185):                                                                   # 3.7초 > CORNER_MEM_MS
     m = rfollow()
 assert dt.st["corner"] is None and m == (50, 0), (dt.st["corner"], m)
 fresh(40); rrun(n=10)
 for _ in range(3):
-    rfollow(corner=1, cl=True, cd=30.0)
+    rfollow(corner=1, cl=True, cd=35.0)
 assert dt.st["corner"] is None                                                         # 아직 멀면(CORNER_D 밖) 안 셈
 dt.st["marker_t"] = dt.now()
 for _ in range(3):

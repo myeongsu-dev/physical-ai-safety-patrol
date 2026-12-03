@@ -32,6 +32,7 @@ static const int BRANCH_MIN_ROWS = 4;  // 가지로 볼 최소 줄 수
 // 꺾이는 것 (CORNER_*). 막대 위로 선이 안 이어지고 화면에 막대 위가 CORNER_TOP_ROWS줄 넘게 보이면 L자로 확정 (이어지는 선이 화면 밖일 수 있어서)
 static const float CORNER_W = 1.6f;    // 막대 줄: 폭이 테이프 폭(tw)의 이 배 넘음 (화면 폭이 아래에서 약 4.4 cm라 막대는 몇 cm만 보임)
 static const float CORNER_EXT = 1.3f;  // 막대가 선 가운데에서 tw의 이 배 넘게 뻗은 쪽 (보통 선은 0.5배)
+static const float CORNER_CLIP = 0.85f; // 화면 옆 끝에 닿아 잘린 막대: 선 가운데에서 끝까지 이 배 넘으면 그쪽으로 뻗은 것
 static const int CORNER_ROWS = 2;     // 막대로 볼 최소 줄 수
 static const int CORNER_TOP_ROWS = 6;
 
@@ -220,7 +221,7 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
     float w = (r.rb[y] - r.ra[y] + 1) * tb.k[y];
     bool eL = r.ra[y] <= 1, eR = r.rb[y] >= SW - 2;
     if (w > FLAT_CM || (eL && eR)) flat++;
-    if (w > 2.5f * tw && (eL != eR)) {   // 한쪽 끝까지 넓어진 줄: 선에 붙은 가지 (가지가 붙으면 가운데가 쏠려 기울기로 넓히지 않음)
+    if (w > 1.6f * tw && (eL != eR)) {   // 한쪽 끝까지 넓어진 줄: 선에 붙은 가지 (2.6 cm 테이프에서 화면 절반 폭이 좁아 2.5배는 못 넘음, 12/04 실기)
       if (eL) { left++; if (!nearL || tb.d[y] < nearL) nearL = tb.d[y]; }
       else { right++; if (!nearR || tb.d[y] < nearR) nearR = tb.d[y]; }
     }
@@ -276,15 +277,20 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
   {
     int lastY = -1, nNorm = 0, b0 = -1, b1 = -1, above = 0, contN = 0;
     float lastC = 0, slope = 0, L = 0, R = 0, lcBar = 0;
+    bool hitL = false, hitR = false;
     for (int y = SH - 1; y >= 0; y--) {
       if (r.ra[y] == 255 || tb.d[y] <= 0) continue;
       float w = (r.rb[y] - r.ra[y] + 1) * tb.k[y], c = (r.ra[y] + r.rb[y]) * 0.5f;
       bool eL = r.ra[y] <= 1, eR = r.rb[y] >= SW - 2;
       if (w < 0.5f * tw) continue;   // 테이프보다 한참 좁은 조각(얼룩 · 잡음)은 선 가운데를 끌지 않게
-      if (w <= CORNER_W * tw) {
-        if (b0 >= 0) {   // 막대 위 보통 줄 3줄: 선 가운데(테이프 폭 0.7배 안)에 2줄 넘으면 선이 이어짐. 막대 안 한 줄 흠은 넘김
-          if (fabsf(c - (lastC + slope * (lastY - y))) * tb.k[y] < 0.7f * tw) contN++;
-          if (++above >= 3) break;
+      float lc = lastY >= 0 ? lastC + slope * (lastY - y) : c;
+      float l = (lc - r.ra[y]) * tb.k[y], rr = (r.rb[y] - lc) * tb.k[y];
+      bool clipL = nNorm >= 3 && eL && l > CORNER_CLIP * tw;
+      bool clipR = nNorm >= 3 && eR && rr > CORNER_CLIP * tw;
+      if (w <= CORNER_W * tw && !clipL && !clipR) {
+        if (b0 >= 0) {   // 막대 위 보통 줄: 비스듬한 L자 윗변(2~3줄)은 넘기고, 4줄 이상 선 가운데로 이어져야 십자·ㅏ자
+          if (fabsf(c - lc) * tb.k[y] < 0.7f * tw) contN++;
+          if (++above >= 6) break;
           continue;
         }
         if (!eL && !eR) {
@@ -294,17 +300,17 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
         continue;
       }
       if (nNorm < 3) break;   // 막대 아래로 따라온 선이 없음 (막대 위에 서 있거나 가로지르는 선만)
-      float lc = lastC + slope * (lastY - y);
       if (b0 < 0) { b0 = y; lcBar = lc; }
       b1 = y; above = contN = 0;
-      float l = (lc - r.ra[y]) * tb.k[y], rr = (r.rb[y] - lc) * tb.k[y];
       if (l > L) { L = l; r.cxl = r.ra[y]; }
       if (rr > R) { R = rr; r.cxr = r.rb[y]; }
+      if (clipL) hitL = true;
+      if (clipR) hitR = true;
     }
-    bool lf = L > CORNER_EXT * tw, rt = R > CORNER_EXT * tw;
+    bool lf = L > CORNER_EXT * tw || hitL, rt = R > CORNER_EXT * tw || hitR;
     if (b0 >= 0 && b0 - b1 + 1 >= CORNER_ROWS && (lf || rt)) {
       r.corner = lf && rt ? 2 : lf ? -1 : 1;
-      r.cornerL = r.corner != 2 && contN < 2 && b1 >= CORNER_TOP_ROWS;
+      r.cornerL = r.corner != 2 && contN < 4 && b1 >= CORNER_TOP_ROWS;
       r.cornerD = tb.d[b0];
       r.cy0 = b0; r.cy1 = b1; r.cx = (uint8_t)(lcBar < 0 ? 0 : lcBar > SW - 1 ? SW - 1 : lcBar);
       if (!lf) r.cxl = 255;

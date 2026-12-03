@@ -570,10 +570,10 @@ TURN_OFF_OUT = 2.5
 # (1.32.0 선제 강제 회전은 판 끝 테이프 벌어짐을 L자로 오판해 직선 중 121° 돌았음, 12/04 실기).
 # 한쪽으로만 꺾이고 막대 위로 선이 안 이어지는 모서리가 앞 CORNER_D cm 안에 새 장 CORNER_FRAMES장 연속 같은 쪽으로 보이면
 # 그 방향을 CORNER_MEM_MS 동안 기억해 두고, 실제로 선이 끊겼을 때(search) 그쪽으로 돌며 찾음. 마커 직후(CORNER_MARKER_MS)는 안 함
-CORNER_D = 21.0       # 실측으로 맞춤
+CORNER_D = 32.0       # 화면 위쪽(약 28~30 cm)에서 보인 모서리 방향도 기억 (선제 회전 없이 방향만 기억하므로 넉넉히)
 CORNER_FRAMES = 3
 CORNER_MARKER_MS = 4000
-CORNER_MEM_MS = 2500
+CORNER_MEM_MS = 3500
 
 
 def interp(table, x):
