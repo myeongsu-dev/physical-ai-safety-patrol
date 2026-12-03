@@ -2,7 +2,9 @@
 
 - 포트는 DTR·RTS를 끈 채 연다 (보드가 다시 켜지지 않게)
 - 받은 줄은 protocol.parse_dog로 나눠 inbox(queue)에 ["E", t, "stop", "13.0"] 처럼 쌓는다
-- 마지막으로 보낸 지 HEARTBEAT_S가 지나면 HEARTBEAT_CMD를 보내 보드의 2초 감시를 막는다
+- 마지막으로 보낸 지 HEARTBEAT_S가 지나면 HEARTBEAT_CMD를 보내 보드의 2초 감시를 막는다.
+  단 agent 메인 반복이 MAIN_STALL_S 넘게 멈췄으면 보내지 않는다 (판단이 멈춘 채 보드만 계속 걷지 않게)
+- 쓰기는 DOG_WRITE_TIMEOUT_S까지만 기다린다 (USB가 막혀도 정지 명령이 늦지 않게, 넘으면 끊고 다시 엶)
 - 케이블이 빠지면 2초마다 다시 연다
 """
 import collections
@@ -135,6 +137,18 @@ class DogLink:
         self._last_tx = 0.0
         self._closing = threading.Event()
         self.d_gap = DGap()     # health.board.d_gap_ms
+        self.main_beat = None   # agent 메인 반복이 마지막으로 돈 시각 (None: 아직 안 돎 → heartbeat를 막지 않음)
+        self.hb_paused = 0      # 메인 반복이 멈춰 heartbeat를 끊은 횟수
+
+    def beat(self):
+        """agent 메인 반복이 한 번 돌 때마다 부름. 이게 MAIN_STALL_S 넘게 없으면 heartbeat를 끊어 보드가 2초 감시로 멈춤"""
+        self.main_beat = time.monotonic()
+
+    def main_stalled(self, now=None):
+        if self.main_beat is None or config.MAIN_STALL_S <= 0:
+            return False
+        now = time.monotonic() if now is None else now
+        return now - self.main_beat > config.MAIN_STALL_S
 
     @property
     def connected(self):
@@ -146,16 +160,18 @@ class DogLink:
         threading.Thread(target=self._hb_loop, name="dog-hb", daemon=True).start()
 
     def _try_open(self):
-        import serial
-
-        if self.want in ports.AUTO:  # 다시 꽂으면 자리가 바뀔 수 있어 열 때마다 찾음 (같은 장치 목록이면 다시 열어 보지 않음)
-            self.port = ports.find()["dog"]
-            if not self.port:
-                log.warning("보드 포트를 못 찾음 (CMD|V|에 답하는 CH340 없음, python -m edge.hwcheck ports)")
-                return
+        """포트 열기. 실패해도 예외를 내지 않음 (dog-rx 스레드가 2초 뒤 다시 부름)"""
         try:
+            import serial
+
+            if self.want in ports.AUTO:  # 다시 꽂으면 자리가 바뀔 수 있어 열 때마다 찾음 (같은 장치 목록이면 다시 열어 보지 않음)
+                self.port = ports.find()["dog"]
+                if not self.port:
+                    log.warning("보드 포트를 못 찾음 (CMD|V|에 답하는 CH340 없음, python -m edge.hwcheck ports)")
+                    return
             s = serial.Serial()
             s.port, s.baudrate, s.timeout = self.port, self.baud, 0.2
+            s.write_timeout = config.DOG_WRITE_TIMEOUT_S  # USB가 막혀도 send가 이 이상 붙잡히지 않게 (넘으면 끊고 다시 엶)
             # 보드가 리셋되지 않게: Windows는 열기 전에 DTR·RTS를 끄고, Linux는 커널이 켠 그대로 둔다(하나씩 끄면 리셋)
             if sys.platform == "win32":
                 s.dtr = s.rts = False
@@ -204,28 +220,53 @@ class DogLink:
 
     def _rx_loop(self):
         while not self._closing.is_set():
-            if not self.ser:
-                time.sleep(2)
-                self._try_open()
-                continue
             try:
-                raw = self.ser.readline()
-            except Exception as e:
-                log.warning("보드 읽기 실패: %s", e)
+                self._rx_once()
+            except Exception:   # 어떤 예외에도 스레드가 죽지 않게 (죽으면 다시 열기·받기가 영영 멈춤)
+                log.exception("보드 받기 반복 오류 → 2초 뒤 다시")
                 self._drop()
-                continue
-            if raw:
-                parts = protocol.parse_dog(raw)
-                if parts:
-                    if parts[0] == "D":
-                        self.d_gap.note()
-                    self.inbox.put(parts)
+                time.sleep(2)
+
+    def _rx_once(self):
+        if not self.ser:
+            time.sleep(2)
+            self._try_open()
+            return
+        try:
+            raw = self.ser.readline()
+        except Exception as e:
+            log.warning("보드 읽기 실패: %s", e)
+            self._drop()
+            return
+        if raw:
+            parts = protocol.parse_dog(raw)
+            if parts:
+                if parts[0] == "D":
+                    self.d_gap.note()
+                self.inbox.put(parts)
 
     def _hb_loop(self):
+        paused = False
         while not self._closing.is_set():
-            if self.ser and time.monotonic() - self._last_tx > config.HEARTBEAT_S:
-                self.send(config.HEARTBEAT_CMD)
+            try:
+                paused = self._hb_once(paused)
+            except Exception:
+                log.exception("heartbeat 반복 오류")
             time.sleep(0.2)
+
+    def _hb_once(self, paused, now=None):
+        """heartbeat 한 번 판단. 돌려주는 값: 메인 반복 멈춤으로 끊고 있는지"""
+        now = time.monotonic() if now is None else now
+        if self.main_stalled(now):
+            if not paused:
+                self.hb_paused += 1
+                log.warning("메인 반복이 %.1f초 멈춤 → heartbeat 끊음 (보드가 2초 감시로 멈춤)", now - self.main_beat)
+            return True
+        if paused:
+            log.warning("메인 반복 다시 돎 → heartbeat 다시 보냄")
+        if self.ser and now - self._last_tx > config.HEARTBEAT_S:
+            self.send(config.HEARTBEAT_CMD)
+        return False
 
 
 class FakeDog:
@@ -255,6 +296,10 @@ class FakeDog:
         self._t0 = time.monotonic()
         self._closing = threading.Event()
         self.d_gap = DGap()
+        self.beats = 0          # agent 메인 반복이 beat()를 부른 횟수 (시험용)
+
+    def beat(self):
+        self.beats += 1
 
     def open(self, stream=True):
         if stream and self.auto_stream:

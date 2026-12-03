@@ -40,7 +40,9 @@ CAM_BAUD = _get("CAM_BAUD", 2000000, _int)      # USB CDC라 실제 속도와는
 DOCK_MARKER = _get("DOCK_MARKER", 15, _int)     # 도크 출입구 마커 (server/map_config.DOCK_MARKER와 같게). dock이면 여기서 사각형으로 들어감
 DOCK_TURN = _get("DOCK_TURN", "")               # 15에서 사각형 ↔ 줄기로 꺾는 쪽 left · right. 비우면 server/map_config.DOCK_TURN
 DOCK_APPROACH_S = _get("DOCK_APPROACH_S", 1.0, float)  # 15에서 꺾기 전 더 걷는 시간 (TURN_APPROACH_S 대신. 15가 T자 바로 위라 3초면 지나침, 12/03 실기)
-DOCK_WALK_S = _get("DOCK_WALK_S", 12.0, float)  # 사각형에 들어가 걷는 최대 시간. 그 전에 앞 로봇에 막히면(초음파) 그 뒤에서 섬
+DOCK_WALK_S = _get("DOCK_WALK_S", 12.0, float)  # 15에서 꺾기를 마친 뒤 사각형을 따라 걷는 최대 시간. 그 전에 앞 로봇에 막히면(초음파) 그 뒤에서 섬
+DOCK_IN_MAX_S = _get("DOCK_IN_MAX_S", 30.0, float)    # 들어갈 때 15 도착부터 줄에 설 때까지 걸은 시간 상한 (꺾기 포함, 막혀 서 있던 시간 제외). 넘으면 안전 정지 hold dock
+DOCK_OUT_MAX_S = _get("DOCK_OUT_MAX_S", 40.0, float)  # 나갈 때 줄 출발부터 12를 읽을 때까지 걸은 시간 상한 (15에서 꺾기 포함). 넘으면 안전 정지 hold dock
 START_MARKER = _get("START_MARKER", 0, _int)    # 0이 아니면 이 마커를 처음 인식하기 전까지 갈림길 꺾기 없이 선만 따라감
 PATROL_LAPS = _get("PATROL_LAPS", 0, _int)      # 0이 아니면 지정한 바퀴 수 완료 시 도크(DOCK_MARKER)로 복귀
 
@@ -56,6 +58,9 @@ STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,color")  # line: �
 HEARTBEAT_S = _get("HEARTBEAT_S", 0.8, float)            # 보드 2초 감시보다 짧게
 HEARTBEAT_CMD = _get("HEARTBEAT_CMD", "V")               # 확인 필요: 전용 명령이 생기면 바꿈
 BOARD_QUIET_S = _get("BOARD_QUIET_S", 2.0, float)        # 보드 감시 시간 (firmware/dog/main.py QUIET_MS). 넘게 못 보냈으면 보드가 멈췄다고 봄
+MAIN_STALL_S = _get("MAIN_STALL_S", 1.5, float)          # agent 메인 반복이 이만큼 멈추면 heartbeat를 끊음 → 보드가 BOARD_QUIET_S 뒤 멈춤 (0이면 끔).
+                                                         # 추론 · 사진 저장 중 가장 긴 반복(health.pi.loop_ms)보다 넉넉히. 실기에서 재고 정함
+DOG_WRITE_TIMEOUT_S = _get("DOG_WRITE_TIMEOUT_S", 0.5, float)  # 보드 시리얼 쓰기 최대 대기. 넘으면 보내기 실패 → 포트를 닫고 다시 엶
 PATROL_STRIDE = _get("PATROL_STRIDE", 50, _int)          # F 보폭(속도 %가 아님)
 PATROL_ANGLE = _get("PATROL_ANGLE", 40, _int)            # F 최대 조향. 25는 반지름 약 45 cm, 40은 약 22 cm까지 걸으며 돎 (2026-11-27 실측)
 MOVE_MS = _get("MOVE_MS", 10000, _int)                   # 보드 최대 15초 → 끝나기 전에 다시 보냄 (정지·안전 정지 뒤에는 안 보냄)

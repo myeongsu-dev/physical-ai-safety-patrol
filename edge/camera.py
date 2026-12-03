@@ -5,6 +5,7 @@ CAM_PORT 종류에 따라 두 방식:
 - 숫자(0) 또는 /dev/video*: UVC 카메라로 OpenCV가 받음 (PC 웹캠 시험도 이것)
 
 받는 스레드가 계속 읽고 가장 최근 장 하나만 들고 있다. 밀린 장은 버린다.
+CAM_PORT가 auto면 열기에 실패하거나 끊길 때마다 포트를 다시 찾는다 (다시 꽂아 /dev/ttyACM 번호가 바뀌어도 복구).
 """
 import logging
 import threading
@@ -67,13 +68,32 @@ class Frame:
 
 class Camera:
     def __init__(self, port=config.CAM_PORT, baud=config.CAM_BAUD):
-        from edge import ports
-
-        self.port, self.baud = str(ports.resolve(port, "cam") or ""), baud  # auto면 Espressif USB(XIAO)
+        self.want, self.baud = port, baud   # want: .env 값 (auto면 열 때마다 찾음)
+        self.port = self._resolve()          # auto면 Espressif USB(XIAO)
         self._latest = None
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self.frames = 0  # 받은 장 수 (초당 장 수 계산용)
+
+    def _resolve(self):
+        from edge import ports
+
+        try:
+            return str(ports.resolve(self.want, "cam") or "")
+        except Exception as e:   # 찾다가 실패해도 받는 스레드가 죽지 않게
+            log.warning("카메라 포트 찾기 실패: %s", e)
+            return ""
+
+    def _refind(self):
+        """auto면 포트를 다시 찾음. 바뀌면 기록"""
+        from edge import ports
+
+        if self.want not in ports.AUTO:
+            return
+        port = self._resolve()
+        if port != self.port:
+            log.info("카메라 포트 다시 찾음 %s → %s", self.port or "없음", port or "없음")
+            self.port = port
 
     @property
     def is_uvc(self):
@@ -103,6 +123,12 @@ class Camera:
         import serial
 
         while not self._closing.is_set():
+            if not self.port:
+                self._refind()
+            if not self.port:
+                log.warning("카메라 포트를 못 찾음 (XIAO USB, python -m edge.hwcheck ports)")
+                time.sleep(2)
+                continue
             try:
                 s = serial.Serial(self.port, self.baud, timeout=0.1)
                 s.dtr = False
@@ -111,6 +137,7 @@ class Camera:
             except Exception as e:
                 log.warning("카메라 포트 열기 실패 %s: %s", self.port, e)
                 time.sleep(2)
+                self._refind()
                 continue
             buf = b""
             try:
@@ -132,6 +159,7 @@ class Camera:
                 except Exception:
                     pass
             time.sleep(1)
+            self._refind()   # 빠졌다 다시 꽂히면 번호가 바뀔 수 있음
 
     def _uvc_loop(self):
         import cv2

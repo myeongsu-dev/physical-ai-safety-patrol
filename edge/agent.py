@@ -102,7 +102,7 @@ class Agent:
         self.status = "idle"
         self.mode = "normal"
         self.role = None          # 서버가 patrol로 정해 준 순찰 역할 A·B (ROBOT_ID와 별개)
-        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready (patrol·resume으로만 풀림)
+        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock (patrol·resume으로만 풀림)
         self.acked = False        # 지금 이동(F)을 보드가 ok 했는지
         self.await_ack = None     # 보드 답을 기다리는 F를 보낸 시각
         self.line_lost_since = None
@@ -114,7 +114,9 @@ class Agent:
                                   #  "ts": M 보낸 시각, "gone": 원래 선이 빠졌는지, "cs": 선이 가운데 들어온 시각}
         self.target = None        # go·dock 목표 구역(마커)
         self.dock_phase = None    # 도크 출입구(15) 기준: "out" 줄에서 나가는 중 · "in" 사각형으로 들어가는 중 · "queue" 줄에 섬
-        self.dock_until = None    # "in"일 때 사각형을 따라 걷다 멈출 시각 (그 전에 앞 로봇에 막히면 거기서 멈춤)
+        self.dock_until = None    # "in"일 때 사각형을 따라 걷다 멈출 시각. 15에서 꺾기를 마치면 정함 (그 전에 앞 로봇에 막히면 거기서 멈춤)
+        self.dock_moved = 0.0     # 지금 dock_phase(in·out)에서 걸은 시간 (막혀 서 있던 시간 제외). DOCK_IN_MAX_S · DOCK_OUT_MAX_S와 비교
+        self.dock_seen = (None, None)  # (지난 반복의 dock_phase, 그 시각): 걸은 시간 세기용
         self.start_marker = config.START_MARKER or None  # 코스 시작 전 대기 마커 (None이면 바로 코스 주행)
         self.patrol_laps = config.PATROL_LAPS            # 순찰 바퀴 수 (0이면 무한)
         self.wait_start = bool(self.start_marker)        # True면 start_marker 인식 전까지 선만 따라감
@@ -185,6 +187,9 @@ class Agent:
 
     def step(self):
         t0 = time.perf_counter()
+        beat = getattr(self.dog, "beat", None)
+        if beat:
+            beat()   # 메인 반복이 살아 있음 → 보드 heartbeat 계속 (멈추면 보드가 2초 감시로 멈춤)
         try:
             self._step()
         finally:
@@ -563,16 +568,20 @@ class Agent:
         도크 사각형으로 들어가는 중이면 앞 로봇 뒤에 닿은 것: 경보 없이 줄에 섬"""
         if self.status == "blocked":
             return
-        if self.dock_phase == "in" and self.status == "dock":
-            self._dock_queued("앞 로봇 %s cm" % sonar)
-            return
-        self.resume_to = self.status if self.status in MOVING else self.resume_to
-        self.status = "blocked"
-        self.near = 0
         frame = self.cam.latest()
         dets = self.model(frame.image) if (frame and self.model is not None and self.model.ready) else []
         self._keep_dets(frame, dets)
-        self.blocked = {"since": self.clock(), "person": has_person(dets), "reported": False}
+        person = has_person(dets)
+        walking_in = self.dock_phase == "in" and self.status == "dock" and self.turn is None and self.dock_until is not None
+        if walking_in and not person:
+            # 15에서 꺾기를 마치고 사각형을 따라 걷는 중 → 앞 로봇 뒤에 닿은 것으로 봄 (15 근처 · 꺾는 중 · 사람이면 보통 막힘)
+            self._dock_queued("앞 로봇 %s cm" % sonar)
+            return
+        self.resume_to = self.status if self.status in MOVING else self.resume_to
+        pending = self.turn if self.status in MOVING else None   # 꺾기 예약·도는 중에 막힘 → 풀리면 다시 꺾음
+        self.status = "blocked"
+        self.near = 0
+        self.blocked = {"since": self.clock(), "person": person, "reported": False, "turn": pending}
         if self.blocked["person"]:
             log.info("막힘: 사람 → 비킬 때까지 기다림")
             return
@@ -589,8 +598,16 @@ class Agent:
         if self.status != "blocked":
             return
         log.info("막힘 풀림")
+        pending = self.blocked.get("turn") if self.blocked else None
         self.blocked = None
         self._auto_resume(self.resume_to or "patrol")
+        if pending and self.status in MOVING and self.turn is None:
+            # 꺾기 전·꺾는 중에 막혔던 것: 그 자리에서 같은 쪽으로 다시 꺾음 (도는 중이었으면 처음부터 다시 M)
+            now = self.clock()
+            started = pending["yaw0"] is not None
+            self.turn = dict(pending, yaw0=None, t0=now - config.TURN_APPROACH_MIN_S if started else pending["t0"],
+                             at=now if started else max(now, pending["at"]))
+            log.info("막힘 풀림 → 갈림길 %s 다시 꺾기", pending["name"])
 
     def _auto_resume(self, target):
         """막힘이 끝나 하던 일로. hold(정지 명령·안전 정지) 중이면 걷지 않고 idle로 기다림"""
@@ -650,12 +667,31 @@ class Agent:
         cur, prev = _marker_id(self.marker), _marker_id(self.prev_marker)
         self.target = None
         self.dock_phase = "in"
-        self.dock_until = self.clock() + config.DOCK_WALK_S
-        log.info("도크 출입구 %s 도착 (전 %s) → 사각형으로 들어감, 최대 %ss", cur, prev, config.DOCK_WALK_S)
+        self.dock_until = None   # 꺾기를 마치면 _watch_dock이 정함
+        log.info("도크 출입구 %s 도착 (전 %s) → 사각형으로 들어감, 꺾은 뒤 최대 %ss", cur, prev, config.DOCK_WALK_S)
         self._decide_turn(prev, cur)
 
     def _watch_dock(self, now):
-        if self.dock_phase == "in" and self.status == "dock" and self.turn is None                 and self.dock_until is not None and now >= self.dock_until:
+        """도크 출입: 꺾기를 마치면 DOCK_WALK_S를 재기 시작, 걸은 시간이 DOCK_IN_MAX_S · DOCK_OUT_MAX_S를 넘으면 안전 정지"""
+        phase, (seen, last) = self.dock_phase, self.dock_seen
+        if phase != seen:
+            self.dock_moved = 0.0
+        elif phase in ("in", "out") and self.status in MOVING and not self.hold and last is not None:
+            self.dock_moved += now - last
+        self.dock_seen = (phase, now)
+        if phase not in ("in", "out") or self.status not in MOVING or self.hold:
+            return
+        limit = config.DOCK_IN_MAX_S if phase == "in" else config.DOCK_OUT_MAX_S
+        if limit > 0 and self.dock_moved > limit:
+            log.warning("도크 %s: %.0f초 걸어도 끝나지 않음 (꺾기 · 마커 확인)", "들어가기" if phase == "in" else "나가기", self.dock_moved)
+            self._safe_halt("dock")
+            return
+        if phase != "in" or self.status != "dock" or self.turn is not None:
+            return
+        if self.dock_until is None:      # 15에서 꺾기를 마침 (또는 꺾지 않음) → 이제부터 사각형을 따라 걸음
+            self.dock_until = now + config.DOCK_WALK_S
+            log.info("도크 사각형 걷기 시작, 최대 %ss", config.DOCK_WALK_S)
+        elif now >= self.dock_until:
             self._dock_queued("%ss 걸음" % config.DOCK_WALK_S)
 
     def _dock_queued(self, why):
@@ -676,6 +712,7 @@ class Agent:
             if self.status in MOVING or self.status == "blocked":
                 self.resume_to = status
                 self._halt("idle")
+            self.blocked, self.near = None, 0   # 남겨 두면 10초 뒤 가짜 '사람 장애물' 보고 · 음성이 나감
             self.hold = "battery" if self._battery_low() else (self.hold or "not_ready")
             return
         if self.dock_phase == "queue" and status in ("patrol", "go"):
@@ -686,6 +723,7 @@ class Agent:
         elif self.dock_phase == "in" and status != "dock":
             self.dock_phase, self.dock_until = None, None
         self.solo, self.turn = None, None
+        self.dock_moved = 0.0   # 도크 출입 시간 상한은 출발(다시 출발)할 때마다 새로
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
         self._move(force=True)
