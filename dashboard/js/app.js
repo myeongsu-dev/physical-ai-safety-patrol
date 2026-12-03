@@ -68,8 +68,8 @@ const SNAPSHOT_MS = 500;
 const RESYNC_MS = 1500;
 let resyncTimer = null;
 
-// 배터리: 25% 이하면 충전 스테이션으로 복귀, 15% 이하면 그 자리에 멈춤 (server/map_config.py)
-const BATTERY_RETURN = 25;
+// 배터리: 35% 이하면 충전 스테이션으로 복귀, 15% 이하면 그 자리에 멈춤 (server/map_config.py)
+const BATTERY_RETURN = 35;
 const BATTERY_EMERGENCY = 15;
 
 function render() {
