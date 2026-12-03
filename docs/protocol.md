@@ -40,7 +40,7 @@
 
 state `dock_phase`: 도크 출입구(마커 15) 기준. `out`(도크 줄에서 나가는 중, 12를 지나면 `null`) · `in`(12에서 15를 지나 도크 사각형으로 들어가는 중) · `queue`(사각형 위 줄에 섬) · `null`(현장). 15를 읽었을 때 지난 마커가 12면 들어오는 중, 지난 마커 없이(줄에서 출발) 읽으면 나가는 중입니다. 사각형 위에는 마커가 없어서, 들어온 로봇은 앞 로봇에 막히거나(초음파) `DOCK_WALK_S`가 지나면 멈춥니다.
 
-state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
+state `hold`: `stop` · `wait` · `guide`(서버 명령 뒤) · `line` · `link` · `stream` · `board` · `no_ack` · `send`(Pi 안전 정지) · `server`(서버 신호 끊김) · `battery`(배터리 3초 평균 15% 이하) · `not_ready`(걸을 준비 안 됨) · `dock`(도크 출입이 시간 상한을 넘김) · `exit`(Pi 프로그램 종료). `null`이 아니면 Pi는 서버가 `patrol`·`resume`을 보내기 전까지 걷지 않습니다.
 
 state `health` (#54, 매초 state에 같이): `board`(`ok` · `version` · `age_s` · `line` · `sonar_cm` · `error` · `ack_ms` · `d_gap_ms`) · `cam`(`ok` · `fps` · `age_s`) · `model`(`ready` · `version` · `ms`) · `pi`(`cpu_temp_c` · `cpu_pct` · `mem_pct` · `undervolt` · `throttled` · `loop_ms`) · `web`(Pi 디버그 화면 주소) · `floor_web`(바닥 비전 모듈 화면 주소, 켜져 있을 때만). `ok`는 Pi가 판단합니다: 보드는 측정값이 1초 안에 옴, 카메라는 장이 2초 안에 옴, 온도 센서는 마지막에 읽은 값이 있음. 주소는 `http://`로 시작하는 전체 주소이고 모르면 `null`입니다. 가짜 장치(`--fake`)도 같은 모양입니다.
 

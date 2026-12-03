@@ -423,7 +423,11 @@ cmd("L", "arrow", "right"); assert Tube.px == art("left"); dt.ARROW_FLIP_X = Fal
 cmd("L", "arrow", "right"); assert Tube.px == art("right")
 # 꺾는 화살표 8개: 먼저 간 쪽_꺾는 쪽. up_right는 아래에서 올라와(세로 줄) 오른쪽 끝이 화살촉, down_right는 위아래 뒤집은 것
 turns = [a + "_" + b for a in ("up", "down") for b in ("left", "right")] + [a + "_" + b for a in ("left", "right") for b in ("up", "down")]
-assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 15
+assert all(t in dt.ARROWS and t in dt.ARROW_ART for t in turns) and len(dt.ARROW_ART) == 17
+# 순찰 코스 글자 A · B: 그림으로 (drawStr 글자는 이 LED에서 뒤집혀 보임). A는 위가 뾰족, B는 왼쪽 세로줄이 끝까지
+for c in "AB":
+    assert cmd("L", "arrow", c) == "CMD|L|ok|$" and Tube.px == art(c), c
+assert (4, 7) in art("A") and (4, 0) not in art("A") and (4, 0) in art("B") and (4, 7) in art("B")
 for t in turns:
     assert cmd("L", "arrow", t) == "CMD|L|ok|$" and Tube.px == art(t), t
 flip_y = lambda px: {(x, 7 - y) for x, y in px}
@@ -503,6 +507,39 @@ Cam.line = [bytes(7), bytes([5, 80, 60, 0, 0, 0, 0]), bytes([5, 80, 100, 0, 0, 0
 cmd("F", 50, 25, 5000)
 sent.clear(); boom[0] = 1
 one_loop(dt.main); assert dt.st["mode"] is None and moves[-1] == (0, 0) and sent[-1].startswith("CMD|!|loop|"), sent
+# 멈추는 중에 또 오류가 나도(stop의 dog.move) main은 살아 있고, 남은 명령 시간이 끝나면 멈춤
+cmd("F", 50, 25, 500)
+sent.clear(); boom[0] = 2
+one_loop(dt.main); assert sent[-1].startswith("CMD|!|loop|") and dt.st["mode"] == "follow", sent
+clock[0] += 600; one_loop(dt.main); assert dt.st["mode"] is None and moves[-1] == (0, 0)
+
+
+def serial_in(text, fail=False):
+    """main이 시리얼에서 text를 읽게 한 바퀴 돌림. fail: 읽기에서 예외"""
+    chars = list(text)
+
+    def read(n):
+        if fail:
+            raise OSError("uart")
+        return chars.pop(0)
+    sel = sys.modules["select"]
+    sys.modules["select"] = types.SimpleNamespace(POLLIN=1, poll=lambda: types.SimpleNamespace(
+        register=lambda *a: None, poll=lambda t: chars if not fail else [1]))
+    dt.sys.stdin = types.SimpleNamespace(read=read)
+    try:
+        one_loop(dt.main)
+    finally:
+        sys.modules["select"], dt.sys.stdin = sel, None
+
+
+# S 앞에 끊긴 줄 조각이 붙어도, 줄바꿈 없는 잡음이 200자 넘게 쌓인 뒤에 와도 멈춤
+for junk in ("F|50|25", "CMD|F|50|25", "x" * 500):
+    cmd("F", 50, 25, 5000); assert dt.st["mode"] == "follow"
+    serial_in(junk + "CMD|S|$\n"); assert dt.st["mode"] is None and moves[-1] == (0, 0), junk
+# 시리얼 읽기에서 오류가 나도 main은 살아 있고 로봇은 멈춤
+cmd("F", 50, 25, 5000)
+sent.clear(); serial_in("", fail=True)
+assert dt.st["mode"] is None and sent[-1].startswith("CMD|!|loop|uart"), sent
 # IMU: 가만히 있을 때의 자이로 기준값을 빼면 방향이 돌지 않고, 기울기는 가속도로 0
 assert all(abs(a - b) < 1e-9 for a, b in zip(dt.gyro["bias"], [65.8, 6.2, 32.1])), dt.gyro
 assert dt.read("roll") == 0 and dt.read("pitch") == 0

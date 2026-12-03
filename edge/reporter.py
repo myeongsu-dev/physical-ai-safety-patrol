@@ -6,6 +6,8 @@
 - 사진은 먼저 SPOOL_DIR/photos/에 저장. event는 사진 없이(photo null) 먼저 보내고,
   보낸 뒤 사진을 POST /photos (form: file, robot, ts_ms)로 올리면 서버가 그 이벤트에 붙인다.
   사진 업로드가 실패해도 이벤트가 늦지 않음. 올릴 사진 줄도 파일(SPOOL_DIR/photos.jsonl)에 남김
+- 디스크에 못 써도(가득 참 등) 예외를 내지 않음: 이벤트는 메모리에서 계속 보내고, 사진은 빼고 보냄 (로봇 제어가 멈추지 않게)
+- 깨진 줄이 있는 outbox·photos 파일은 이름 뒤에 .bad-시각을 붙여 옮겨 두고 읽을 수 있는 줄로 새로 시작
 """
 import json
 import logging
@@ -50,8 +52,10 @@ def photo_url_from(resp_text, name):
 
 class Reporter:
     def __init__(self, robot=config.ROBOT_ID, host=config.MQTT_HOST, port=config.MQTT_PORT,
-                 server_url=config.SERVER_URL, spool_dir=config.SPOOL_DIR):
+                 server_url=config.SERVER_URL, spool_dir=config.SPOOL_DIR, client_id=None):
         self.robot, self.host, self.port, self.server_url = robot, host, port, server_url
+        self.client_id = client_id or f"potent-edge-{robot}"   # hwcheck는 따로 (같으면 브로커가 운영 서비스를 끊음)
+        self.save_failed = False   # 마지막 저장이 실패했는지 (같은 경고를 되풀이하지 않게)
         self.spool = Path(spool_dir)
         self.photo_dir = self.spool / "photos"
         self.photo_dir.mkdir(parents=True, exist_ok=True)
@@ -63,38 +67,75 @@ class Reporter:
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self._wake = threading.Event()   # 보낼 이벤트가 생기거나 다시 붙으면 보내는 스레드를 바로 깨움
-        self.outbox = self._load(self.outbox_file)
-        self.photos = self._load(self.photos_file)
+        self.outbox, bad_out = self._load(self.outbox_file)
+        self.photos, bad_photos = self._load(self.photos_file)
+        if bad_out or bad_photos:
+            self._save()   # 옮겨 둔 파일 대신 읽을 수 있던 줄만 새로 씀
         if self.outbox or self.photos:
             log.info("지난번에 못 보낸 이벤트 %d개 · 사진 %d장", len(self.outbox), len(self.photos))
 
     # ---------- 보낼 통 ----------
     @staticmethod
     def _load(path):
-        if not path.exists():
-            return []
-        out = []
-        for line in path.read_text(encoding="utf-8").splitlines():
+        """→ (읽은 줄 목록, 깨진 줄이 있었는지). 깨진 파일은 path.bad-시각으로 옮겨 둠 (나중에 사람이 봄)"""
+        try:
+            if not path.exists():
+                return [], False
+            raw = path.read_bytes()
+        except OSError as e:
+            log.warning("%s 읽기 실패: %s → 비우고 시작", path, e)
+            return [], False
+        out, bad = [], 0
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
             try:
-                out.append(json.loads(line))
-            except ValueError:
-                pass
-        return out
+                m = json.loads(line.decode("utf-8"))
+            except ValueError:   # UnicodeDecodeError도 ValueError
+                m = None
+            if isinstance(m, dict):
+                out.append(m)
+            else:
+                bad += 1
+        if bad:
+            aside = path.with_name(f"{path.name}.bad-{time.strftime('%m%d_%H%M%S')}")
+            try:
+                path.replace(aside)
+                log.warning("%s에 깨진 줄 %d개 → %s로 옮기고 읽은 %d개로 새로 시작", path.name, bad, aside.name, len(out))
+            except OSError as e:
+                log.warning("%s에 깨진 줄 %d개, 옮기기 실패: %s", path.name, bad, e)
+        return out, bool(bad)
 
     def _save(self):
-        for path, items in ((self.outbox_file, self.outbox), (self.photos_file, self.photos)):
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in items), encoding="utf-8")
-            tmp.replace(path)
+        """보낼 통을 파일에. 실패해도(디스크 가득 참 등) 예외를 내지 않음: 메모리의 통으로 계속 보냄. 성공하면 True"""
+        try:
+            for path, items in ((self.outbox_file, self.outbox), (self.photos_file, self.photos)):
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text("".join(json.dumps(m, ensure_ascii=False) + "\n" for m in items), encoding="utf-8")
+                tmp.replace(path)
+        except (OSError, TypeError, ValueError) as e:
+            if not self.save_failed:
+                log.error("보낼 통 저장 실패 (%s): %s → 메모리에서 계속 보냄, Pi가 꺼지면 못 보낸 이벤트는 사라짐", self.spool, e)
+            self.save_failed = True
+            return False
+        if self.save_failed:
+            log.warning("보낼 통 저장 다시 됨")
+        self.save_failed = False
+        return True
 
     def report_event(self, type, jpeg=None, **fields):
         """이벤트 하나를 보낼 통에. jpeg가 있으면 사진도 함께. 돌려주는 값은 사진 파일 이름"""
         msg = protocol.event(type, **fields)
         name = None
         if jpeg:
-            name = photo_name(self.robot, msg["ts"], {p.name for p in self.photo_dir.iterdir()})
-            (self.photo_dir / name).write_bytes(jpeg)
-            msg["_photo_file"] = name
+            try:
+                self.photo_dir.mkdir(parents=True, exist_ok=True)
+                name = photo_name(self.robot, msg["ts"], {p.name for p in self.photo_dir.iterdir()})
+                (self.photo_dir / name).write_bytes(jpeg)
+                msg["_photo_file"] = name
+            except OSError as e:
+                log.error("사진 저장 실패 → 이벤트만 보냄: %s", e)
+                name = None
             msg.setdefault("photo", None)
         with self._lock:
             self.outbox.append(msg)
@@ -110,7 +151,7 @@ class Reporter:
         except ImportError:
             log.warning("paho-mqtt 없음 → 서버 보고 안 함 (이벤트는 쌓아 둠)")
             return
-        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"potent-edge-{self.robot}", clean_session=True)
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self.client_id, clean_session=True)
         c.on_connect = self._on_connect
         c.on_disconnect = self._on_disconnect
         c.on_message = self._on_message
@@ -175,13 +216,17 @@ class Reporter:
         """이벤트가 먼저 (사진 올리기가 이벤트를 막지 않게), 보낼 이벤트가 없을 때 사진"""
         while not self._closing.is_set():
             self._wake.clear()   # 확인 전에 지워야 그사이 생긴 이벤트를 놓치지 않음
-            if self.connected and self.outbox:
-                ok = self.flush_one()
-            elif self.photos:
-                ok = self.upload_one()
-            else:
-                self._wake.wait(1.0)   # 이벤트가 생기면 바로 깸 (1초는 혹시 놓친 경우의 예비)
-                continue
+            try:
+                if self.connected and self.outbox:
+                    ok = self.flush_one()
+                elif self.photos:
+                    ok = self.upload_one()
+                else:
+                    self._wake.wait(1.0)   # 이벤트가 생기면 바로 깸 (1초는 혹시 놓친 경우의 예비)
+                    continue
+            except Exception:   # 어떤 예외에도 보내는 스레드가 죽지 않게 (죽으면 이후 이벤트·사진이 안 감)
+                log.exception("이벤트·사진 보내기 오류 → 1초 뒤 다시")
+                ok = False
             if not ok:
                 self._closing.wait(1)
 
