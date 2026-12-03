@@ -191,7 +191,7 @@ def selfcheck():
     from server.api import Server, create_app
 
     srv = Server(mqtt=False)
-    pi = {"status": "idle", "obey": True}
+    pi = {"status": "idle", "obey": True, "run": True}
 
     def publish(topic, msg, qos=1):  # 가짜 Pi: 명령을 받으면 상태를 바꿈
         srv.sent.append((topic, msg))
@@ -200,7 +200,7 @@ def selfcheck():
     srv.publish = publish
 
     def fake_pi():
-        while True:
+        while pi["run"]:
             if time.time() >= pi.get("quiet_until", 0):  # Wi-Fi 끊김 동안은 조용
                 srv.on_mqtt("potent/A/state", protocol.pack({"marker": None, "status": pi["status"], "battery": 90}))
             time.sleep(0.2)
@@ -208,13 +208,15 @@ def selfcheck():
     def drop_wifi(line):  # 사람이 "Wi-Fi 끊기"에 y → 가짜 Pi가 ONLINE_SEC보다 길게 조용
         if "] Wi-Fi 끊기 " in line:
             pi["quiet_until"] = time.time() + 8
-    threading.Thread(target=fake_pi, daemon=True).start()
+    pi_thread = threading.Thread(target=fake_pi, daemon=True)
+    pi_thread.start()
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     web = uvicorn.Server(uvicorn.Config(create_app(srv), host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=web.run, daemon=True).start()
+    web_thread = threading.Thread(target=web.run, daemon=True)
+    web_thread.start()
     while not web.started:
         time.sleep(0.05)
     url, quiet = "http://127.0.0.1:%d" % port, (lambda *a: None)
@@ -241,7 +243,12 @@ def selfcheck():
             pass
         assert t.results[-1][1] == "FAIL" and "HTTP 401" in t.results[-1][2], t.results
     finally:
+        # 서버(lifespan 정리)와 가짜 Pi가 실제로 멈출 때까지 기다림. 안 기다리면 스레드가 도는 채로 파이썬이 끝나며
+        # CI(Linux, Python 3.11)에서 가끔 Segmentation fault (2026-12-02 dev 6b8ea5d)
         web.should_exit = True
+        pi["run"] = False
+        web_thread.join(10)
+        pi_thread.join(2)
     print("integration-test ok")
 
 
