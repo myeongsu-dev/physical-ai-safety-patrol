@@ -193,7 +193,7 @@ class Traffic:
                 self.lanes = {l: o for l, o in self.lanes.items() if o != robot}
             return []
         if self.lanes.get(DOCK_LANE) == robot and marker in (map_config.DOCK_MARKER, None) \
-                and status in ("idle", "dock") and hold not in (None, "wait"):
+                and status in ("idle", "dock") and hold not in (None, "wait") and not self.in_dock_way(robot):
             # 출발하려던 로봇이 도크에서 정지 이유와 함께 멈춤 (선 못 찾음 등): 도크 길을 풀어 복귀 로봇이 들어오게
             log.warning("%s 도크에서 멈춤 (%s) → 도크 길 풂", robot, hold)
             del self.lanes[DOCK_LANE]
@@ -243,9 +243,14 @@ class Traffic:
         """서버가 도크 · 출동 지점으로 보내 아직 도착 안 한 로봇 (자동 출발 대상에서 뺌)"""
         return {r for r, m in self.intent.items() if m.get("cmd") in ("dock", "go")}
 
+    def in_dock_way(self, robot):
+        """도크 사각형 · 줄기를 걷다가(dock_phase out · in) 선 로봇: 출입구(15)를 막고 있을 수 있음"""
+        return self.fleet.robots.get(robot, {}).get("dock_phase") in ("out", "in")
+
     def can_depart(self):
-        """도크 길이 비어 출발시켜도 되나"""
-        return self.lanes.get(DOCK_LANE) is None
+        """도크 길이 비어 출발시켜도 되나. 출입구 근처에서 나가거나 들어오다 선 로봇이 있으면 안 됨 (12/03 실기: A가 15에서
+        선을 놓쳐 섰는데 길이 풀려 B가 나가 A에 부딪힘)"""
+        return self.lanes.get(DOCK_LANE) is None and not any(self.in_dock_way(r) for r in self.fleet.robots)
 
     def departed(self, robot):
         """서버가 도크의 로봇을 출발시킴: 도크 길을 잡고 첫 마커를 예약"""
@@ -413,6 +418,14 @@ if __name__ == "__main__":
     t.departed("A"); assert not t.can_depart()
     f.update_state("A", {"marker": 15, "status": "idle", "hold": "line", "battery": 90}); t.on_state("A")
     assert t.can_depart()
+
+    # 7-1) 줄에서 나가다 출입구(15)에서 선을 놓쳐 섬(dock_phase out): 길을 풀지 않고, 다음 로봇도 안 내보냄
+    t = fresh(); f.roles.update({"A": "A"})
+    f.update_state("A", {"marker": None, "status": "idle", "hold": None, "battery": 90}); t.on_state("A")
+    t.departed("A")
+    f.update_state("A", {"marker": 15, "status": "idle", "hold": "line", "battery": 90, "dock_phase": "out"}); t.on_state("A")
+    assert not t.can_depart() and t.lanes[DOCK_LANE] == "A"
+    t.lanes.clear(); assert not t.can_depart()                 # 길 기록이 없어도 출입구에 선 로봇이 있으면 안 됨
 
     # 8) 연결 끊김 (#39): 끊긴 로봇의 지금 마커 · 다음 마커는 막힘, 끊긴 동안 보낸 명령으로 예약을 지우지 않음
     t = fresh(); f.roles.update({"A": "A", "B": "B"})
