@@ -28,10 +28,12 @@
 
 ```
 python tools/integration-test/itest.py patrol_line
-python tools/integration-test/itest.py patrol_line --server http://192.168.0.10:8000 --robot B --role A
+python tools/integration-test/itest.py patrol_line B=A C=B --server http://<서버 주소>:8000
 ```
 
-- `--server`: 서버 주소 (기본 `http://localhost:8000`). `--robot`: 시험할 로봇(Pi `.env`의 `ROBOT_ID`, 기본 `A`). `--role`: 순찰 역할(기본 `A`).
+- `로봇=코스`: 시험할 로봇(Pi `.env`의 `ROBOT_ID`)과 순찰 코스를 몇 개든. 코스를 빼면 `A`. 로봇을 하나도 안 주면 서버에 붙은 로봇 전부를 지금 코스로(없으면 `A`) 시험합니다.
+- `--server`: 서버 주소 (기본 `http://localhost:8000`).
+- 시험한 로봇 모두에 끝날 때 `stop`을 보냅니다.
 - 서버에 관리자 잠금(`ADMIN_PASSWORD`)을 켰으면 같은 비밀번호를 환경 변수 `ADMIN_PASSWORD`로 주거나 저장소 루트 `.env`에 적어 둡니다. 명령에 `X-Admin-Password`를 붙여 보냅니다. 비어 있으면 붙이지 않습니다.
 - 진행하며 `[PASS]`·`[FAIL]` 줄이 찍히고, 묻는 단계에서 `y`/`n`을 칩니다. 걷는 중에 묻는 단계는 테이프 끝에 닿기 전에 답합니다.
 - 끝나면 마크다운 결과표(결과, 시각, 커밋, 단계별 PASS/FAIL)가 찍힙니다. 그대로 PR에 붙입니다. 전부 PASS면 종료 코드 0, 아니면 1.
@@ -55,7 +57,10 @@ python tools/integration-test/itest.py patrol_line --server http://192.168.0.10:
 | `t.mode` | `normal` · `evacuate` |
 | `t.cmd(명령, 로봇=None, **값)` | `POST /robots/{로봇}/cmd` (`stop`, `resume`, `guide` …) |
 | `t.http(방식, 경로, body=None, **쿼리)` | 서버 HTTP 그대로 (`/robots/A/patrol`, `/mode`, `/status` …) |
-| `t.robot` · `t.role` | 명령줄에서 받은 로봇 · 역할 |
+| `t.robot` · `t.role` | 지금 시험 중인 로봇 · 코스 |
+| `t.robots` | 시험할 로봇 · 코스 전부 `[(로봇, 코스)]` |
+
+시나리오에 `run(t)`만 있으면 실행기가 로봇마다 `t.robot` · `t.role`을 바꿔 차례로 부릅니다. 여러 대가 같이 움직이는 시나리오는 `run_all(t)`를 쓰고 `t.robots`를 직접 다룹니다. 로봇 대수를 시나리오에 적어 두지 않습니다.
 
 예: 막힘 정지를 더한 시나리오
 

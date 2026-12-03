@@ -124,14 +124,15 @@ class Fleet:
         return next((role for role, name in self.roles.items() if name == robot), None)
 
     # ---------- 역할 부여 ----------
-    def assign(self, robot, role):
-        """역할을 정해 출발시킨다. 보낼 (토픽, 메시지) 목록을 돌려준다."""
+    def assign(self, robot, role, force=False):
+        """역할을 정해 출발시킨다. 보낼 (토픽, 메시지) 목록을 돌려준다.
+        force: 그 역할을 다른 로봇이 순찰 중이어도 가져옴 (주행 테스트의 강제 출발)"""
         if role not in protocol.ROLES:
             raise ValueError("모르는 역할: " + str(role))
         if not self.online(robot):
             raise ValueError(f"{robot} 로봇이 연결돼 있지 않음")
         holder = self.roles.get(role)
-        if holder and holder != robot and self.online(holder) \
+        if not force and holder and holder != robot and self.online(holder) \
                 and self.robots[holder].get("status") in ON_DUTY:
             raise ValueError(f"역할 {role}은 {holder}가 순찰 중")
         old = self.role_of(robot)
@@ -140,6 +141,20 @@ class Fleet:
         self.roles[role] = robot
         self.started[robot] = self.clock()
         return [(protocol.topic(robot, "cmd"), protocol.command("patrol", role=role))]
+
+    def set_dock_order(self, order):
+        """도크 줄 순서를 맨 앞부터 다시 정함 (서버를 다시 켜지 않고). 줄에 없는 로봇은 무시, 목록에 없는 로봇은 뒤로"""
+        self.dock_order0 = list(order)
+        self.dock_queue = []
+
+    def forget(self, robot):
+        """서버가 이 로봇에 대해 기억하는 역할 · 출발 시각 · 방향 · 마커 본 적을 지움 (마지막 state는 남김)"""
+        old = self.role_of(robot)
+        if old:
+            del self.roles[old]
+        self.started.pop(robot, None)
+        self.heading.pop(robot, None)
+        self.saw_marker.discard(robot)
 
     def battery(self, robot):
         """로봇이 보낸 배터리(%). 숫자가 아니면(None · 문자열 · bool) None (출발 · 비교 대상에서 뺌)"""
@@ -293,4 +308,14 @@ if __name__ == "__main__":
     n = Fleet(clock=lambda: now[0])
     n.update_state("B", {"status": "idle", "battery": 70, "marker": 7, "hold": "server", "role": "B"})
     assert n.roles == {"B": "B"}
+    # 주행 테스트: 순찰 중인 역할도 force면 가져옴, 줄 순서를 다시 정함, 기억 지우기
+    p = Fleet(clock=lambda: now[0])
+    p.update_state("A", {"status": "patrol", "battery": 80, "marker": 3, "hold": None, "role": "A"})
+    p.update_state("B", {"status": "idle", "battery": 80, "marker": 15, "hold": None})
+    p.update_state("C", {"status": "idle", "battery": 80, "marker": 15, "hold": None})
+    assert p.assign("B", "A", force=True) == [("potent/B/cmd", {"cmd": "patrol", "role": "A"})] and p.roles == {"A": "B"}
+    p.set_dock_order(["C", "B"])
+    assert p.dock_line() == ["C", "B"]
+    p.forget("B")
+    assert p.roles == {} and "B" not in p.started
     print("fleet ok: 역할", f.roles)

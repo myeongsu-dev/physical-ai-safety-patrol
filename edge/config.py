@@ -54,7 +54,7 @@ SPOOL_DIR = Path(_get("EDGE_SPOOL", str(Path.home() / "potent-spool")))  # 못 �
 
 # ---------- 보드 명령 ----------
 STREAM_MS = _get("STREAM_MS", 200, _int)                 # T 측정값 주기
-STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,near,far,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. br·bd: 갈림길 가지 방향·거리(cm). color는 이벤트 채널(바뀔 때만 옴)
+STREAM_CHANS = _get("STREAM_CHANS", "bat,sonar,line,yaw,br,bd,near,mid,far,color")  # line: 선 중심 x(0~159, 못 찾으면 -1). yaw: 갈림길 돌기 각도. br·bd: 갈림길 가지 방향·거리(cm). color는 이벤트 채널(바뀔 때만 옴)
 HEARTBEAT_S = _get("HEARTBEAT_S", 0.8, float)            # 보드 2초 감시보다 짧게
 HEARTBEAT_CMD = _get("HEARTBEAT_CMD", "V")               # 확인 필요: 전용 명령이 생기면 바꿈
 BOARD_QUIET_S = _get("BOARD_QUIET_S", 2.0, float)        # 보드 감시 시간 (firmware/dog/main.py QUIET_MS). 넘게 못 보냈으면 보드가 멈췄다고 봄
@@ -82,6 +82,8 @@ TURN_APPROACH_MIN_S = _get("TURN_APPROACH_MIN_S", 0.5, float)  # 마커 직후 �
 TURN_APPROACH_S = _get("TURN_APPROACH_S", 3.0, float)    # 가지를 못 잡았을 때 최대 대기 시간(fallback)
 TURN_STRIDE = _get("TURN_STRIDE", 30, _int)              # 도는 동안 M 보폭 · 조향. 30 · 40은 초당 약 16° (firmware PIVOT, 2026-11-27 실측. 로봇 C는 2026-12-02 바닥에서 약 7~10°)
 TURN_ANGLE = _get("TURN_ANGLE", 40, _int)
+# 시험용: 마커별 돌 방향 "14:left,15:right" (경로 · 도크 규칙보다 먼저). 비우면 안 씀. 미션맵 없이 판 하나로 갈림길 돌기를 시험할 때
+TEST_TURNS = dict(kv.split(":") for kv in _get("TEST_TURNS", "").replace(" ", "").split(",") if ":" in kv)
 TURN_CORNER = _get("TURN_CORNER", 1, _int)               # 모서리(갈래 하나, route follow)에서도 경로가 좌우로 꺾이면 갈림길처럼 돌기 (0이면 보드 F에 맡김)
 # 돌기 끝 (line을 받을 때): 그 방향으로만 돌다가 원래 선이 반대쪽 화면 끝으로 빠진 뒤 가운데에 머무는 선을 잡으면 F
 TURN_EDGE = _get("TURN_EDGE", 20.0, float)               # 원래 선이 빠졌다고 보는 화면 끝 (오른쪽으로 돌면 x ≤ 이 값, 왼쪽이면 x ≥ 160 - 이 값, 또는 -1)

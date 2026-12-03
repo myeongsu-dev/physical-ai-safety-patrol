@@ -69,7 +69,7 @@ AI 모델 · 머리 카메라 없이 합니다.
 | `DOG_PORT` | 비움 | MechDog 보드. 비우면 알아서 찾음(`hwcheck ports`로 확인), 틀릴 때만 `/dev/serial/by-path/…` 이름 |
 | `MQTT_HOST` · `MQTT_PORT` | 관제 PC 주소 · `1883` | 브로커 |
 | `DOCK_TURN` · `DOCK_WALK_S` | 비움 · `12` | 도크 출입구(15)에서 사각형 ↔ 줄기로 꺾는 쪽(`left`·`right`, 비우면 `server/map_config.py`) · 사각형에 들어가 걷는 최대 초 (그 전에 앞 로봇에 막히면 거기서 줄에 섬) |
-| `STREAM_CHANS` | `bat,sonar,line,yaw,br,bd,near,far,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼, `near` · `far`가 있으면 위(먼) 구역에만 보인 것을 새 선으로 안 받음 |
+| `STREAM_CHANS` | `bat,sonar,line,yaw,br,bd,near,mid,far,color` (기본) | `line`이 있어야 선 유실 정지, `yaw`가 있어야 갈림길 돌기 각도를 잼, `near` · `mid` · `far`가 있으면 위(먼) 구역에만 보인 것을 새 선으로 안 받음 |
 | `LINE_GUARD` · `LINE_LOST_S` | `1` · `1.0` | 선 유실 정지 켜기 · 시간 |
 | `SENSOR_STALE_S` · `ACK_TIMEOUT_S` | `1.0` · `1.5` | 측정값 끊김 · F 답 기다림 |
 | `PATROL_STRIDE` · `PATROL_ANGLE` · `MOVE_MS` | `50` · `25` · `10000` | 순찰 F 값. 처음 실기에서는 보폭을 낮춰 시작 (예 `30`) |
@@ -181,6 +181,6 @@ Invoke-RestMethod -Method Post "http://localhost:8000/robots/A/cmd" -ContentType
 
 ## 다른 파트에 전할 것
 
-- **보드 (firmware/dog)**: ① `F` 중 선을 놓치면(-1) 직진함 → 보드에서도 일정 시간 넘게 -1이면 멈추고 `CMD|E|t|lost|1|$`를 보내 주면 Pi보다 빠름 (지금은 Pi가 1초 뒤 멈춤). ② 2초 감시로 멈출 때 알림이 없음 → `CMD|E|t|halt|quiet|$` 같은 알림이 있으면 Pi가 바로 압니다 (지금은 Pi가 포트 다시 열림·2초 넘게 못 보냄으로 짐작). ③ 배터리 값 단위 (Pi는 mV로 보고 6.4~8.4V → %). ④ 실기에서 쓸 보폭·각도 값을 시험 도구 결과(`tools/mechdog-test/results/`)로 남겨 주면 `PATROL_STRIDE`·`PATROL_ANGLE` 기본값을 맞춥니다.
+- **보드 (firmware/dog)**: ① `F` 중 선을 놓치면(-1) 직진함 → 보드에서도 일정 시간 넘게 -1이면 멈추고 `CMD|E|t|lost|1|$`를 보내 주면 Pi보다 빠름 (지금은 Pi가 1초 뒤 멈춤). ② 2초 감시로 멈출 때 알림이 없음 → `CMD|E|t|halt|quiet|$` 같은 알림이 있으면 Pi가 바로 압니다 (지금은 Pi가 포트 다시 열림·2초 넘게 못 보냄으로 짐작). ③ 배터리 값 단위 (Pi는 mV로 보고 6.4~8.4V → %). ④ 실기에서 쓸 보폭·각도 값을 주행 시험 기록(`tools/drive-test`)으로 남겨 주면 `PATROL_STRIDE`·`PATROL_ANGLE` 기본값을 맞춥니다.
 - **서버**: state의 `status`는 보드가 `F`에 ok 한 뒤에만 `patrol`입니다. 안전 정지는 `idle`로 보이고 이유는 state의 `hold`에 있습니다 (`null`이면 정지 이유 없음 → 서버가 자동 출발시켜도 됨). cmd는 retain 없이 보내 주세요 (보관된 cmd는 Pi가 버림).
 - **공통 약속**: 바꾼 것 없음 (`common/protocol.py`, `docs/protocol.md` 그대로).

@@ -244,6 +244,8 @@ class DogLink:
                 if parts[0] == "D":
                     self.d_gap.note()
                 self.inbox.put(parts)
+            else:  # 깨진 줄 (보드 출력이 섞였거나 잡음): 답을 잃으면 no_ack로만 보여서 남김
+                log.warning("보드 줄 버림: %r", raw[:120])
 
     def _hb_loop(self):
         paused = False
@@ -283,6 +285,7 @@ class FakeDog:
         self.line = 80.0        # 선 중심 x, -1이면 선을 못 찾음
         self.yaw = 0.0          # 돈 각도 (+ 왼쪽)
         self.near = None        # 아래 구역 선 x (None이면 line과 같게)
+        self.mid = -1.0         # 가운데 구역 선 x
         self.far = -1.0         # 위(먼) 구역 선 x
         self.bat = 7800
         self.period = 0
@@ -352,7 +355,7 @@ class FakeDog:
         if self.period and self.connected and not self.mute:
             t = int((time.monotonic() - self._t0) * 1000)
             vals = {"bat": self.bat, "sonar": self.sonar, "line": self.line, "yaw": self.yaw,
-                    "near": self.line if self.near is None else self.near, "far": self.far}
+                    "near": self.line if self.near is None else self.near, "mid": self.mid, "far": self.far}
             self.inject("D", t, *[vals.get(c, -1) for c in self.chans])
 
     def _stream(self):
