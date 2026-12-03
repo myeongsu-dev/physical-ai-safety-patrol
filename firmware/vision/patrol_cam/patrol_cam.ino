@@ -118,7 +118,7 @@ static volatile bool rawAll = false;  // RAW 1: USB 영상도 상자 없이 (Wi-
 #define JPG_Q 40      // 상자 그린 영상
 // ArUco: detectTask가 회색 한 장을 넘기면 markerTask(코어 0)가 찾음. 못 끝냈으면 그 장은 건너뜀
 #define MK_REG 0xB1
-#define MK_Y0 40      // 이 줄(320x240) 위는 안 봄: 멀어서 세로가 납작해 25mm도 못 읽음 (2026-11-30 실측)
+#define MK_Y0 20      // 이 줄(320x240) 위는 안 봄: 멀어서 세로가 납작해 못 읽음. 40일 때 모든 마커가 처음 잡히는 높이가 이 선에 걸려 내림 (12/03 /marker 기록)
 #define MK_LOG 4096   // /marker 기록 장 수 (초당 약 15장이면 4분 남짓)
 struct MkLog { uint32_t ms; int8_t id; uint8_t cy, side, line; };  // cy · side는 320x240 기준 /2, line은 아래 구역 선 x(없으면 0)
 static uint8_t *mgray = NULL;
