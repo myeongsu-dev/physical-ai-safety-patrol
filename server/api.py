@@ -240,9 +240,10 @@ class Server:
             if msg["type"] == "flame" and m in map_config.MARKERS:
                 where = self.flame_at(robot, m)
                 self.flame_where[e["id"]] = where       # 마커 없이 화재 확정할 때 씀
-                if self.mode == "evacuate" and self.add_fire(where):
-                    log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
-                    self.start_evac(self.fires)         # 불이 번짐: 그 자리도 피해서 다시 안내
+                with self.lock:                         # 관리자의 대피 해제(set_mode)와 엇갈리지 않게
+                    if self.mode == "evacuate" and self.add_fire(where):
+                        log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
+                        self.start_evac(self.fires)     # 불이 번짐: 그 자리도 피해서 다시 안내
 
     WALKING = ("patrol", "go", "dock")
 
@@ -501,26 +502,26 @@ class Server:
             if not fire:
                 raise ValueError("fire가 비었음")
             fire = [dispatch.fire_item(f) for f in fire]            # bool · "7" · 없는 번호 · 안 이어진 길은 ValueError
-        was = self.mode
-        self.mode = mode
-        self.restore_evac_at = None
-        if mode != was:
-            with self.lock:
+        with self.lock:   # MQTT 스레드(대피 중 새 불꽃) · 1초 tick(대피 해제 대기 출발)과 대피 상태를 같이 건드림 (검수 16번)
+            was = self.mode
+            self.mode = mode
+            self.restore_evac_at = None
+            if mode != was:
                 self.traffic.reset()
-        if mode == "normal":
-            self.evac, self.fire, self.fires = None, None, []
-        self.publish(protocol.MODE_TOPIC, {"mode": mode})
-        self.hub.push({"kind": "mode", "mode": mode})
-        if mode == "evacuate":
-            for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
-                self.add_fire(f)
-            if not self.fires:
-                for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+            if mode == "normal":
+                self.evac, self.fire, self.fires = None, None, []
+            self.publish(protocol.MODE_TOPIC, {"mode": mode})
+            self.hub.push({"kind": "mode", "mode": mode})
+            if mode == "evacuate":
+                for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
                     self.add_fire(f)
-            self.start_evac(self.fires)
-        elif was == "evacuate":
-            self.end_evac()
-        self.save_state()
+                if not self.fires:
+                    for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+                        self.add_fire(f)
+                self.start_evac(self.fires)
+            elif was == "evacuate":
+                self.end_evac()
+            self.save_state()
 
     def add_fire(self, where):
         """불 더하기 (마커 또는 두 마커 사이 길 (a, b)). 새로 더했으면 True"""
@@ -1308,6 +1309,17 @@ def selfcheck():
     st("A", 4, "idle", hold="guide", role="A"); st("A", 9, "idle", hold="guide", role="A")
     srv.fleet.roles["A"] = "A"; now[0] += RESUME_GAP_S + 1; srv.tick()
     assert ("potent/A/cmd", {"cmd": "resume"}) in srv.sent, srv.sent
+    # 검수 16번: 대피 상태는 lock 안에서만 바뀜 (다른 스레드가 lock을 쥔 동안 set_mode는 기다림)
+    held, done = threading.Event(), threading.Event()
+    def holder():
+        with srv.lock:
+            held.set()
+            time.sleep(0.3)
+    th = threading.Thread(target=holder); th.start(); held.wait()
+    tm = threading.Thread(target=lambda: (srv.set_mode("evacuate"), done.set())); tm.start()
+    assert not done.wait(0.15) and srv.mode == "normal", "set_mode가 lock 없이 바꿈"
+    th.join(); tm.join(); assert done.is_set() and srv.mode == "evacuate"
+    srv.set_mode("normal")
     print("api ok")
 
 
