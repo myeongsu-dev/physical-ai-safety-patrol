@@ -212,6 +212,8 @@ class Server:
                 self.fleet.update_state(robot, msg)
                 self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
                 self.note_marker(robot, msg)
+                if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
+                    self.traffic._drop(robot)
                 self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
@@ -397,6 +399,11 @@ class Server:
             self.send_traffic(self.traffic.departed(robot))
             log.info("%s 도크에서 출발 (역할 %s)", robot, role)
             return [{"topic": t, "msg": m} for t, m in pairs]
+        if self.fleet.robots[robot].get("dock_phase") == "in":  # 도크 사각형으로 들어가다 섬: 줄까지 마커 없이 걸으니
+            msg = protocol.command("resume")                    # 예약 없이 resume (예약하면 12가 안 풀림, D님 리뷰)
+            self.publish(protocol.topic(robot, "cmd"), msg)
+            log.info("%s 도크 사각형에서 다시 출발 (예약 없음)", robot)
+            return [{"topic": protocol.topic(robot, "cmd"), "msg": msg}]
         old = self.fleet.role_of(robot)                        # 현장: 다음 마커를 먼저 예약
         new_role = role is not None and role != old
         if new_role:
@@ -419,6 +426,9 @@ class Server:
         if not self.pending or now - self.last_rejoin < RESUME_GAP_S:
             return
         for robot in list(self.pending):
+            if not self.fleet.online(robot):                   # 끊김: 빼고 다시 붙으면 rejoin이 맡음 (목록이 안 비면 자동 출발이 멈춤)
+                self.pending.remove(robot)
+                continue
             hold = self.fleet.robots.get(robot, {}).get("hold")
             if hold not in ("guide", None):                    # 그사이 다른 이유로 섬 (관리자 stop 등): 사람이 봄
                 self.pending.remove(robot)
@@ -439,6 +449,8 @@ class Server:
         if self.halted:
             self.pending.clear()
             for robot in sorted(self.fleet.robots):
+                if robot in self.guided:      # 대피 화살표를 띄우고 이미 서 있음: stop을 보내면 엣지가 화살표를 끔 (팀장님 리뷰)
+                    continue
                 self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
         log.warning("전체 정지 %s", "켬" if self.halted else "풂")
         self.hub.push({"kind": "halt", "on": self.halted})
@@ -650,7 +662,8 @@ def create_app(server):
     def fleet_start():
         """빈 역할을 도크 줄 맨 앞 로봇에게 줘서 한 대 출발 (자동 출발과 같은 규칙, 배터리 기준만 BATTERY_RETURN 초과)"""
         with server.lock:
-            free = [r for r in protocol.ROLES if r not in server.fleet.roles or not server.fleet.online(server.fleet.roles[r])]
+            busy = {n for n in server.fleet.roles.values() if server.fleet.on_duty(n) or server.fleet.lost(n)}
+            free = [r for r in protocol.ROLES if server.fleet.roles.get(r) not in busy]   # auto_assign과 같은 기준 (팀장님 리뷰)
             line = server.fleet.dock_line()
             if not free or not line:
                 return {"sent": []}
@@ -1185,6 +1198,37 @@ def selfcheck():
     srv.set_mode("evacuate")
     assert ("potent/C/cmd", {"cmd": "stop"}) in srv.sent, srv.sent
     srv.set_mode("normal")
+    # PR #121 리뷰 재현
+    now = [20000.0]
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    c = TestClient(create_app(srv))
+    def st(robot, m, status="patrol", hold=None, role=None, phase=None):
+        srv.on_mqtt(f"potent/{robot}/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold,
+                                                             "role": role, "dock_phase": phase}))
+    # 1) 끊긴 현장 로봇(A, 역할 A)의 코스를 /fleet/start가 도크 로봇(D)에게 주지 않음
+    st("A", 4, role="A"); st("A", 9, role="A"); st("B", 7, role="B"); st("D", 15, "idle")
+    srv.fleet.roles.update({"A": "A", "B": "B"})
+    now[0] += ONLINE_SEC + 1; st("B", 7, role="B"); st("D", 15, "idle")
+    assert srv.fleet.lost("A") and c.post("/fleet/start").json()["sent"] == [] and srv.fleet.roles["A"] == "A"
+    # 2) 대피 중 전체 정지: guide 받은 로봇에는 stop 안 보냄 (화살표 유지)
+    st("A", 9, role="A")
+    srv.set_mode("evacuate"); guided = set(srv.guided); srv.sent.clear()
+    srv.halt_all(True)
+    stopped = {t.split("/")[1] for t, m in srv.sent if m.get("cmd") == "stop"}
+    assert guided and not guided & stopped, (guided, stopped)
+    srv.halt_all(False); srv.set_mode("normal")
+    # 3) 대기 목록의 로봇이 끊기면 빠짐 (자동 출발이 계속 멈추지 않게)
+    srv.pending = ["B"]; now[0] += ONLINE_SEC + 1; st("D", 15, "idle"); now[0] += RESUME_GAP_S + 1
+    srv.resume_pending()
+    assert srv.pending == [], srv.pending
+    # 4) 사각형으로 들어가다 선 로봇(dock_phase in)은 예약 없이 resume, 줄에 서면(queue) 남은 예약을 풂
+    st("C", 15, "idle", hold="line", phase="in")
+    srv.traffic.cur["C"] = 15; srv.sent.clear()
+    assert c.post("/robots/C/cmd", json={"cmd": "resume"}).status_code == 200
+    assert ("potent/C/cmd", {"cmd": "resume"}) in srv.sent and 12 not in srv.traffic.reserved, srv.traffic.reserved
+    srv.traffic.reserved[12] = {"robot": "C", "at": now[0], "from": 15}
+    st("C", 15, "idle", phase="queue")
+    assert 12 not in srv.traffic.reserved, srv.traffic.reserved
     print("api ok")
 
 
