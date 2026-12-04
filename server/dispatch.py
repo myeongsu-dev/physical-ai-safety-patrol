@@ -176,18 +176,6 @@ def evac_posts(arrows, fire, occupied=(), count=2, start=None):
         picked.append(m)
     return picked
 
-def away_from_fire(arrows, marker):
-    """불난 마커에 서 있는 로봇의 화살표 방향 (12/04): 이웃 중 출구까지 가장 가까운(갈 수 있는) 쪽. 없으면 None"""
-    by = {a["marker"]: a for a in arrows}
-    best = None
-    for n in edges().get(marker, ()):
-        a = by.get(n)
-        if not a or a["dir"] == "x":
-            continue
-        if best is None or len(a["path"]) < len(best[1]["path"]):
-            best = (n, a)
-    return compass(marker, best[0]) if best else None
-
 def guide_commands(fleet, arrows):
     """대피 시작 때 연결된 로봇마다 보낼 guide 명령 [(로봇, 명령 dict)]. 마커나 방향을 모르는 로봇은 뺀다.
     도크에서 쉬는 로봇도 뺀다 (현장에 없고, 대피가 끝나 resume을 받으면 쉬던 로봇이 걸어 나가므로)."""
@@ -203,8 +191,9 @@ def guide_commands(fleet, arrows):
         p = a["path"]
         then = compass(p[1], p[2]) if len(p) >= 3 else None     # 다음 마커에서 꺾는 방향
         d = EXIT_DIR.get(a["marker"], a["dir"]) if a["dir"] == "here" else a["dir"]   # 출구면 비상구 쪽
-        if d == "x":
-            d = away_from_fire(arrows, a["marker"]) or "x"   # 불난 마커에 서 있으면 불에서 멀어지는 쪽
+        if d == "x" and fleet.heading.get(robot) in COMPASS:
+            # 불난 마커에 서 있음: 불은 카메라가 본 앞쪽 → 불 반대(로봇 뒤쪽)를 가리킴. 로봇은 움직이지 않고 화살표만
+            d = COMPASS[(COMPASS.index(fleet.heading[robot]) + 2) % 4]
         arrow = robot_arrow(d, fleet.heading.get(robot), then)
         if arrow:
             out.append((robot, protocol.command("guide", arrow=arrow)))
