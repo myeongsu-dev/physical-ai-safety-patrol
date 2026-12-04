@@ -113,6 +113,9 @@ EVENT_COOLDOWN_S = _get("EVENT_COOLDOWN_S", 30.0, float)  # 같은 종류 이벤
 BOARD_OK_S = _get("BOARD_OK_S", 1.0, float)            # 보드 측정값(D)이 이 안에 왔으면 board.ok
 CAM_OK_S = _get("CAM_OK_S", 2.0, float)                # 머리 카메라 장이 이 안에 왔으면 cam.ok
 FLOOR_WEB_PORT = _get("FLOOR_WEB_PORT", 8090, _int)    # 바닥 비전 모듈 화면(firmware/vision/view.py). 켜져 있을 때만 floor_web 링크
+# 바닥 카메라 각도 맞추는 중 표시 파일: view.py가 0.5초마다 갱신, agent는 있으면 hold "calib"로 멈추고 없어지면 풂
+FLOOR_CALIB_FLAG = _get("FLOOR_CALIB_FLAG", os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else os.environ.get("TEMP", "/tmp"), "potent-floor-calib"))
+FLOOR_CALIB_STALE_S = _get("FLOOR_CALIB_STALE_S", 3.0, float)   # 표시 파일이 이만큼 안 바뀌면 끝난 것으로 봄 (view.py가 죽어도 풀림)
 
 # ---------- 기록 (edge/logs.py) ----------
 LOG_FILE = _get("LOG_FILE", "")                          # 비우면 화면(stderr)만. SSH로 직접 켤 때 예: ~/edge-agent.log
