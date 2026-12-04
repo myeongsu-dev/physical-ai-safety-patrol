@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.5"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.6"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -20,7 +20,8 @@ STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 �
 GAIT = (100, 300, 20)
 
 dog = MechDog()
-sonar = Hiwonder_IIC.I2CSonar(Hiwonder_IIC.IIC(1))
+iic1 = Hiwonder_IIC.IIC(1)  # 포트 1: 초음파 (+ MP3를 여기 꽂은 로봇)
+sonar = Hiwonder_IIC.I2CSonar(iic1)
 
 
 def optional(make):
@@ -36,7 +37,8 @@ cam = optional(lambda: Hiwonder_IIC.ESP32S3Cam(Hiwonder_IIC.IIC(2)))
 tube = optional(Hiwonder.Digitaltube)
 # MP3 모듈: Hiwonder_IIC.MP3(주소 0x7B). 함수는 play · volume · next · prev · pause · loop_on · loop_off (2026-12-02 보드에서 dir로 확인).
 # 포트 2는 비전 모듈과 같이 씀. 없으면 A 명령이 "MP3 없음"으로 답한다
-mp3 = optional(lambda: Hiwonder_IIC.MP3(Hiwonder_IIC.IIC(2)))
+MP3_PORT = 1  # MP3 모듈을 꽂은 I2C 포트 (12/04: D는 1번 포트에 꽂음. 2번이면 비전 모듈과 같은 줄)
+mp3 = optional(lambda: Hiwonder_IIC.MP3(iic1 if MP3_PORT == 1 else Hiwonder_IIC.IIC(2)))
 # 미션맵 선은 검은 테이프. 비전 모듈에 firmware/vision/patrol_cam을 구워야 검정을 찾는다 (README)
 line_color = getattr(cam, "BLACK", 0) if cam else 0
 
