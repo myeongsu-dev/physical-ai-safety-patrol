@@ -2,7 +2,7 @@
 // 지도: 바탕(구역, 통로, 마커, 비상구, 충전 스테이션) 위에 화재 위치, 대피 화살표, (관리자 화면) 로봇 위치를 얹는다.
 
 import {
-  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, startResync, finishResync, cancelResync, markerAlertText, helmetLog, linkAlertList, linkAlertText,
+  createStore, apply, setServer, connectionSummary, safetySummary, openAlerts, robotPlace, alertHistory, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, HOLD_TEXT, stopRequestView, STOP_WAIT_MS, startResync, finishResync, cancelResync, markerAlertText, helmetLog, linkAlertList, linkAlertText, alertWhere,
 } from "./store.js";
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
@@ -666,7 +666,7 @@ function renderHelmet(now) {
     ${top ? `<p class="helmet-where"><span class="muted">자주 나온 위치</span> ${top}</p>` : ""}
     <p class="helmet-hint muted">최근 것부터. 누르면 사진과 위치</p>
     <ul class="helmet-list">${h.recent.slice(helmetPage * PER_PAGE, (helmetPage + 1) * PER_PAGE).map((e) => `<li><button type="button" class="helmet-btn" data-alert="${esc(e.id)}">
-      <span>${e.ts ? whenText(e.ts) : "-"}</span><span>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</span>
+      <span>${e.ts ? whenText(e.ts) : "-"}</span><span>${whereText(e) || "-"}</span>
       <span class="muted">${esc(robotLabel(e.robot))}</span><span class="helmet-photo${e.photo ? "" : " none"}">${e.photo ? "사진" : "사진 없음"}</span>
     </button></li>`).join("")}</ul>
     ${h.recent.length > PER_PAGE ? pagerHtml(h.recent.length, helmetPage, "mpage") : ""}`;
@@ -694,7 +694,7 @@ function historyRow(h) {
     <td class="type ${cls}">${esc(label)}</td>
     <td>${esc(robotLabel(e.robot))}</td>
     <td>${h.role ? `${esc(h.role)} 경로` : "-"}</td>
-    <td>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</td>
+    <td>${whereText(e) || "-"}</td>
     <td class="state ${h.event.checked ? (e.false_alarm ? "done false-alarm" : "done") : "open"}">${state}</td>
     <td>${e.photo
       ? `<a class="photo-btn" href="${esc(e.photo)}" data-photo="${esc(e.photo)}">사진 보기</a>`
@@ -867,7 +867,7 @@ async function releaseFlames() {
 
 function alertItem(e) {
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
-  const where = [e.marker != null ? `마커 ${esc(e.marker)}` : "", esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
+  const where = [whereText(e), esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
   return `<li><button type="button" class="alert-btn" data-alert="${esc(e.id)}">
     <span class="type ${cls}">${esc(label)}</span>
     <span class="at">${e.ts ? clock(e.ts * 1000) : ""}</span>
@@ -882,8 +882,15 @@ function closedText(e) {
 // 팝업의 경보 해제 버튼 두 개 (관리자 화면)
 //   경보 해제: 실제로 일어난 일이고 현장 조치를 확인함 (정탐)
 //   오탐: 로봇이 잘못 본 것. 서버에 오탐으로 기록해 나중에 모델을 고칠 때 쓴다
+// 경보 위치 글: "마커 7", 불꽃 경보 자리가 두 마커 사이 길이면 "마커 11-10 사이" (가던 방향 순서). 모르면 ""
+function whereText(e, html = true) {
+  const w = alertWhere(store, e);
+  const t = Array.isArray(w) ? `마커 ${w[0]}-${w[1]} 사이` : w != null ? `마커 ${w}` : "";
+  return html ? esc(t) : t;
+}
+
 // 불꽃 감지 팝업에만: 관리자가 사진이나 현장을 보고 화재로 확정하면 대피 모드로 바꾼다.
-// POST /mode {"mode": "evacuate", "fire": 마커}. 누르기 전에 팝업 안에서 한 번 더 묻는다.
+// POST /mode {"mode": "evacuate", "fire": [[마커, 다음 마커]] 또는 마커}. 누르기 전에 팝업 안에서 한 번 더 묻는다.
 // fire는 서버가 지도에 불난 곳을 그리고 대피 길에서 빼는 데 쓴다 (서버가 받도록 부탁함. 안 받아도 대피 모드는 됨)
 const fireConfirm = { asking: null, pending: false, error: null }; // asking: 묻고 있는 경보 id
 
@@ -922,9 +929,16 @@ async function confirmFire(id, sure) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const fire = Number.isInteger(e?.marker) && e.marker in MARKERS ? e.marker : null;
-    let res = await send(fire != null ? { mode: "evacuate", fire } : { mode: "evacuate" });
-    if (res.status === 400 && fire != null) res = await send({ mode: "evacuate" });
+    // 불꽃 경보 자리가 두 마커 사이 길이면 [[a, b]]로 보낸다 (서버는 목록 안의 [a, b]를 길로 봄. [a, b]만 보내면 마커 두 개).
+    // 길을 안 받으면(400) 마커 하나로, 그것도 안 되면 fire 없이
+    const marker = Number.isInteger(e?.marker) && e.marker in MARKERS ? e.marker : null;
+    const spot = alertWhere(store, e);
+    const tries = [Array.isArray(spot) ? [spot] : null, marker, null].filter((f, i, all) => i === all.length - 1 || f != null);
+    let res;
+    for (const fire of tries) {
+      res = await send(fire != null ? { mode: "evacuate", fire } : { mode: "evacuate" });
+      if (res.status !== 400) break;
+    }
     if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
     const prevMode = store.mode;
     apply(store, { kind: "mode", mode: (await res.json()).mode });
@@ -1081,7 +1095,7 @@ function popupFields(e) {
   const rows = [["시각", e.ts ? `${dateText(e.ts * 1000)} ${clock(e.ts * 1000)}` : "-"], ["로봇", robotLabel(e.robot)]];
   const role = store.history.get(e.id)?.role;
   if (role) rows.push(["경로", `${role} 경로`]);
-  rows.push(["위치", e.marker != null ? `마커 ${e.marker}` : "-"]);
+  rows.push(["위치", whereText(e, false) || "-"]);
   if (e.conf != null) rows.push(["신뢰도", `${Math.round(e.conf * 100)}%`]);
   if (e.type === "obstacle" && e.person != null) rows.push(["사람", e.person ? "있음" : "없음"]);
   if (delays.has(e.id)) rows.push(["감지→화면", delayText(delays.get(e.id))]);
@@ -1117,7 +1131,9 @@ function renderPopup() {
   dockShown = showDock;
   syncDockLayout();
   const spot = document.getElementById("map").querySelector(".alert-spot");
-  if (spot) spot.innerHTML = showDock ? alertSpot(e.marker) : "";
+  // 대피 중 불꽃 경보는 화재 층이 이미 불 자리를 그리므로 "경보" 표시는 안 얹는다 (글자가 "화재"와 겹침)
+  const fireShown = store.mode === "evacuate" && e?.type === "flame";
+  if (spot) spot.innerHTML = showDock && !fireShown ? alertSpot(alertWhere(store, e)) : "";
   wrap.className = docked ? "popup-wrap docked" : "popup-wrap";
   if (e && alertState.mapPeek) {
     wrap.hidden = true;
@@ -1132,11 +1148,11 @@ function renderPopup() {
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
   const more = alertState.view == null ? alertState.queue.length - 1 : 0;
   // 위치 글: "마커 7"을 크게, 감지한 로봇은 작게. 지도보다 먼저 읽히게 지도 위에 둔다
-  const whereMain = e.marker != null ? `마커 ${esc(e.marker)}` : "위치 모름";
+  const whereMain = whereText(e) || "위치 모름";
   const where = [whereMain, esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
   const whereLine = `<p class="popup-where"><span class="where-main">${whereMain}</span> <span class="where-robot">${esc(robotLabel(e.robot))}</span></p>`;
   const miniMap = `
-        <svg class="mini-map" viewBox="${VIEWBOX}" role="img" aria-label="경보 위치: ${where}">${baseMap()}${alertSpot(e.marker)}</svg>`;
+        <svg class="mini-map" viewBox="${VIEWBOX}" role="img" aria-label="경보 위치: ${where}">${baseMap()}${alertSpot(alertWhere(store, e))}</svg>`;
 
   let body, actions = "";
   if (admin) {
