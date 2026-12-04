@@ -359,6 +359,11 @@ class Agent:
             self.turn = None
             return
         yaw = self.board.values.get("yaw")
+        if t["yaw0"] is None and t.get("gm") and not t.get("gone_at"):   # E18b
+            if now - t.get("seen", t["t0"]) >= config.MARKER_GONE_GAP_S:
+                t["gone_at"], t["at"] = now, min(t["at"], now + config.MARKER_GONE_WAIT_S)
+                log.info("마커 지나감 (처음 본 뒤 %.1f초, 마지막으로 본 뒤 %.1f초, 사라짐 %d번) → %.1f초 뒤 %s 돌기",
+                         now - t["t0"], now - t.get("seen", t["t0"]), t.get("dash", 0), config.MARKER_GONE_WAIT_S, t["name"])
         if t["yaw0"] is None:
             br = self.board.values.get("br")
             bd = self.board.values.get("bd")
@@ -613,10 +618,8 @@ class Agent:
         elif ch == "color":
             if val in ("-", ""):
                 t = self.turn
-                if t is not None and t.get("gm") and t["yaw0"] is None and not t.get("gone_at"):   # E18
-                    now = self.clock()
-                    t["gone_at"], t["at"] = now, min(t["at"], now + config.MARKER_GONE_WAIT_S)
-                    log.info("마커 사라짐 (처음 본 뒤 %.1f초) → %.1f초 뒤 %s 돌기", now - t["t0"], config.MARKER_GONE_WAIT_S, t["name"])
+                if t is not None and t.get("gm") and t["yaw0"] is None:   # E18b: 기록만 (한 장 놓쳐도 옴)
+                    t["dash"] = t.get("dash", 0) + 1
                 return
             if _marker_id(val) not in route.map_config.MARKERS:
                 log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)
@@ -624,6 +627,8 @@ class Agent:
             if not self.dispatched and self.status not in MOVING:   # E13: 출발 전 서 있는 로봇은 위치를 안 받음
                 return
             new = not _same(val, self.marker)
+            if not new and self.turn is not None and self.turn.get("gm"):   # E18b: 아직 보임
+                self.turn["seen"] = self.clock()
             if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
                 self.pp_marker = self.prev_marker

@@ -1110,10 +1110,15 @@ def check_k(spool):
             for m in (15, 12, 7):
                 dog9.inject("E", 1, "color", m)
                 run(ag9, clock9, 0.1)
-            run(ag9, clock9, config.MARKER_GONE_MAX_S * 0.5)
+            run(ag9, clock9, 0.3)
             assert ag9.turn is not None and ag9.turn["yaw0"] is None, "사라지기 전에는 안 돎"
-            dog9.inject("E", 1, "color", "-")
-            run(ag9, clock9, config.MARKER_GONE_WAIT_S + 0.3)
+            dog9.inject("E", 1, "color", "-")   # 한 장 놓침: 이것만으로는 안 돎
+            run(ag9, clock9, 0.1)
+            assert ag9.turn["yaw0"] is None
+            ag9.turn["seen"] = clock9.t   # 보드가 같은 마커를 다시 보냄(아직 보임)
+            run(ag9, clock9, config.MARKER_GONE_GAP_S * 0.5)
+            assert ag9.turn["yaw0"] is None
+            run(ag9, clock9, config.MARKER_GONE_GAP_S + config.MARKER_GONE_WAIT_S + 0.3)
             assert ag9.turn["yaw0"] is not None and ag9.turn.get("gone_at")
         finally:
             config.MARKER_GONE_TURN = 0
