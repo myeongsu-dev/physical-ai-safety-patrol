@@ -1030,7 +1030,7 @@ class Agent:
         self.last_frame_ts = frame.ts
         if self.model is None or not self.model.ready:
             return
-        if self.status == "guide":
+        if self.status == "guide" or getattr(self, "mode", None) == "evacuate":   # E26
             return
         if not getattr(self, "dispatched", True) and self.status not in MOVING:   # E23: 도크 대기 중엔 감지 안 함
             return
