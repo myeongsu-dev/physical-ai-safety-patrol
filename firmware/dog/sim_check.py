@@ -783,4 +783,9 @@ clock[0] += 300; cmd("F", 50, 25, 5000); assert dt.st["side"] == -1, dt.st["side
 cmd("S"); clock[0] += dt.MSTEER_MS + 100
 cmd("F", 50, 25, 5000); assert dt.st["side"] == 1                                # 오래 전 돌기는 안 씀: 서 있다가 F는 예전대로
 cmd("S")
+# Pi가 왼쪽으로 돌린 직후 F에서 오른쪽 가지(branch -1 → side 오른쪽)가 보여도 찾는 쪽은 왼쪽 유지 (15회차 D 7: T자에서 오른쪽으로 돎)
+cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+rfollow(branch=1, bd=20.0); rfollow(branch=1, bd=20.0)
+assert dt.st["side"] == 1, dt.st["side"]
+cmd("S"); dt.st["msteer"] = None
 print("sim_check ok")
