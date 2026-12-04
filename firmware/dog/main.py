@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.2"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.3"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -407,6 +407,8 @@ def run_for(ms, mode, args):
 
 
 def c_move(stride, angle, ms):
+    if int(angle):
+        st["msteer"] = (1 if int(angle) > 0 else -1, now())  # 마지막으로 돈 쪽 · 시각 (M이 끝난 뒤 온 F도 이어 찾게)
     dog.move(int(stride), int(angle))
     run_for(ms, "move", (int(stride), int(angle)))
 
@@ -418,8 +420,8 @@ def c_follow(stride, angle, ms):
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
         # Pi의 갈림길 돌기(M, 조향 있음) 바로 뒤면 그 방향으로 이어 찾음: 덜 돈 채 넘겨받아 선이 비스듬하면 찾기에 들어가는데,
         # 기본값(왼쪽)으로 찾으면 오른쪽 모서리에서 반대로 돌아 놓쳤음 (12/04 13회차 C 10, 이벤트 2회차 C 15)
-        prev = st["args"] if st["mode"] == "move" and st["args"] and len(st["args"]) >= 2 else None
-        side0 = (1 if prev[1] > 0 else -1) if prev and prev[1] else 1
+        mst = st.get("msteer")  # Pi 돌기(M)가 MSTEER_MS 안이면 (M이 아직 도는 중이든 이미 끝났든) 그 쪽부터
+        side0 = mst[0] if mst and time.ticks_diff(now(), mst[1]) <= MSTEER_MS else 1
         gyro["yaw"] = 0.0  # 출발 방향 = 0
         # marker_t는 그대로: M(마커에서 돌기) 뒤 첫 F에서 지우면 마커 통과 직진 · 모서리 무시가 풀렸음 (리뷰 F10). 시각이라 저절로 지남
         st.update(win=[], search=None, side=side0, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
@@ -662,6 +664,7 @@ SEARCH_ANGLE = 40
 SEARCH_FIRST_DEG = 65.0
 SEARCH_BACK_DEG = 65.0
 SEARCH_FIRST_MS = 8000
+MSTEER_MS = 3000  # Pi 돌기(M) 뒤 이 안에 온 F는 그 조향 쪽부터 찾음 (M이 끝나 멈춘 뒤라도, 12/04 14회차)
 SEARCH_RESUME_MS = 1500  # 찾다가 잠깐 잡은 선을 이 안에 다시 놓치면 이전 찾기를 이어감 (12/04 11회차: 한쪽으로만 계속 돎)
 SEARCH_MS = 24000  # 65° + 130° 약 195°, 초당 약 10°
 # 선이 안 보일 때 앞 HIDDEN_CM 안에 무엇이 있으면 가려진 것으로 보고 돌지 않고 서서 기다림 (2026-12-01 출발 때 바로 앞 로봇에 가려

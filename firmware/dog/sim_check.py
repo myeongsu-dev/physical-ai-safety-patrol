@@ -165,6 +165,7 @@ for _ in range(4):
     clock[0] += 100; dt.tick_motion()
 assert moves[-1] == (-50, 0)
 cmd("S"); sonar_cm[0] = 100.0  # 앞이 빔 (HIDDEN_CM 안이면 선이 가려진 것으로 봄)
+dt.st["msteer"] = None         # 위 M 시험의 조향이 아래 F 시험의 찾는 쪽에 들어가지 않게
 # 선 따라가기: 선 x=80(가운데)이면 직진
 Cam.line = [bytes(7), bytes([5, 80, 60, 0, 0, 0, 0]), bytes([5, 80, 100, 0, 0, 0, 0])]
 cmd("F", 50, 25, 10000); dt.tick_motion(); assert moves[-1] == (50, 0)
@@ -775,6 +776,11 @@ cmd("S"); cmd("M", 15, -40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
 assert dt.st["side"] == -1, dt.st["side"]
 cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
 assert dt.st["side"] == 1
-cmd("S"); cmd("F", 50, 25, 5000); assert dt.st["side"] == 1                     # 서 있다가 F: 예전대로
+# M이 다 끝나 멈춘(done) 뒤에 F가 와도 3초 안이면 그 쪽부터 (14회차: 15 정면 걷기 M이 끝난 뒤 F → 왼쪽부터 찾음)
+cmd("S"); cmd("M", 50, -1, 1200); clock[0] += 1300; dt.tick_motion()
+assert dt.st["mode"] != "move", dt.st["mode"]
+clock[0] += 300; cmd("F", 50, 25, 5000); assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); clock[0] += dt.MSTEER_MS + 100
+cmd("F", 50, 25, 5000); assert dt.st["side"] == 1                                # 오래 전 돌기는 안 씀: 서 있다가 F는 예전대로
 cmd("S")
 print("sim_check ok")
