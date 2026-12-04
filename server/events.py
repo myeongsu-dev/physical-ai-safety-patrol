@@ -29,7 +29,20 @@ class EventLog:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(events)")}
         if "false_alarm" not in cols:                  # 예전 기록 파일이면 칸만 더함
             self.db.execute("ALTER TABLE events ADD COLUMN false_alarm INTEGER")
+        self.db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.db.commit()
+
+    def get_value(self, key):
+        """서버를 다시 켜도 남길 값 (대피 · 전체 정지). 없으면 None"""
+        with self.lock:
+            row = self.db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_value(self, key, value):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+                            (key, json.dumps(value, ensure_ascii=False)))
+            self.db.commit()
 
     def add(self, robot, msg):
         """potent/{robot}/event 하나 저장. 대시보드로 보낼 dict(kind·id·robot 포함)를 돌려준다."""
@@ -94,7 +107,9 @@ class EventLog:
     @staticmethod
     def _row(event_id, robot, body, received, checked, false_alarm):
         """received_ms: 서버가 받은 시각(ms). Pi의 ts_ms와 빼면 이벤트 지연. checked: 닫혔는지, checked_at: 닫은 시각(초), false_alarm: 오탐이면 true (안 닫혔으면 null)"""
-        return {"kind": "event", "id": event_id, "robot": robot, **json.loads(body),
+        # 로봇이 보낸 내용을 먼저 펼치고 서버 값을 뒤에 둠: 로봇이 kind · id · robot을 넣어 보내도 덮어쓰지 못함
+        # (대시보드가 id를 그대로 쓰는 곳이 있어 XSS도 같이 막음)
+        return {**json.loads(body), "kind": "event", "id": event_id, "robot": robot,
                 "received_ms": int(received * 1000),
                 "checked": checked is not None, "checked_at": checked,
                 "false_alarm": None if checked is None else bool(false_alarm)}

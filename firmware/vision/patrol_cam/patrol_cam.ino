@@ -118,7 +118,7 @@ static volatile bool rawAll = false;  // RAW 1: USB 영상도 상자 없이 (Wi-
 #define JPG_Q 40      // 상자 그린 영상
 // ArUco: detectTask가 회색 한 장을 넘기면 markerTask(코어 0)가 찾음. 못 끝냈으면 그 장은 건너뜀
 #define MK_REG 0xB1
-#define MK_Y0 40      // 이 줄(320x240) 위는 안 봄: 멀어서 세로가 납작해 25mm도 못 읽음 (2026-11-30 실측)
+#define MK_Y0 20      // 이 줄(320x240) 위는 안 봄: 멀어서 세로가 납작해 못 읽음. 40일 때 모든 마커가 처음 잡히는 높이가 이 선에 걸려 내림 (12/03 /marker 기록)
 #define MK_LOG 4096   // /marker 기록 장 수 (초당 약 15장이면 4분 남짓)
 struct MkLog { uint32_t ms; int8_t id; uint8_t cy, side, line; };  // cy · side는 320x240 기준 /2, line은 아래 구역 선 x(없으면 0)
 static uint8_t *mgray = NULL;
@@ -169,6 +169,15 @@ static inline uint8_t luma(uint16_t c) {
   return (r * 77 + g * 150 + b * 29) >> 8;
 }
 
+// 선 찾기용 밝기: 세 색 중 가장 밝은 값. 검정 테이프만 세 색이 다 어둡고, 색 있는 것은 한 색이라도 밝아 바닥 쪽으로 감.
+// 초록(G가 R · B보다 GREEN_GAP 넘게 밝음)은 아예 바닥으로 봄 (12/03 실기: 바닥 비상구 초록 표시를 검정 선으로 잡음)
+#define GREEN_GAP 24  // 비상구 초록은 G가 R · B보다 17~37 밝음. 10으로 낮추면 초록빛 도는 카메라에서 검정 테이프의 15%가 바닥으로 지워짐 (12/03 밤 주행)
+static inline uint8_t lineVal(uint16_t c) {
+  uint8_t r = (c >> 11) << 3, g = ((c >> 5) & 0x3F) << 2, b = (c & 0x1F) << 3;
+  if (g > r + GREEN_GAP && g > b + GREEN_GAP) return 255;
+  return max(r, max(g, b));
+}
+
 // 구역 하나에서 가장 굵은 검정 띠를 찾아 out[7]에 채움 (못 찾으면 0)
 // 검정 기준은 구역의 가장 어두운·밝은 밝기의 중간 (thr는 상한). 조명이 바뀌면 고정값으로는 바닥까지 검정이 됨
 // (2026-11-26 해 질 녘: 테이프 없는 바닥을 폭 전체로 잡아 x=79로 직진). 차이가 CONTRAST_MIN보다 작으면 바닥뿐 → 못 찾음
@@ -179,7 +188,7 @@ static void findLine(const uint8_t *buf, int band, int rx1, int rx2, int gapMax,
   uint8_t lo = 255, hi = 0;
   for (int x = 0; x < SW; x++)
     for (int y = y0; y < y1; y++) {
-      uint8_t v = luma(px(buf, x * 2, y * 2));
+      uint8_t v = lineVal(px(buf, x * 2, y * 2));
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
@@ -190,7 +199,7 @@ static void findLine(const uint8_t *buf, int band, int rx1, int rx2, int gapMax,
   for (int x = 0; x < SW; x++) {
     cnt[x] = 0; top[x] = 255; bot[x] = 0; sv[x] = 0;
     for (int y = y0; y < y1; y++) {
-      uint8_t v = luma(px(buf, x * 2, y * 2));
+      uint8_t v = lineVal(px(buf, x * 2, y * 2));
       if (v < t) {
         cnt[x]++;
         sv[x] += v;
@@ -255,7 +264,7 @@ static void detectTask(void *) {
     if (!fb) { delay(10); continue; }
     flipRows(fb->buf);  // 이제 화면 위 = 로봇에서 먼 쪽 (0xA8 = 먼 구역)
     for (int y = 0; y < SH; y++)
-      for (int x = 0; x < SW; x++) gray160[y * SW + x] = luma(px(fb->buf, x * 2, y * 2));
+      for (int x = 0; x < SW; x++) gray160[y * SW + x] = lineVal(px(fb->buf, x * 2, y * 2));
     rowscan::scan(gray160, rtab, rstate, rres);
     uint8_t rr[rowscan::LEN];
     rowscan::pack(rres, rstate.seq, rr);
@@ -287,8 +296,16 @@ static void detectTask(void *) {
         if (a8[0]) rect(shot, a8[3], a8[4], a8[5], a8[6], GREEN);
         if (a9[0]) rect(shot, a9[3], a9[4], a9[5], a9[6], GREEN);
         if (aa[0]) rect(shot, aa[3], aa[4], aa[5], aa[6], GREEN);
-        for (int y = 0; y < SH; y++)  // 매 줄 찾기로 따라간 띠 가운데
-          if (rres.ra[y] != 255) { int x = rres.ra[y] + rres.rb[y]; shot[y * 2 * W + x] = RED; shot[y * 2 * W + x + 1] = RED; }
+        for (int y = 0; y < SH; y++)  // 매 줄 찾기로 따라간 띠 가운데 (모서리 막대 줄은 빼고 아래에서 옆으로 꺾어 그림)
+          if (rres.ra[y] != 255 && (rres.cy0 == 255 || y > rres.cy0 || y < rres.cy1)) {
+            int x = rres.ra[y] + rres.rb[y]; shot[y * 2 * W + x] = RED; shot[y * 2 * W + x + 1] = RED;
+          }
+        if (rres.cy0 != 255) {
+          int yy = (rres.cy0 + rres.cy1);  // 막대 가운데 줄 (320 기준)
+          for (int y = rres.cy0 * 2; y >= yy; y--) { shot[y * W + rres.cx * 2] = RED; shot[y * W + rres.cx * 2 + 1] = RED; }
+          if (rres.cxl != 255) for (int x = rres.cxl * 2; x <= rres.cx * 2; x++) { shot[yy * W + x] = RED; shot[(yy + 1) * W + x] = RED; }
+          if (rres.cxr != 255) for (int x = rres.cx * 2; x <= rres.cxr * 2 + 1; x++) { shot[yy * W + x] = RED; shot[(yy + 1) * W + x] = RED; }
+        }
       }
       xSemaphoreGive(shotReady);
     }
@@ -528,6 +545,16 @@ static esp_err_t markerHandler(httpd_req_t *req) {
   return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+// 저장값 · 선 찾기 상태 보기: GET /info (읽기만, 열쇠 없음). USB INFO의 설정 부분과 같은 이름
+static esp_err_t infoHandler(httpd_req_t *req) {
+  char b[240];
+  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d\n",
+           thr, (int)WiFi.getTxPower(), host, netN, (int)WiFi.RSSI(), geom.pitch, geom.camH, geom.back,
+           rres.rows, rres.phi, rres.a, rres.branch);
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_sendstr(req, b);
+}
+
 // 영상 · 굽기 웹 서버 (Wi-Fi가 붙든 직접 띄우든 같은 서버)
 static void startHttpd() {
   if (httpd) return;
@@ -539,6 +566,8 @@ static void startHttpd() {
   up.uri = "/update"; up.method = HTTP_POST; up.handler = updateHandler;
   httpd_uri_t mk = {};
   mk.uri = "/marker"; mk.method = HTTP_GET; mk.handler = markerHandler;
+  httpd_uri_t inf = {};
+  inf.uri = "/info"; inf.method = HTTP_GET; inf.handler = infoHandler;
   httpd_uri_t wf = {}, wl = {};
   wf.uri = "/wifi"; wf.method = HTTP_POST; wf.handler = wifiHandler;
   wl.uri = "/wifi"; wl.method = HTTP_GET; wl.handler = wifiListHandler;
@@ -546,6 +575,7 @@ static void startHttpd() {
     httpd_register_uri_handler(httpd, &u);
     httpd_register_uri_handler(httpd, &up);
     httpd_register_uri_handler(httpd, &mk);
+    httpd_register_uri_handler(httpd, &inf);
     httpd_register_uri_handler(httpd, &wf);
     httpd_register_uri_handler(httpd, &wl);
   }

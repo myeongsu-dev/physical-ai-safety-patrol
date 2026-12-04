@@ -42,7 +42,7 @@ export const ROUTES = {
   },
 };
 
-export const BATTERY_RETURN = 25;
+export const BATTERY_RETURN = 35;
 
 // 충전 복귀 지점: 이 마커에서 back 순서로 충전 스테이션에 간다 (map_config.RETURN_POINT의 marker, 둘 다 서쪽으로 지날 때)
 export const RETURN_POINT = { A: 12, B: 7 };

@@ -116,7 +116,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,near,rows,phi,off,br,bd,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -185,9 +185,9 @@ fresh(); assert run(60, 60)[1] > 0                    # 왼쪽: 왼쪽으로
 fresh(); assert run(98, 90, 80)[1] < 0               # 곧은 선이 몸에 비스듬히 오른쪽으로 뻗음: 선 방향(오른쪽)으로 돎
 # 곡선: 아래 칸이 선 위, 몸은 같은 중심 원 (위 x는 그 기하로 계산한 값). 반지름 100 cm 오른쪽 → 걸으며 조향 약 -16
 fresh(); m = run(121, 98, 80); assert m[0] == 50 and -20 < m[1] < -10, m
-# 반지름 30 cm 오른쪽 (위 칸은 화면 밖): 필요한 도는 속도 약 15°/s → 최대 조향 40이면 걸으며 약 -35
-fresh(40); m = run(-1, 158, 80); assert m[0] == 50 and -40 <= m[1] <= -30, m
-fresh(40); m = run(-1, 2, 80); assert m[0] == 50 and 30 <= m[1] <= 40, m   # 왼쪽도 같게
+# 반지름 30 cm 오른쪽 (위 칸은 화면 밖): 필요한 도는 속도 약 15°/s → 최대 조향 40이면 걸으며 약 -35, 급한 곡선이라 보폭은 SLOW_STRIDE
+fresh(40); m = run(-1, 158, 80); assert m[0] == dt.SLOW_STRIDE and -40 <= m[1] <= -30, m
+fresh(40); m = run(-1, 2, 80); assert m[0] == dt.SLOW_STRIDE and 30 <= m[1] <= 40, m   # 왼쪽도 같게
 # 최대 조향 25(초당 약 9.5°)로는 못 도니 보폭 30 · 조향 40으로 돎, 곡선이 풀리면 다시 걸음
 fresh(25); assert run(-1, 158, 80) == (30, -40)
 assert run(80, 80)[0] == 50
@@ -243,12 +243,16 @@ sonar_cm[0] = old_sonar
 
 
 # 매 줄 찾기 (0xB2, rowscan.h pack과 같은 형식)
-def rows(phi=0.0, a=0.0, n=60, fit=True, seen=True, flat=False, bx=80, top=30.0, branch=0, bd=0.0, bot=16.75, kappa=0.0):
+SEQ = [0]
+def rows(phi=0.0, a=0.0, n=60, fit=True, seen=True, flat=False, bx=80, top=30.0, branch=0, bd=0.0, bot=16.75, kappa=0.0,
+         corner=0, cl=False, cd=0.0):
+    SEQ[0] = (SEQ[0] + 1) & 0xFF
     def s16(v):
         v = int(round(v)) & 0xFFFF
         return [v & 0xFF, v >> 8]
     f = (1 if seen else 0) | (2 if fit else 0) | (4 if flat else 0) | (8 if branch < 0 else 0) | (16 if branch > 0 else 0)
-    return bytes([0xB2, f, n, bx] + s16(a * 100) + s16(phi * 10) + s16(kappa * 10000) + [int(top * 4), int(bd * 4), 10, int(bot * 4), 1, 0])
+    f |= (32 if corner in (-1, 2) else 0) | (64 if corner in (1, 2) else 0) | (128 if cl else 0)
+    return bytes([0xB2, f, n, bx] + s16(a * 100) + s16(phi * 10) + s16(kappa * 10000) + [int(top * 4), int(bd * 4), 10, int(bot * 4), SEQ[0], int(cd * 4)])
 def rfollow(**k):
     Cam.rows = rows(**k); clock[0] += 20; dt.tick_motion(); return moves[-1]
 def rrun(n=50, **k):
@@ -317,7 +321,53 @@ assert rfollow(phi=-40, a=1.0, n=12, bot=26.0)[1] == -dt.SEARCH_ANGLE and dt.st[
 assert rfollow(phi=-40, a=25.0, n=12)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
 # 찾는 중: 비스듬히 지나가는 선(가로지름)은 지나치고, 선 방향에 가까운 선은 반대쪽이어도 받음
 assert rfollow(phi=70, a=-3, n=40)[1] == -dt.SEARCH_ANGLE and dt.st["search"] is not None
-m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] == 50, m
+m = rfollow(phi=-20, a=-2, n=40); assert dt.st["search"] is None and m[0] in (50, dt.SLOW_STRIDE), m   # 다시 걸음 (급하면 보폭을 줄임)
+# 마커 없는 L자 모서리 (1.33.0): 선이 보이는 동안에는 강제로 돌지 않고 방향만 기억했다가,
+# 실제로 선이 끊겼을 때(search) 그쪽으로 돌며 찾음. 2장만 보이거나 L자 아니면 무시, 직선이 오래 이어지면 기억 만료
+fresh(40); rrun(n=10)
+for _ in range(2):
+    rfollow(corner=-1, cl=True, cd=20.0)
+assert dt.st["corner"] is None
+rfollow(corner=-1, cl=False, cd=20.0); rfollow(corner=-1, cl=True, cd=20.0); rfollow(corner=-1, cl=True, cd=20.0)
+assert dt.st["corner"] is None                                                         # 중간에 L자 아님이 끼면 다시 셈
+fresh(40); rrun(n=10); sent.clear()
+for _ in range(3):
+    m = rfollow(corner=-1, cl=True, cd=20.0)
+assert dt.st["corner"] is not None and dt.st["corner"][0] == 1 and m[0] in (50, dt.SLOW_STRIDE), m
+assert any("|corner|1|" in x for x in sent), sent
+# 직선이 계속 보이면 강제로 돌지 않고 그대로 직진, 반대쪽 작은 흔들림에도 기억한 방향 유지
+for _ in range(20):
+    m = rfollow(phi=3, a=0.3)
+assert m[0] in (50, dt.SLOW_STRIDE) and dt.st["side"] == 1 and dt.st["search"] is None, m
+# 실제로 선이 끊기면 기억해 둔 왼쪽(+1)으로 찾고 search 이벤트 기록
+sent.clear()
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE) and any("|search|1|" in x for x in sent), (m, sent)
+# 오탐 뒤 직선이 CORNER_MEM_MS 넘게 이어지면 기억을 지움
+fresh(40); rrun(n=10)
+for _ in range(3):
+    rfollow(corner=-1, cl=True, cd=20.0)
+assert dt.st["corner"] is not None
+for _ in range(185):                                                                   # 3.7초 > CORNER_MEM_MS
+    m = rfollow()
+assert dt.st["corner"] is None and m == (50, 0), (dt.st["corner"], m)
+fresh(40); rrun(n=10)
+for _ in range(3):
+    rfollow(corner=1, cl=True, cd=35.0)
+assert dt.st["corner"] is None                                                         # 아직 멀면(CORNER_D 밖) 안 셈
+dt.st["marker_t"] = dt.now()
+for _ in range(3):
+    rfollow(corner=1, cl=True, cd=18.0)
+assert dt.st["corner"] is None                                                         # 마커 바로 뒤: Pi가 정함
+dt.st["marker_t"] = None
+# 직각 모서리: 곧은 길에서 먼 끝이 살짝 오른쪽이어도, 왼쪽에 붙은 가지가 보였으면 왼쪽으로 찾음 (12/04 실기)
+fresh(40); rrun(phi=3, a=0.5, n=20); assert dt.st["side"] == -1
+for _ in range(5):
+    rfollow(flat=True, n=30, branch=-1)
+for _ in range(25):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
 fresh(40)
 for _ in range(25):
     rfollow(seen=False, fit=False, n=0, bx=255)

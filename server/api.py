@@ -18,6 +18,9 @@ MQTT(potent/+/state · event)를 받아 fleet·events에 반영하고 대시보�
 | POST /fleet/start | 비어 있는 역할(A·B)을 대기 로봇에게 나눠 주며 출발 (수동. 평소엔 서버가 자동으로 함) |
 | POST /fleet/auto | {"on": true · false} 자동 출발 켜기 · 끄기 (도크 줄 맨 앞부터 한 대씩). 처음 값은 .env AUTO_START (기본 1) |
 | POST /robots/{로봇}/patrol?role=A | 역할을 직접 정해 출발 |
+| POST /robots/{로봇}/patrol?role=A&force=true | 주행 테스트: 도크 줄 · 도크 길 · 예약 검사를 넘겨 강제 출발. 교통 정리가 이 로봇을 세우지 않음 (다른 명령을 보내면 풀림) |
+| POST /fleet/forget | 주행 테스트: {"robots": [...]} 또는 전부, 서버의 마커 · 역할 · 예약 기억을 지움 (Pi 기억은 그대로) |
+| POST /fleet/dock_order | 주행 테스트: {"order": ["C", "B"]} 도크 줄 순서를 맨 앞부터 다시 정함 |
 | POST /robots/{로봇}/cmd | 명령 직접 보내기 (body: {"cmd": "stop"} 등) |
 | POST /mode | {"mode": "normal" · "evacuate"}, evacuate에는 "fire": 불난 마커 하나 또는 목록 (관리자 화재 확정, 지도에 없는 마커면 400). 대피 중에 다시 주면 더함, fire 없이 다시 evacuate면 그대로, normal로 돌리면 지움 |
 | GET /status | 지금 상태 (확인용) |
@@ -65,8 +68,9 @@ from fastapi.staticfiles import StaticFiles
 
 from common import protocol
 from server import dispatch, map_config
+from server import traffic as traffic_mod
 from server.events import EventLog
-from server.fleet import ALIVE_TOPIC, CALL_HUMAN_SEC, ONLINE_SEC, START_GRACE_S, Fleet
+from server.fleet import ALIVE_TOPIC, CALL_HUMAN_SEC, ON_DUTY, ONLINE_SEC, START_GRACE_S, Fleet
 from server.traffic import Traffic
 
 log = logging.getLogger("server")
@@ -76,9 +80,12 @@ PHOTO_DIR = Path(__file__).resolve().parent / "photos"
 DB_PATH = Path(__file__).resolve().parent / "events.sqlite3"
 DASHBOARD_DIR = ROOT / "dashboard"
 RESUME_GAP_S = 3        # 다시 붙은 로봇을 출발시킬 때 한 대씩, 이 간격으로
+RESTORE_WAIT_S = 3      # 서버를 다시 켰을 때 대피 중이었으면, 로봇 state를 이만큼 받은 뒤 화살표를 다시 보냄
 RESUME_RETRY_S = 10     # resume을 보냈는데도 hold server로 서 있으면 이만큼 뒤에 다시 시도
 PHOTO_WAIT_S = 60       # 사진이 이벤트보다 먼저 오면 이만큼 기억해 뒀다가 이벤트가 오면 붙임
 PHOTO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png)$")
+ROBOT_NAME = re.compile(r"^[A-Za-z0-9]{1,16}$")   # 사진을 올린 로봇 이름 (ROBOT_ID). 파일 이름에 들어가 폴더 밖으로 못 나가게
+PHOTO_MAX_BYTES = 5 * 1024 * 1024                  # 사진 한 장 최대 크기 (Pi 사진은 수십~수백 KB)
 
 
 class Hub:
@@ -120,13 +127,13 @@ class Server:
         self.fires = []     # 불 전부 (마커 또는 두 마커 사이 길 (a, b)), 생긴 순서 (관리자 확정 · 대피 중 새 불꽃 경보)
         self.flame_where = {}   # 불꽃 경보 번호 → 불 자리 (로봇이 가던 방향을 알면 길)
         self.guided = set() # 이번 대피에서 guide를 보낸 로봇 (대피가 끝나면 resume으로 풂)
+        self.pending = []   # 대피 해제 뒤 다시 출발할 로봇 (예약이 될 때 한 대씩, tick)
+        self.halted = False # 전체 정지 (POST /fleet/stop). 풀 때까지 어떤 출발도 안 함
         self.admin_password = admin_password or None   # 없으면 잠그지 않음
         self.fleet = Fleet(clock=clock)
         self.linked = {}    # 로봇 → 지난번에 본 연결 상태 (끊김·다시 붙음을 화면에 알리려고)
         self.alerts = {}    # 로봇 → 사람 호출 경보 (CALL_HUMAN_SEC 넘게 끊김)
         self.need_human = set()   # 오래 끊겼다 다시 붙은 로봇: 사람이 resume할 때까지 자동 출발 안 함
-        self.marker_seen = {}     # 로봇 → (마지막 마커, 그 마커를 처음 본 시각 또는 걷기 시작한 시각)
-        self.no_marker = set()    # 마커를 못 읽어 서버가 세운 로봇 (새 마커나 걷기 멈춤으로 풀림)
         self.early_photos = {}    # (로봇, ts_ms) → (사진 주소, 받은 시각): 이벤트보다 먼저 올라온 사진
         self.photo_lock = threading.Lock()   # 사진 붙이기와 이벤트 저장이 엇갈려 사진을 놓치지 않게
         self.rejoined = {}  # 로봇 → 다시 붙어 resume을 보낸 시각
@@ -142,6 +149,8 @@ class Server:
         self.client = None
         self.sent = []      # mqtt=False일 때 보낸 것 (시험용)
         self.use_mqtt = mqtt
+        self.restore_evac_at = None   # 서버를 다시 켜 대피를 이어 갈 때, 화살표를 다시 보낼 시각
+        self.restore_state()
 
     # ---------- MQTT ----------
     def connect(self):
@@ -180,6 +189,14 @@ class Server:
             self.publish(protocol.topic(robot, "cmd"), cmd, own=True)
 
     def on_mqtt(self, topic, payload):
+        """MQTT 수신 스레드가 부름. 이상한 메시지 하나로 스레드가 죽으면 상태를 못 받는데 alive는 계속 나가므로
+        (12/03 검수: 130초 동안 alive 127번, state 0번) 처리 전체를 감싸고 그 메시지만 버린다"""
+        try:
+            self._on_mqtt(topic, payload)
+        except Exception:
+            log.exception("MQTT 메시지 처리 오류, 버림: %s", topic)
+
+    def _on_mqtt(self, topic, payload):
         t = protocol.parse_topic(topic)
         if not t:
             return
@@ -189,6 +206,9 @@ class Server:
         except ValueError as e:
             log.warning("깨진 메시지 버림 %s: %s", topic, e)
             return
+        if not isinstance(msg, dict):
+            log.warning("JSON 객체가 아닌 메시지 버림 %s: %s", topic, type(msg).__name__)
+            return
         if kind == "state":
             with self.lock:
                 old = self.fleet.robots.get(robot)
@@ -196,8 +216,10 @@ class Server:
                     self.need_human.add(robot)
                 self.fleet.update_state(robot, msg)
                 self.fleet.robots[robot]["rtt_ms"] = self.rtt_ms(msg)
-                self.note_marker(robot, msg)
-                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal"))
+                if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
+                    self.traffic._drop(robot)
+                # 전체 정지 중엔 위치만 기억 (stop보다 먼저 떠난 state로 wait · dock을 보내고 tick이 resume으로 풀어 로봇이 걸었음)
+                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal" and not self.halted))
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
             self.linked[robot] = True
@@ -218,37 +240,10 @@ class Server:
             if msg["type"] == "flame" and m in map_config.MARKERS:
                 where = self.flame_at(robot, m)
                 self.flame_where[e["id"]] = where       # 마커 없이 화재 확정할 때 씀
-                if self.mode == "evacuate" and self.add_fire(where):
-                    log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
-                    self.start_evac(self.fires)         # 불이 번짐: 그 자리도 피해서 다시 안내
-
-    WALKING = ("patrol", "go", "dock")
-
-    def note_marker(self, robot, msg):
-        """걷는 중 새 마커를 읽으면 시계를 다시 맞춤. 걷기를 멈추면 지움"""
-        m, walking = msg.get("marker"), msg.get("status") in self.WALKING and msg.get("hold") is None
-        old = self.marker_seen.get(robot)
-        if not walking:
-            self.marker_seen.pop(robot, None)
-            self.no_marker.discard(robot)
-        elif old is None or old[0] != m:
-            self.marker_seen[robot] = (m, self.clock())
-            self.no_marker.discard(robot)
-
-    def check_no_marker(self, robot):
-        """걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop하고 대시보드에 알림"""
-        seen = self.marker_seen.get(robot)
-        if seen is None or robot in self.no_marker or not self.fleet.online(robot):
-            return
-        s = self.fleet.robots.get(robot, {})
-        if s.get("dock_phase") in ("in", "out") and s.get("marker") in (None, map_config.DOCK_MARKER):
-            return          # 도크 사각형(마커 없음)을 걷는 중: 줄에서 15까지 · 15에서 줄 끝까지
-        quiet = self.clock() - seen[1]
-        if quiet > map_config.NO_MARKER_STOP_S:
-            self.no_marker.add(robot)
-            log.warning("%s %.0f초 동안 새 마커 없음 (마지막 %s) → stop", robot, quiet, seen[0])
-            self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
-            self.hub.push({"kind": "marker_alert", "robot": robot, "marker": seen[0], "quiet_s": round(quiet)})
+                with self.lock:                         # 관리자의 대피 해제(set_mode)와 엇갈리지 않게
+                    if self.mode == "evacuate" and self.add_fire(where):
+                        log.warning("대피 중 %s에서 새 불꽃 (%s) → 대피 길 다시 계산", where, robot)
+                        self.start_evac(self.fires)     # 불이 번짐: 그 자리도 피해서 다시 안내
 
     def tick(self):
         """1초마다: 살아 있다는 신호, 연결 끊긴 로봇 알리기 · 다시 출발, 교통 정리"""
@@ -259,13 +254,19 @@ class Server:
                 log.warning("%s 연결 끊김 (%d초 넘게 state 없음)", robot, ONLINE_SEC)
                 self.hub.push(self.state_msg(robot))
             self.update_alert(robot)
-            self.check_no_marker(robot)
         with self.lock:
-            if self.mode == "normal":
+            if self.restore_evac_at is not None and self.clock() >= self.restore_evac_at and self.mode == "evacuate":
+                self.restore_evac_at = None
+                log.warning("서버 다시 켬: 대피 안내를 다시 보냄 (불 %s)", self.fires)
+                self.start_evac(self.fires)
+            if self.mode == "normal" and not self.halted:
                 self.rejoin()
-            if self.mode == "normal":
+                self.resume_pending()
+            if self.mode == "normal" and not self.halted:     # 전체 정지 중엔 기다리던 로봇도 풀지 않음
                 self.send_traffic(self.traffic.tick())
-            if self.auto_start and self.mode == "normal" and self.traffic.can_depart():
+            # 대피 해제 뒤 다시 출발할 로봇(pending)이 있는 동안은 자동 출발 안 함: 그 로봇은 아직 guide 상태라
+            # 역할이 빈 것처럼 보여 도크 로봇에게 같은 역할을 줌 (12/03 시뮬레이션: A · C가 같은 A 코스)
+            if self.auto_start and self.mode == "normal" and not self.halted and not self.pending                     and self.traffic.can_depart():
                 # 도크 길은 한 대씩: 길이 비었을 때 한 대만 내보내고, 그 로봇이 고리로 나가면 다음 로봇
                 # 도크 · 출동 지점으로 가는 중인 로봇은 빼고
                 for topic, msg in self.fleet.auto_assign(auto=True, exclude=self.traffic.busy(), limit=1):
@@ -331,14 +332,16 @@ class Server:
     def rejoin(self):
         """연결이 끊겨 섰다가(hold server) 다시 붙은 로봇을 한 대씩 다시 출발. 오래 끊겼던 로봇은 사람이 직접.
         서버를 다시 켜 기록이 없는데 wait으로 서 있는 로봇(교통 정리가 세운 것)도 같이:
-        wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬"""
+        wait은 서버가 풀어 줘야만 움직이니 그대로 두면 영원히 섬.
+        normal인데 guide로 서 있는 로봇(대피 해제 대기 중 서버를 다시 켬 · 대기 중 끊겼다 붙음)도 같음"""
         now = self.clock()
         if now - self.last_rejoin < RESUME_GAP_S:
             return
         for robot in sorted(self.fleet.robots):
             s = self.fleet.robots[robot]
-            orphan = s.get("hold") == "wait" and robot not in self.traffic.waiting \
-                and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait일 수 있음
+            orphan = ((s.get("hold") == "wait" and robot not in self.traffic.waiting)
+                      or (s.get("hold") == "guide" and robot not in self.pending)) \
+                and now - self.traffic.sent_at.get(robot, -1e9) >= START_GRACE_S   # 방금 resume을 보낸 로봇은 아직 wait · guide일 수 있음
             if not self.fleet.online(robot) or not (s.get("hold") == "server" or orphan) or not self.fleet.in_field(robot) \
                     or robot in self.need_human \
                     or now - self.rejoined.get(robot, -1e9) < RESUME_RETRY_S:
@@ -348,6 +351,128 @@ class Server:
                 self.rejoined[robot] = self.last_rejoin = now
                 self.send_traffic(cmds)
                 return
+
+    # ---------- 출발 (모든 출발이 여기를 거침) ----------
+    def depart(self, robot, role=None):
+        """사람이 출발시킬 때(/fleet/start · /robots/…/patrol · /cmd resume)와 대피 해제 뒤.
+        자동 출발과 같은 규칙: 도크의 로봇은 줄 맨 앞이고 도크 길이 비었을 때만, 현장 로봇은 다음 마커를 예약할 수
+        있을 때만 보낸다. 안 되면 아무것도 안 보내고 ValueError(이유). 보낸 [(토픽, 메시지)]를 돌려준다"""
+        if self.halted:
+            raise ValueError("전체 정지 중 (POST /fleet/stop {\"on\": false}로 풀어야 출발)")
+        if self.mode != "normal":
+            raise ValueError("대피 중에는 출발 안 함")
+        if not self.fleet.online(robot):
+            raise ValueError(f"{robot} 로봇이 연결돼 있지 않음")
+        role = role or self.fleet.role_of(robot) or self.fleet.robots[robot].get("role")
+        if not self.fleet.in_field(robot):                     # 도크에서 나감
+            line = self.fleet.dock_line()
+            if line and line[0] != robot:
+                raise ValueError(f"도크 줄 맨 앞({line[0]})만 나갈 수 있음")
+            lane = self.traffic.lanes.get(traffic_mod.DOCK_LANE)
+            in_way = [r for r in self.fleet.robots if r != robot and self.traffic.in_dock_way(r)]
+            if lane not in (None, robot) or in_way:           # 자기가 잡은 길(출발 직후 멈춘 로봇의 재개)은 괜찮음
+                raise ValueError("도크 길(12-15)을 다른 로봇이 쓰는 중")
+            if role is None:
+                raise ValueError("역할이 없음: /robots/…/patrol?role=A로 역할을 정해 출발")
+            pairs = self.fleet.assign(robot, role)
+            for topic, msg in pairs:
+                self.publish(topic, msg)                       # 예전 /patrol처럼 교통 정리에도 알림 (note_command)
+            self.send_traffic(self.traffic.departed(robot))
+            log.info("%s 도크에서 출발 (역할 %s)", robot, role)
+            return [{"topic": t, "msg": m} for t, m in pairs]
+        if self.fleet.robots[robot].get("dock_phase") == "in":  # 도크 사각형으로 들어가다 섬: 줄까지 마커 없이 걸으니
+            msg = protocol.command("resume")                    # 예약 없이 resume (예약하면 12가 안 풀림, D님 리뷰)
+            self.publish(protocol.topic(robot, "cmd"), msg)
+            log.info("%s 도크 사각형에서 다시 출발 (예약 없음)", robot)
+            return [{"topic": protocol.topic(robot, "cmd"), "msg": msg}]
+        old = self.fleet.role_of(robot)                        # 현장: 다음 마커를 먼저 예약
+        new_role = role is not None and role != old
+        if new_role:
+            self.fleet.assign(robot, role)
+        cmds = self.traffic.rejoin(robot)
+        if not cmds:
+            if new_role:                                       # 출발 못 하면 역할도 되돌림
+                del self.fleet.roles[role]
+                if old:
+                    self.fleet.roles[old] = robot
+            raise ValueError("다음 마커가 비지 않았거나 위치를 모름 (잠시 뒤 다시)")
+        if new_role:                                           # 새 역할로 걸어야 하니 resume 대신 patrol
+            cmds = [(robot, protocol.command("patrol", role=role))]
+        self.send_traffic(cmds)
+        return [{"topic": protocol.topic(r, "cmd"), "msg": m} for r, m in cmds]
+
+    # ---------- 주행 테스트 (서버 규칙을 넘는 명령) ----------
+    def force_depart(self, robot, role):
+        """강제 출발: 도크 줄 · 도크 길 · 다음 마커 예약 검사를 넘기고 patrol을 보냄. 그 역할을 다른 로봇이 맡고 있어도 가져옴.
+        교통 정리는 이 로봇에 wait을 보내지 않고, 다른 로봇이 이 로봇을 피함 (Traffic.free).
+        전체 정지 · 대피 중 · 끊김은 넘기지 않음 (전체 정지는 POST /fleet/stop {"on": false}로 먼저 풂)"""
+        if self.halted:
+            raise ValueError("전체 정지 중 (POST /fleet/stop {\"on\": false}로 풀어야 출발)")
+        if self.mode != "normal":
+            raise ValueError("대피 중에는 출발 안 함")
+        if robot not in self.fleet.robots or not self.fleet.online(robot):
+            raise ValueError(f"{robot} 로봇이 연결돼 있지 않음")
+        role = role or self.fleet.role_of(robot) or self.fleet.robots[robot].get("role")
+        if role is None:
+            raise ValueError("역할이 없음: role=A처럼 역할을 정해 출발")
+        at_dock = not self.fleet.in_field(robot)
+        self.need_human.discard(robot)
+        self.pending = [r for r in self.pending if r != robot]
+        pairs = self.fleet.assign(robot, role, force=True)
+        for topic, msg in pairs:
+            self.publish(topic, msg, own=True)               # own: note_command가 강제 표시를 풀지 않게
+        self.send_traffic(self.traffic.force(robot, at_dock))
+        log.warning("%s 강제 출발 (역할 %s, %s)", robot, role, "도크에서" if at_dock else "현장에서")
+        return [{"topic": t, "msg": m} for t, m in pairs]
+
+    def forget(self, robots=None):
+        """서버의 마커 · 역할 · 예약 · 기다림 · 도크 길 기억을 지움 (서버를 다시 켜는 것과 같은 효과, 대피 · 전체 정지는 그대로).
+        robots가 없으면 전부. 로봇(Pi)의 마커 기억은 지우지 않음"""
+        names = sorted(self.fleet.robots) if not robots else list(robots)
+        for robot in names:
+            self.fleet.forget(robot)
+            self.traffic.forget(robot)
+            self.rejoined.pop(robot, None)
+            self.need_human.discard(robot)
+        self.pending = [r for r in self.pending if r not in names]
+        log.warning("서버 기억 지움: %s", ", ".join(names) or "없음")
+        return names
+
+    def resume_pending(self):
+        """대피 해제 뒤 기다리는 로봇을 다음 마커가 빌 때 한 대씩 출발 (RESUME_GAP_S 간격)"""
+        now = self.clock()
+        if not self.pending or now - self.last_rejoin < RESUME_GAP_S:
+            return
+        for robot in list(self.pending):
+            if not self.fleet.online(robot):                   # 끊김: 빼고 다시 붙으면 rejoin이 맡음 (목록이 안 비면 자동 출발이 멈춤)
+                self.pending.remove(robot)
+                continue
+            hold = self.fleet.robots.get(robot, {}).get("hold")
+            if hold not in ("guide", None):                    # 그사이 다른 이유로 섬 (관리자 stop 등): 사람이 봄
+                self.pending.remove(robot)
+                continue
+            try:
+                self.depart(robot)
+            except ValueError:
+                continue
+            self.pending.remove(robot)
+            self.last_rejoin = now
+            log.info("대피 끝, %s 다시 출발 (예약)", robot)
+            return
+
+    def halt_all(self, on):
+        """전체 정지. 켜면 모든 로봇에 stop, 대피 해제 대기 목록을 비우고, 풀 때까지 자동 출발 · 재연결 출발 ·
+        대피 해제 출발 · 사람 출발을 모두 막음. 풀어도 스스로 출발시키지 않음 (사람이 출발 요청 → depart)"""
+        self.halted = bool(on)
+        if self.halted:
+            self.pending.clear()
+            for robot in sorted(self.fleet.robots):
+                if robot in self.guided:      # 대피 화살표를 띄우고 이미 서 있음: stop을 보내면 엣지가 화살표를 끔 (팀장님 리뷰)
+                    continue
+                self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
+        self.save_state()
+        log.warning("전체 정지 %s", "켬" if self.halted else "풂")
+        self.hub.push({"kind": "halt", "on": self.halted})
 
     # ---------- 화면으로 보낼 것 ----------
     def state_msg(self, robot):
@@ -361,7 +486,7 @@ class Server:
 
     def snapshot(self):
         return ([self.state_msg(r) for r in sorted(self.fleet.robots)]
-                + [{"kind": "mode", "mode": self.mode}]
+                + [{"kind": "mode", "mode": self.mode}, {"kind": "halt", "on": self.halted}]
                 + ([self.evac] if self.evac else [])
                 + list(self.alerts.values())
                 + self.events.open_events())
@@ -382,24 +507,26 @@ class Server:
             if not fire:
                 raise ValueError("fire가 비었음")
             fire = [dispatch.fire_item(f) for f in fire]            # bool · "7" · 없는 번호 · 안 이어진 길은 ValueError
-        was = self.mode
-        self.mode = mode
-        if mode != was:
-            with self.lock:
+        with self.lock:   # MQTT 스레드(대피 중 새 불꽃) · 1초 tick(대피 해제 대기 출발)과 대피 상태를 같이 건드림 (검수 16번)
+            was = self.mode
+            self.mode = mode
+            self.restore_evac_at = None
+            if mode != was:
                 self.traffic.reset()
-        if mode == "normal":
-            self.evac, self.fire, self.fires = None, None, []
-        self.publish(protocol.MODE_TOPIC, {"mode": mode})
-        self.hub.push({"kind": "mode", "mode": mode})
-        if mode == "evacuate":
-            for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
-                self.add_fire(f)
-            if not self.fires:
-                for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+            if mode == "normal":
+                self.evac, self.fire, self.fires = None, None, []
+            self.publish(protocol.MODE_TOPIC, {"mode": mode})
+            self.hub.push({"kind": "mode", "mode": mode})
+            if mode == "evacuate":
+                for f in fire or []:                # 관리자가 확정한 마커. 대피 중 다시 주면 더함 (normal이면 지움)
                     self.add_fire(f)
-            self.start_evac(self.fires)
-        elif was == "evacuate":
-            self.end_evac()
+                if not self.fires:
+                    for f in self.recent_flames():  # 마커 없이 확정: 최근 불꽃 경보 자리를 불로
+                        self.add_fire(f)
+                self.start_evac(self.fires)
+            elif was == "evacuate":
+                self.end_evac()
+            self.save_state()
 
     def add_fire(self, where):
         """불 더하기 (마커 또는 두 마커 사이 길 (a, b)). 새로 더했으면 True"""
@@ -410,6 +537,7 @@ class Server:
         if self.fire is None:
             self.fire = where if isinstance(where, int) else where[0]
         log.warning("불 위치 %s (지금 불: %s)", where, self.fires)
+        self.save_state()
         return True
 
     def flame_at(self, robot, marker):
@@ -439,10 +567,16 @@ class Server:
                      "danger": sorted(dispatch.danger_zone(fires)),
                      "exits": list(map_config.EXITS), "arrows": arrows}
         self.hub.push(self.evac)
-        for robot, cmd in dispatch.guide_commands(self.fleet, arrows):
+        cmds = dispatch.guide_commands(self.fleet, arrows)
+        for robot, cmd in cmds:
             log.info("대피 안내 %s 화살표 %s", robot, cmd["arrow"])
             self.publish(protocol.topic(robot, "cmd"), cmd)
             self.guided.add(robot)
+        given = {r for r, _ in cmds}
+        for robot in sorted(self.fleet.robots):   # 위치 · 방향을 몰라 화살표를 못 받은 현장 로봇이 순찰을 계속하지 않게
+            if robot not in given and self.fleet.in_field(robot):
+                log.warning("대피 안내를 못 보냄 (위치 · 방향 모름) %s → stop", robot)
+                self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
 
     def end_evac(self):
         """대피 해제: 서버가 guide로 세운 로봇을 resume으로 풀어 하던 순찰로. 다른 이유로 멈춘 로봇은 그대로"""
@@ -451,9 +585,41 @@ class Server:
             if hold not in ("guide", None):
                 log.info("대피 끝, %s는 %s로 멈춰 있어 풀지 않음", robot, hold)
                 continue
-            log.info("대피 끝, %s 다시 출발", robot)
-            self.publish(protocol.topic(robot, "cmd"), protocol.command("resume"))
+            if self.halted:                   # 전체 정지 중: guide로 두지 않고 stop (정지를 풀어도 사람이 출발시킬 때까지 섬)
+                self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
+                continue
+            log.info("대피 끝, %s 다시 출발 대기 (다음 마커 예약되면 출발)", robot)
+            if robot not in self.pending:
+                self.pending.append(robot)
         self.guided.clear()
+
+    def save_state(self):
+        """대피 · 불 위치 · 전체 정지를 기록 파일에 남김 (서버를 다시 켜도 이어 가게, 검수 15번)"""
+        self.events.set_value("server", {"mode": self.mode, "halted": self.halted,
+                                         "fires": [f if isinstance(f, int) else list(f) for f in self.fires],
+                                         "heading": dict(self.fleet.heading)})   # 대피 화살표는 방향이 있어야 줌
+
+    def restore_state(self):
+        """서버를 다시 켤 때: 전체 정지는 그대로, 대피 중이었으면 대피 모드로 이어 가고 RESTORE_WAIT_S 뒤 화살표를 다시 보냄
+        (그사이 로봇 위치를 받음). 기록이 없거나(:memory:) 깨졌으면 normal로 시작"""
+        s = self.events.get_value("server")
+        if not isinstance(s, dict):
+            return
+        self.halted = bool(s.get("halted"))
+        if s.get("mode") == "evacuate":
+            self.mode = "evacuate"
+            # 다시 켠 서버는 로봇이 마커를 바꿀 때만 방향을 앎. 대피 중엔 로봇이 서 있으니 저장한 방향으로
+            # (없으면 화살표 대신 stop을 받아 화살표가 꺼짐: 12/03 재시작 시뮬레이션)
+            heading = s.get("heading")
+            if isinstance(heading, dict):
+                self.fleet.heading.update({r: h for r, h in heading.items() if isinstance(r, str) and isinstance(h, str)})
+            for f in s.get("fires") or []:
+                try:
+                    self.add_fire(f)
+                except (ValueError, TypeError):
+                    log.warning("저장된 불 위치 버림: %r", f)
+            self.restore_evac_at = self.clock() + RESTORE_WAIT_S
+        log.warning("서버 다시 켬: 모드 %s, 불 %s, 전체 정지 %s", self.mode, self.fires, self.halted)
 
     def is_admin(self, password):
         if not self.admin_password:
@@ -508,6 +674,11 @@ def create_app(server):
             raise HTTPException(400, "ts_ms는 정수(ms)")
         if key is not None and not robot:
             raise HTTPException(400, "ts_ms를 보낼 때는 robot도")
+        if robot and not ROBOT_NAME.match(robot):          # 12/03 검수: robot이 파일 이름에 들어가 폴더 밖 저장 가능
+            raise HTTPException(400, "robot은 영문 · 숫자 1~16자")
+        body = await file.read(PHOTO_MAX_BYTES + 1)
+        if len(body) > PHOTO_MAX_BYTES:
+            raise HTTPException(413, f"사진은 {PHOTO_MAX_BYTES // (1024 * 1024)}MB까지")
         name = Path(file.filename or "").name
         if not PHOTO_NAME.match(name):
             name = f"{robot or 'X'}_{time.strftime('%m%d_%H%M%S')}.jpg"
@@ -515,7 +686,9 @@ def create_app(server):
         dst, i = server.photo_dir / name, 2
         while dst.exists():
             dst, i = server.photo_dir / f"{Path(name).stem}_{i}{Path(name).suffix}", i + 1
-        dst.write_bytes(await file.read())
+        if dst.resolve().parent != server.photo_dir.resolve():   # 혹시 모를 폴더 밖 저장을 한 번 더 막음
+            raise HTTPException(400, "사진 이름이 잘못됨")
+        dst.write_bytes(body)
         url = "/photos/" + dst.name
         return {"url": url, "event": server.attach_photo(robot, key, url) if key is not None else None}
 
@@ -544,8 +717,33 @@ def create_app(server):
 
     @app.post("/fleet/start", dependencies=lock)
     def fleet_start():
+        """빈 역할을 도크 줄 맨 앞 로봇에게 줘서 한 대 출발 (자동 출발과 같은 규칙, 배터리 기준만 BATTERY_RETURN 초과)"""
         with server.lock:
-            return {"sent": server.send_all(server.fleet.auto_assign())}
+            busy = {n for n in server.fleet.roles.values() if server.fleet.on_duty(n) or server.fleet.lost(n)}
+            free = [r for r in protocol.ROLES if server.fleet.roles.get(r) not in busy]   # auto_assign과 같은 기준 (팀장님 리뷰)
+            line = server.fleet.dock_line()
+            if not free or not line:
+                return {"sent": []}
+            if server.fleet.role_of(line[0]):                  # 맨 앞 로봇이 방금 역할을 받아 아직 나가는 중
+                raise HTTPException(409, f"도크 줄 맨 앞 {line[0]}이 나가는 중 (나간 뒤 다음 로봇)")
+            b = server.fleet.battery(line[0])
+            if b is None or b <= map_config.BATTERY_RETURN:
+                raise HTTPException(409, f"도크 줄 맨 앞 {line[0]} 배터리 {b} (출발 안 함)")
+            try:
+                return {"sent": server.depart(line[0], free[0])}
+            except ValueError as e:
+                log.warning("출발 거부: %s", e)
+                raise HTTPException(409, str(e))
+
+    @app.post("/fleet/stop", dependencies=lock)
+    def fleet_stop(body: dict):
+        """{"on": true} 전체 정지, {"on": false} 풀기 (풀어도 스스로 출발 안 함)"""
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on은 true · false")
+        with server.lock:
+            server.halt_all(on)
+        return {"halted": server.halted}
 
     @app.post("/fleet/auto", dependencies=lock)
     def fleet_auto(body: dict):
@@ -557,15 +755,45 @@ def create_app(server):
         log.info("자동 출발 %s (줄 %s)", "켬" if on else "끔", server.fleet.dock_line())
         return {"auto_start": on, "dock_line": server.fleet.dock_line()}
 
+    @app.post("/fleet/forget", dependencies=lock)
+    def fleet_forget(body: dict = None):
+        """{"robots": ["B", "C"]} 그 로봇들, 없으면 전부: 서버의 마커 · 역할 · 예약 기억을 지움 (서버를 다시 켜지 않고)"""
+        robots = (body or {}).get("robots")
+        if robots is not None and (not isinstance(robots, list) or not all(isinstance(r, str) for r in robots)):
+            raise HTTPException(400, "robots는 로봇 이름 목록")
+        with server.lock:
+            return {"forgot": server.forget(robots)}
+
+    @app.post("/fleet/dock_order", dependencies=lock)
+    def fleet_dock_order(body: dict):
+        """{"order": ["C", "B", "D"]} 도크 줄 순서를 맨 앞부터 다시 정함 (서버를 다시 켜지 않고)"""
+        order = body.get("order")
+        if not isinstance(order, list) or not order or not all(isinstance(r, str) for r in order):
+            raise HTTPException(400, "order는 맨 앞부터 로봇 이름 목록")
+        with server.lock:
+            server.fleet.set_dock_order(order)
+            line = server.fleet.dock_line()
+        log.warning("도크 줄 순서 다시 정함 %s → 지금 줄 %s", order, line)
+        return {"dock_line": line}
+
     @app.post("/robots/{robot}/patrol", dependencies=lock)
-    def robot_patrol(robot: str, role: str):
-        server.need_human.discard(robot)     # 사람이 보고 직접 내보냄 → 사람 호출 해제
+    def robot_patrol(robot: str, role: str, force: bool = False):
+        """force=true: 주행 테스트의 강제 출발 (Server.force_depart)"""
+        if role not in protocol.ROLES:
+            raise HTTPException(400, "모르는 역할: " + str(role))
         try:
             with server.lock:
-                sent = server.send_all(server.fleet.assign(robot, role))
+                if force:
+                    return {"sent": server.force_depart(robot, role), "forced": True}
+                holder = server.fleet.roles.get(role)
+                if holder and holder != robot and server.fleet.online(holder) \
+                        and server.fleet.robots[holder].get("status") in ON_DUTY:
+                    raise ValueError(f"역할 {role}은 {holder}가 순찰 중")
+                sent = server.depart(robot, role)
         except ValueError as e:
-            log.warning("%s 역할 %s 배정 거부: %s", robot, role, e)
+            log.warning("%s 역할 %s 출발 거부: %s", robot, role, e)
             raise HTTPException(409, str(e))
+        server.need_human.discard(robot)     # 출발이 된 뒤에만 사람 호출 해제 (409면 그대로)
         return {"sent": sent}
 
     @app.post("/robots/{robot}/cmd", dependencies=lock)
@@ -575,8 +803,17 @@ def create_app(server):
         except (ValueError, TypeError) as e:
             log.warning("%s 명령 거부: %s", robot, e)
             raise HTTPException(400, str(e))
+        if msg["cmd"] == "resume":            # 다시 출발도 예약 · 도크 줄을 거침 (12/03 검수: 예약 없는 resume으로 12번 충돌)
+            try:
+                with server.lock:
+                    sent = server.depart(robot)
+            except ValueError as e:
+                log.warning("%s 다시 출발 거부: %s", robot, e)
+                raise HTTPException(409, str(e))
+        else:
+            sent = server.send_all([(protocol.topic(robot, "cmd"), msg)])
         server.need_human.discard(robot)     # 사람이 보고 직접 명령 → 사람 호출 해제
-        return {"sent": server.send_all([(protocol.topic(robot, "cmd"), msg)])}
+        return {"sent": sent}
 
     @app.post("/mode", dependencies=lock)
     def set_mode(body: dict):
@@ -589,7 +826,8 @@ def create_app(server):
 
     @app.get("/status")
     def status():
-        return {"mode": server.mode, "roles": server.fleet.roles,
+        return {"mode": server.mode, "halted": server.halted, "roles": server.fleet.roles,
+                "dock_line": server.fleet.dock_line(), "forced": sorted(server.traffic.free),
                 "robots": [server.state_msg(r) for r in sorted(server.fleet.robots)],
                 "open_events": server.events.open_events()}
 
@@ -615,8 +853,10 @@ def selfcheck():
                 first = [ws.receive_json() for _ in range(3)]
                 assert [m["kind"] for m in first] == ["state", "state", "mode"], first
                 # 출발: 배터리 많은 A가 A 역할, B가 B 역할
+                # 도크 길은 한 대씩: 줄 맨 앞(A)만 나가고, 길이 비기 전에 다시 누르면 409
                 r = c.post("/fleet/start").json()["sent"]
-                assert [(s["topic"], s["msg"]["role"]) for s in r] == [("potent/A/cmd", "A"), ("potent/B/cmd", "B")]
+                assert [(s["topic"], s["msg"]["role"]) for s in r] == [("potent/A/cmd", "A")], r
+                assert c.post("/fleet/start").status_code == 409
                 # 사진 올리고 이벤트가 오면 화면에 번호와 함께 뜬다
                 url = c.post("/photos", files={"file": ("B_1117_103512.jpg", b"jpgdata", "image/jpeg")},
                              data={"robot": "B"}).json()["url"]
@@ -624,7 +864,9 @@ def selfcheck():
                 assert c.get("/photos/..%2Fapi.py").status_code == 404
                 srv.on_mqtt("potent/B/event", protocol.pack(protocol.event("obstacle", marker=14, sonar_cm=12, photo=url)))
                 e = ws.receive_json()
-                assert e["kind"] == "event" and e["robot"] == "B" and e["photo"] == url and not e["checked"]
+                while e["kind"] != "event":        # 출발 뒤 나간 다른 메시지는 건너뜀
+                    e = ws.receive_json()
+                assert e["kind"] == "event" and e["robot"] == "B" and e["photo"] == url and not e["checked"], e
                 # 체크로 해제 (body 없으면 정탐), 오탐으로 닫기
                 r = c.post(f"/events/{e['id']}/check").json()
                 assert r["checked"] is True and r["false_alarm"] is False
@@ -662,6 +904,13 @@ def selfcheck():
                               data={"robot": "A", "ts_ms": "abc"}).status_code == 400
                 assert c.post("/photos", files={"file": ("A_3.jpg", b"a3", "image/jpeg")},
                               data={"ts_ms": "1"}).status_code == 400
+                # robot 값 검사 · 크기 제한 (12/03 검수): 이상한 robot은 400, 큰 파일은 413, 사진 폴더 밖에 안 생김
+                for bad in ("../x", "A/B", "..", "A B", "가"):
+                    assert c.post("/photos", files={"file": ("bad name!.jpg", b"x", "image/jpeg")},
+                                  data={"robot": bad}).status_code == 400, bad
+                assert c.post("/photos", files={"file": ("big.jpg", b"0" * (PHOTO_MAX_BYTES + 1), "image/jpeg")},
+                              data={"robot": "A"}).status_code == 413
+                assert all(p.parent == srv.photo_dir for p in Path(tmp).rglob("*.jpg"))
                 # 대피 모드
                 assert c.post("/mode", json={"mode": "evacuate"}).json() == {"mode": "evacuate"}
                 assert ws.receive_json() == {"kind": "mode", "mode": "evacuate"}
@@ -730,7 +979,7 @@ def selfcheck():
                 m = ws.receive_json()
                 assert m["robot"] == "B" and m["online"] is True
             assert ("potent/mode", {"mode": "evacuate"}) in srv.sent
-            assert c.get("/status").json()["roles"] == {"A": "A", "B": "B"}
+            assert c.get("/status").json()["roles"] == {"A": "A"}   # /fleet/start는 한 대씩 (도크 길)
         # 불 위치는 그때그때: 마커 없이 화재 확정하면 최근 불꽃 경보 자리, 대피 중 새 불꽃이면 더해서 다시 안내
         now[0] += 100
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, clock=lambda: now[0], auto_start=False)
@@ -772,9 +1021,19 @@ def selfcheck():
             srv.on_mqtt("potent/C/state", protocol.pack({"marker": 12, "status": "guide", "battery": 80}))   # hold 칸 없는 Pi
             srv.sent.clear()
             c.post("/mode", json={"mode": "normal"})
-            resumed = sorted(t.split("/")[1] for t, m in srv.sent if m.get("cmd") == "resume")
-            assert resumed == ["A", "C"], srv.sent                     # B(관리자 stop)는 그대로
+            # 바로 resume하지 않고 대기 목록에 넣었다가 다음 마커를 예약할 수 있을 때 한 대씩 (B(관리자 stop)는 그대로)
+            assert srv.pending == ["A", "C"] and not [m for _, m in srv.sent if m.get("cmd") == "resume"], srv.sent
             assert srv.guided == set()
+            for robot in ("A", "C"):
+                srv.on_mqtt(f"potent/{robot}/state", protocol.pack({"marker": {"A": 5, "C": 12}[robot], "status": "guide",
+                                                                     "battery": 80, "hold": "guide"}))
+            srv.on_mqtt("potent/D/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+            srv.fleet.roles.update({"A": "A", "B": "C"})                # 대피 전 순찰하던 역할
+            srv.auto_start = True                                       # 기다리는 동안 도크 로봇(D)에 역할을 주면 안 됨
+            srv.tick(); now[0] += RESUME_GAP_S + 0.1; srv.tick()
+            resumed = sorted(t.split("/")[1] for t, m in srv.sent if m.get("cmd") == "resume")
+            assert resumed == ["A", "C"] and srv.pending == [], srv.sent
+            assert not [t for t, m in srv.sent if m.get("cmd") == "patrol"], srv.sent
             srv.sent.clear()
             c.post("/mode", json={"mode": "normal"})                    # normal → normal은 아무것도 안 함
             assert not [m for _, m in srv.sent if m.get("cmd") == "resume"]
@@ -948,7 +1207,7 @@ def selfcheck():
         srv = Server(photo_dir=Path(tmp) / "photos", mqtt=False, auto_start=False)
         health = {"board": {"ok": False, "version": "dog-1.18.2", "age_s": 3.2, "line": -1, "sonar_cm": 60.0, "error": "x"},
                   "cam": {"ok": True, "fps": 14, "age_s": 0.04}, "model": {"ready": False, "version": None},
-                  "thermo": {"ok": True}, "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
+                  "pi": {"cpu_temp_c": 47.0, "cpu_pct": 23, "mem_pct": 41,
                                                  "undervolt": False, "throttled": False},
                   "web": "http://192.168.0.141:8080"}
         srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None,
@@ -969,17 +1228,146 @@ def selfcheck():
             assert c.post("/events/1/check").status_code == 401
             assert c.post("/events/1/check", headers=ok).status_code == 200
             assert c.get("/events").status_code == 200 and c.get("/status").status_code == 200   # 보기는 잠그지 않음
-    # 걷는 중 NO_MARKER_STOP_S 넘게 새 마커가 없으면 한 번 stop (12/02 실기: 마커를 못 읽고 벽까지 직진)
-    now = [5000.0]
+    # 12/03 검수 시연 전 필수: 이벤트 서버 값 · 이상한 MQTT · 배터리 None · 출발 규칙 · 전체 정지 · 대피 안내 못 받은 로봇
+    now = [9000.0]
     srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
-    def stb(m, status="patrol", hold=None):
-        srv.on_mqtt("potent/B/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold, "role": "A"}))
-    stb(15); now[0] += 5; stb(12); now[0] += map_config.NO_MARKER_STOP_S - 1; stb(12); srv.tick()
-    assert not [m for t, m in srv.sent if m.get("cmd") == "stop"]
-    now[0] += 2; stb(12); srv.tick(); now[0] += 5; stb(12); srv.tick()
-    assert len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1, srv.sent        # 한 번만
-    stb(12, "idle", "stop"); stb(11); now[0] += 3; srv.tick()
-    assert "B" not in srv.no_marker and len([m for t, m in srv.sent if m.get("cmd") == "stop"]) == 1
+    c = TestClient(create_app(srv))
+    srv.on_mqtt("potent/A/event", protocol.pack({"type": "obstacle", "id": 999, "robot": "Z", "kind": "evil", "marker": 3}))
+    e = srv.events.open_events()[-1]
+    assert e["id"] != 999 and e["robot"] == "A" and e["kind"] == "event", e          # 로봇이 서버 값을 못 덮어씀
+    for bad in (b"[1,2]", b'"str"', b"42", b'{"marker": [1], "status": {}, "battery": "x", "hold": null}'):
+        srv.on_mqtt("potent/A/state", bad)                                          # 스레드가 죽지 않음 (예외 안 남)
+    srv.on_mqtt("potent/A/event", b'{"type": 5}')
+    srv.fleet.robots.clear(); srv.fleet.roles.clear()
+    srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": None, "hold": None}))
+    srv.on_mqtt("potent/B/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+    assert srv.fleet.battery("A") is None and srv.fleet.auto_assign(auto=True) == []    # 줄 맨 앞(A) 배터리 모름: 안 나감
+    assert c.post("/fleet/start").status_code == 409                                     # 500이 아니라 409
+    srv.fleet.robots.clear(); srv.fleet.roles.clear()
+    srv.on_mqtt("potent/A/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+    srv.on_mqtt("potent/B/state", protocol.pack({"marker": 15, "status": "idle", "battery": 90, "hold": None}))
+    srv.need_human.add("B")
+    assert c.post("/robots/B/patrol?role=B").status_code == 409 and "B" in srv.need_human   # 줄 맨 앞이 아님 · 호출 유지
+    assert c.post("/robots/A/patrol?role=A").status_code == 200                          # 줄 맨 앞 · 길 비었음
+    assert c.post("/robots/B/patrol?role=B").status_code == 409                          # 도크 길 사용 중
+    # 전체 정지: 모두 stop, 풀 때까지 출발 · resume 거부, 풀어도 스스로 안 나감
+    srv.sent.clear()
+    assert c.post("/fleet/stop", json={"on": True}).json() == {"halted": True}
+    assert sorted(t for t, m in srv.sent if m.get("cmd") == "stop") == ["potent/A/cmd", "potent/B/cmd"]
+    assert c.post("/robots/A/cmd", json={"cmd": "resume"}).status_code == 409
+    srv.auto_start = True; srv.sent.clear(); srv.tick()
+    assert not [m for _, m in srv.sent if m.get("cmd") in ("patrol", "resume")]
+    assert c.post("/fleet/stop", json={"on": False}).json() == {"halted": False}
+    assert c.get("/status").json()["halted"] is False
+    # 대피: 방향을 몰라 화살표를 못 받은 현장 로봇은 stop
+    srv.auto_start = False
+    srv.on_mqtt("potent/C/state", protocol.pack({"marker": 3, "status": "patrol", "battery": 80, "hold": None}))   # 방향 모름
+    srv.sent.clear()
+    srv.set_mode("evacuate")
+    assert ("potent/C/cmd", {"cmd": "stop"}) in srv.sent, srv.sent
+    srv.set_mode("normal")
+    # PR #121 리뷰 재현
+    now = [20000.0]
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    c = TestClient(create_app(srv))
+    def st(robot, m, status="patrol", hold=None, role=None, phase=None):
+        srv.on_mqtt(f"potent/{robot}/state", protocol.pack({"marker": m, "status": status, "battery": 80, "hold": hold,
+                                                             "role": role, "dock_phase": phase}))
+    # 1) 끊긴 현장 로봇(A, 역할 A)의 코스를 /fleet/start가 도크 로봇(D)에게 주지 않음
+    st("A", 4, role="A"); st("A", 9, role="A"); st("B", 7, role="B"); st("D", 15, "idle")
+    srv.fleet.roles.update({"A": "A", "B": "B"})
+    now[0] += ONLINE_SEC + 1; st("B", 7, role="B"); st("D", 15, "idle")
+    assert srv.fleet.lost("A") and c.post("/fleet/start").json()["sent"] == [] and srv.fleet.roles["A"] == "A"
+    # 2) 대피 중 전체 정지: guide 받은 로봇에는 stop 안 보냄 (화살표 유지)
+    st("A", 9, role="A")
+    srv.set_mode("evacuate"); guided = set(srv.guided); srv.sent.clear()
+    srv.halt_all(True)
+    stopped = {t.split("/")[1] for t, m in srv.sent if m.get("cmd") == "stop"}
+    assert guided and not guided & stopped, (guided, stopped)
+    srv.halt_all(False); srv.set_mode("normal")
+    # 3) 대기 목록의 로봇이 끊기면 빠짐 (자동 출발이 계속 멈추지 않게)
+    srv.pending = ["B"]; now[0] += ONLINE_SEC + 1; st("D", 15, "idle"); now[0] += RESUME_GAP_S + 1
+    srv.resume_pending()
+    assert srv.pending == [], srv.pending
+    # 4) 사각형으로 들어가다 선 로봇(dock_phase in)은 예약 없이 resume, 줄에 서면(queue) 남은 예약을 풂
+    st("C", 15, "idle", hold="line", phase="in")
+    srv.traffic.cur["C"] = 15; srv.sent.clear()
+    assert c.post("/robots/C/cmd", json={"cmd": "resume"}).status_code == 200
+    assert ("potent/C/cmd", {"cmd": "resume"}) in srv.sent and 12 not in srv.traffic.reserved, srv.traffic.reserved
+    srv.traffic.reserved[12] = {"robot": "C", "at": now[0], "from": 15}
+    st("C", 15, "idle", phase="queue")
+    assert 12 not in srv.traffic.reserved, srv.traffic.reserved
+    # 주행 테스트 (12/03 저녁: C가 도크 길에 있는데 B를 강제로 출발, 서버를 다시 켜지 않고 기억 지우기 · 줄 순서)
+    srv = Server(photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    c = TestClient(create_app(srv))
+    st("C", 15, "idle"); st("B", 15, "idle"); st("D", 15, "idle")
+    assert c.post("/fleet/dock_order", json={"order": ["C", "B", "D"]}).json()["dock_line"] == ["C", "B", "D"]
+    assert c.post("/robots/C/patrol?role=A").status_code == 200
+    st("C", 15, phase="out", role="A")
+    assert c.post("/robots/B/patrol?role=B").status_code == 409                # 평소 규칙: 도크 길을 C가 씀
+    srv.sent.clear()
+    r = c.post("/robots/B/patrol?role=B&force=true")
+    assert r.status_code == 200 and r.json()["forced"] and ("potent/B/cmd", {"cmd": "patrol", "role": "B"}) in srv.sent
+    assert c.get("/status").json()["forced"] == ["B"]
+    st("C", 12, role="A"); st("B", 15, phase="out", role="B"); st("B", 12, role="B")
+    assert not any(t == "potent/B/cmd" and m.get("cmd") == "wait" for t, m in srv.sent), srv.sent   # B는 안 세움
+    assert c.post("/robots/C/patrol?role=B&force=true").json()["forced"] and srv.fleet.roles["B"] == "C"   # 순찰 중인 역할도 가져옴
+    c.post("/fleet/stop", json={"on": True})
+    assert c.post("/robots/B/patrol?role=B&force=true").status_code == 409       # 전체 정지는 넘기지 않음
+    c.post("/fleet/stop", json={"on": False})
+    assert c.post("/fleet/forget", json={"robots": ["B"]}).json()["forgot"] == ["B"]
+    assert "B" not in srv.traffic.cur and srv.fleet.role_of("B") is None and "C" in srv.traffic.cur
+    assert c.post("/fleet/forget").json()["forgot"] == ["B", "C", "D"] and not srv.fleet.roles and not srv.traffic.reserved
+    assert c.post("/fleet/dock_order", json={"order": "C"}).status_code == 400
+    # 검수 15번: 서버를 다시 켜도 대피 · 불 위치 · 전체 정지를 이어 감
+    db = Path(tempfile.mkdtemp()) / "ev.sqlite3"
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    st("A", 4, role="A"); st("A", 9, role="A"); st("B", 8, role="B"); st("B", 7, role="B")
+    srv.set_mode("evacuate", fire=6); srv.halt_all(True)
+    assert {"A", "B"} <= srv.guided, srv.guided
+    assert "A" in srv.guided, srv.guided
+    srv.events.db.close()
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    assert srv.mode == "evacuate" and srv.fires == [6] and srv.halted and srv.evac is None
+    st("A", 4, "guide", hold="guide", role="A"); st("A", 9, "guide", hold="guide", role="A")
+    st("B", 7, "guide", hold="guide", role="B")              # 다시 켠 뒤 마커가 안 바뀜: 방향은 저장한 것으로
+    assert srv.fleet.roles.get("B") == "B"                    # 현장에 서 있는 로봇도 역할 복구
+    srv.tick()
+    assert not srv.guided                                     # 아직 RESTORE_WAIT_S 안 됨: 로봇 위치를 더 받음
+    now[0] += RESTORE_WAIT_S; st("A", 9, "guide", hold="guide", role="A"); srv.tick()
+    assert srv.evac and srv.evac["fires"] == [6] and {"A", "B"} <= srv.guided, (srv.evac, srv.guided)
+    assert not any(m.get("cmd") == "stop" for _, m in srv.sent), srv.sent
+    assert any(t == "potent/A/cmd" and m.get("cmd") == "guide" for t, m in srv.sent)
+    assert not any(m.get("cmd") == "resume" for _, m in srv.sent)
+    # 정지 중 대피 해제: 화살표 로봇은 stop (정지를 풀어도 저절로 안 나감)
+    srv.sent.clear(); srv.set_mode("normal")
+    assert ("potent/A/cmd", {"cmd": "stop"}) in srv.sent and srv.pending == [], (srv.sent, srv.pending)
+    srv.halt_all(False)
+    srv.events.db.close()
+    srv = Server(db_path=db, photo_dir=Path(tempfile.mkdtemp()), mqtt=False, clock=lambda: now[0], auto_start=False)
+    assert srv.mode == "normal" and not srv.halted and srv.fires == []
+    # 대피 해제 대기 중 서버를 다시 켬: normal인데 guide로 선 로봇은 rejoin이 다시 출발시킴
+    st("A", 4, "idle", hold="guide", role="A"); st("A", 9, "idle", hold="guide", role="A")
+    srv.fleet.roles["A"] = "A"; now[0] += RESUME_GAP_S + 1; srv.tick()
+    assert ("potent/A/cmd", {"cmd": "resume"}) in srv.sent, srv.sent
+    # 전체 정지 직후 늦게 온 state(마커 바뀜)로 교통 정리가 wait · resume · dock을 보내지 않음 (재시작 시뮬레이션에서 찾음)
+    srv.halt_all(False); srv.sent.clear(); srv.fleet.roles["A"] = "A"
+    st("A", 4, role="A"); st("A", 9, role="A"); srv.traffic.reserved[14] = {"robot": "Z", "at": now[0], "from": 13}
+    srv.halt_all(True); srv.sent.clear()
+    st("A", 14, role="A", hold=None); srv.traffic.waiting["A"] = 13; now[0] += 1; srv.tick()
+    assert not [m for _, m in srv.sent if m.get("cmd") in ("wait", "resume", "dock", "patrol")], srv.sent
+    srv.halt_all(False); srv.traffic.reserved.clear(); srv.traffic.waiting.clear()
+    # 검수 16번: 대피 상태는 lock 안에서만 바뀜 (다른 스레드가 lock을 쥔 동안 set_mode는 기다림)
+    held, done = threading.Event(), threading.Event()
+    def holder():
+        with srv.lock:
+            held.set()
+            time.sleep(0.3)
+    th = threading.Thread(target=holder); th.start(); held.wait()
+    tm = threading.Thread(target=lambda: (srv.set_mode("evacuate"), done.set())); tm.start()
+    assert not done.wait(0.15) and srv.mode == "normal", "set_mode가 lock 없이 바꿈"
+    th.join(); tm.join(); assert done.is_set() and srv.mode == "evacuate"
+    srv.set_mode("normal")
     print("api ok")
 
 

@@ -25,7 +25,11 @@
 - 반대편으로 유도: 불난 마커는 길에서 빼고, 거기서 `FIRE_DANGER_HOPS`(1칸) 안은 위험 구역(`danger`). 위험 구역 마커를 지날 때마다 `FIRE_DANGER_PENALTY`(2000, 지도 폭)만큼 먼 길로 치고, 위험 구역 안 출구는 `FIRE_EXIT_PENALTY`(1000)를 더 쳐서 반대편 출구를 고름. 예: 6에서 불 → 2 · 7 · 10은 9로, 바로 옆이 출구인 1만 5로. 출구에 서 있으면 거기서 나감. 값은 `map_config.py`에서 바꿈
 - 연결 끊김 (#39): 서버가 1초마다 `potent/server/alive` `{"ts", "mode"}` (retain 안 함). 로봇은 5초(`ROBOT_LOST_S`) 안 오면 다음 마커까지 가서 멈춤(`hold: "server"`), 서버는 7초(`ONLINE_SEC`) 넘게 state가 없으면 끊김으로 보고 그 로봇의 지금 · 다음 마커를 막고 역할을 비우지 않음. 30초(`CALL_HUMAN_SEC`) 안에 다시 붙으면 길이 빈 걸 확인하고 한 대씩 `resume`, 넘으면 대시보드에 `{"kind": "link_alert", "robot", "marker", "stop_marker", "online", "active"}`로 사람 호출하고 자동 출발 안 함 (관리자가 `resume`을 보내 hold가 풀리면 `active: false`)
 - 로그: `날짜 시각 레벨 로거 파일:줄 문구` 형식으로 화면과 `server/logs/server.log`(가짜 로봇은 `fake.log`)에 같이 남김. 1MB씩 5개까지 돌려 씀, utf-8, 커밋 안 함. server 계층은 INFO, paho · uvicorn은 WARNING 이상만. `--verbose`나 `.env`의 `LOG_LEVEL=DEBUG`로 DEBUG까지, `LOG_DIR`로 폴더 변경
-- 마커 못 읽음 안전장치: 걷는 중(patrol · go · dock) `NO_MARKER_STOP_S`(20초) 넘게 새 마커를 못 읽으면 서버가 그 로봇에 `stop`을 한 번 보내고 대시보드에 `{"kind": "marker_alert", "robot", "marker", "quiet_s"}`. 새 마커를 읽거나 걷기를 멈추면 풀림 (12/02 실기: 마커를 못 읽은 로봇이 갈림길을 지나쳐 벽까지 직진)
+- 출발 규칙 (12/03 검수 반영): 사람이 출발시키는 `POST /fleet/start` · `/robots/{로봇}/patrol` · `/robots/{로봇}/cmd` resume과 대피 해제 뒤 재출발도 자동 출발과 같은 규칙을 거침 (`Server.depart`). 도크의 로봇은 줄 맨 앞이고 도크 길(12-15)이 비었을 때만, 현장 로봇은 다음 마커를 예약할 수 있을 때만. 안 되면 409와 이유. `/fleet/start`는 한 번에 한 대. 대피 해제 뒤 guide로 세운 로봇은 대기 목록(`pending`)에 넣고 예약이 될 때 한 대씩(`RESUME_GAP_S`) resume
+- 전체 정지: `POST /fleet/stop {"on": true}` → 모든 로봇에 stop, 대시보드에 `{"kind": "halt", "on": true}`. 풀 때까지(`{"on": false}`) 자동 출발 · 재연결 출발 · 대피 해제 출발 · 사람 출발을 모두 거부. 풀어도 스스로 출발시키지 않음. `/status`에 `halted`
+- 대피 때 위치 · 방향을 몰라 화살표(guide)를 못 받은 현장 로봇에는 stop
+- 배터리가 숫자가 아니면(None 등) 출발 대상에서 빼고 교통 우선순위 · 충전 복귀 비교도 하지 않음. JSON 객체가 아닌 MQTT 메시지와 처리 중 예외는 그 메시지만 버리고 수신은 계속. 이벤트의 `kind` · `id` · `robot`은 서버 값이 우선
+- 사진 올리기(`POST /photos`): `robot`은 영문 · 숫자 1~16자만(아니면 400), 한 장 5MB까지(넘으면 413), 사진 폴더 밖에는 저장 안 함
 - 관리자 잠금: 저장소 맨 위 `.env`에 `ADMIN_PASSWORD=...`를 적으면 경보 닫기 · 출발 · 명령 · 모드 변경은 헤더 `X-Admin-Password`가 맞아야 받음. 비워 두면 잠그지 않음 (개발용)
 
 ```bash

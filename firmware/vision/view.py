@@ -8,10 +8,7 @@
 
 영상은 USB 포트가 있으면 USB, 없으면 Wi-Fi(모듈의 /stream), 둘 다 없으면 붙을 때까지 기다린다. 꽂고 뽑는 대로 바뀐다.
 포트를 안 주면 .env의 VISION_PORT(없으면 알아서 찾음, edge/ports.py), URL은 VISION_URL(없으면 http://patrol-cam.local/stream).
-브라우저가 영상을 보거나 각도를 맞추는 동안만 모듈 영상을 받고, 아무도 안 보면 놓는다(늘 켜 둬도 주행에 부담 없음).
-검은 선 찾기는 영상과 상관없이 계속 돈다.
-각도 맞추는 동안 FLOOR_CALIB_FLAG 파일을 갱신한다. 같은 Pi의 edge agent가 이를 보고 로봇을 hold "calib"로 세우고,
-끝나면(끝 버튼 · 탭 닫힘 3초 · 이 프로그램 끔) 풀어서 다시 일을 받게 한다.
+켜는 동안만 영상을 보내고, 끄면 멈춘다. 검은 선 찾기는 영상과 상관없이 계속 돈다.
 --thr로 검정 기준 밝기를 바꾸면 모듈에 저장된다(USB일 때만).
 """
 import argparse
@@ -36,22 +33,6 @@ BAUD = 460800  # patrol_cam.ino와 같게
 WEB = Path(__file__).resolve().parent / "web"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".glb": "model/gltf-binary"}
 latest = {"jpg": None, "n": 0, "fps": 0.0, "src": "", "calib": False, "kind": "", "title": "", "text": "", "deg": None, "lens_cm": None}
-web = {"viewers": 0, "state_at": 0.0}  # /stream을 보는 브라우저 수, 마지막 /state 시각 (화면은 0.5초마다 물음)
-CALIB_IDLE_S = 3.0  # 각도 맞추기 화면이 이만큼 /state를 안 물으면(탭 닫힘) 각도 맞추기를 끔
-
-
-def wanted():
-    """모듈 영상을 받을지. 보는 사람도 각도 맞추기도 없으면 놓음 (모듈이 영상을 만들면 마커 읽기와 코어를 나눠 씀)"""
-    return latest["calib"] or web["viewers"] > 0
-
-
-def calib_flag(on, path=None):
-    """각도 맞추는 중 표시 파일 (edge agent가 보고 hold calib로 멈춤). on이면 갱신, 아니면 지움"""
-    p = Path(path or config.FLOOR_CALIB_FLAG)
-    try:
-        p.touch() if on else p.unlink(missing_ok=True)
-    except OSError as e:
-        print("각도 맞추기 표시 파일 못 씀:", e, flush=True)
 
 # ---- 출발 전 카메라 각도 판정 (곧은 테이프 한 줄을 가운데에 두고) ----
 # 바닥의 곧은 테이프 폭 w는 화면 줄 v(가운데 0, 아래 +)에 대해 직선 w = k·(v - v_h)이고, v_h는 지평선 줄.
@@ -157,21 +138,6 @@ def selftest():
     g = np.full((240, 320), 200, np.uint8)
     g[:, 140:180] = 115                                   # 그늘진 바닥만 있는 화면
     assert aim(pitch(tape_rows(g)))[0] == "none"
-    # 모듈 영상은 보는 사람이나 각도 맞추기가 있을 때만, 표시 파일은 각도 맞추는 동안만
-    assert not wanted()
-    web["viewers"] = 1
-    assert wanted()
-    web["viewers"], latest["calib"] = 0, True
-    assert wanted()
-    latest["calib"] = False
-    import tempfile
-    with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "flag"
-        calib_flag(True, f)
-        assert f.exists()
-        calib_flag(False, f)
-        calib_flag(False, f)   # 없어도 오류 없음
-        assert not f.exists()
     print("selftest ok")
 
 
@@ -238,17 +204,11 @@ def read_usb(port, thr):
         s.write(b"STREAM 1\n")
         latest["src"] = "USB"
         last = [time.time(), latest["n"]]
-        on = [True]
 
         def read():
-            # 포트는 닫지 않고 영상만 켜고 끔 (Linux에서 다시 열면 모듈이 다시 켜져 선 찾기가 끊김)
-            if wanted() != on[0]:
-                on[0] = wanted()
-                s.write(b"STREAM 1\n" if on[0] else b"STREAM 0\n")
-                last[0] = time.time()
             if latest["n"] != last[1]:
                 last[:] = [time.time(), latest["n"]]
-            elif on[0] and time.time() - last[0] > 2:  # 모듈이 다시 켜지면(전원 흔들림 · USB 다시 꽂음) 영상이 꺼진 채라 다시 켬
+            elif time.time() - last[0] > 2:  # 모듈이 다시 켜지면(전원 흔들림 · USB 다시 꽂음) 영상이 꺼진 채라 다시 켬
                 s.write(b"STREAM 1\n")
                 last[0] = time.time()
             return s.read(s.in_waiting or 1)
@@ -264,17 +224,12 @@ def read_usb(port, thr):
 def read_wifi(url, port):
     with urllib.request.urlopen(url, timeout=5) as r:
         latest["src"] = "Wi-Fi"
-        # USB가 꽂히면 USB로, 아무도 안 보면 연결을 놓음
-        reader(lambda: None if (port and os.path.exists(port)) or not wanted() else (r.read1(65536) or None))
+        reader(lambda: None if port and os.path.exists(port) else (r.read1(65536) or None))  # USB가 꽂히면 USB로
 
 
 def sources(port, url, thr):
-    """USB 포트가 있으면 USB, 없으면 Wi-Fi, 둘 다 안 되면 1초 뒤 다시. 보는 사람이 없으면 붙지 않음"""
+    """USB 포트가 있으면 USB, 없으면 Wi-Fi, 둘 다 안 되면 1초 뒤 다시"""
     while True:
-        if not wanted():
-            latest["src"] = ""
-            time.sleep(0.3)
-            continue
         try:
             if port and os.path.exists(port):
                 read_usb(port, thr)
@@ -330,7 +285,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path in ("/state", "/calib"):
-            web["state_at"] = time.time()
             if path == "/calib":
                 latest["calib"] = query == "on=1"
                 latest.update(kind="", title="", text="", deg=None, lens_cm=None)
@@ -345,8 +299,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
         self.end_headers()
-        seen = latest["n"]   # 놓았다 다시 붙을 때 지난 장을 먼저 보내지 않게
-        web["viewers"] += 1   # ponytail: 스레드끼리 += 경합은 무시 (보는 사람 몇 명, 틀려도 영상을 조금 더 받는 정도)
+        seen = -1
         try:
             while True:
                 if latest["n"] == seen or latest["jpg"] is None:
@@ -354,10 +307,8 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 seen, jpg = latest["n"], latest["jpg"]
                 self.wfile.write(b"--f\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(jpg) + jpg + b"\r\n")
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except (BrokenPipeError, ConnectionResetError):
             pass
-        finally:
-            web["viewers"] -= 1
 
 
 def main():
@@ -386,10 +337,6 @@ def main():
         last, tick = 0, 0
         while True:
             time.sleep(0.5)
-            if latest["calib"] and time.time() - web["state_at"] > CALIB_IDLE_S:
-                print("각도 맞추기 화면이 닫힘 → 각도 맞추기 끔", flush=True)
-                latest.update(calib=False, kind="", title="", text="", deg=None, lens_cm=None)
-            calib_flag(latest["calib"])
             if latest["calib"] and latest["jpg"] is not None:
                 measure(latest["jpg"])
             tick += 1
@@ -401,7 +348,6 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        calib_flag(False)   # 끌 때 로봇 잠금도 풂
         s = usb["s"]
         if s:
             try:

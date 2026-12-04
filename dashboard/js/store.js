@@ -38,6 +38,9 @@ export function createStore() {
     // 마커 못 읽음 정지 (server #111 NO_MARKER_STOP_S): 로봇 이름 → { marker, quiet_s, since, held }.
     // 서버가 그 로봇에 stop을 보내고 marker_alert를 한 번 보낸다. 로봇 hold가 풀리면 지운다
     markerAlerts: {},
+    // 전체 정지 (server #121 POST /fleet/stop). 서버가 {"kind": "halt", "on"}로 알려 주고, 붙을 때 첫 묶음에도 넣는다.
+    // 켜져 있는 동안 서버는 어떤 출발도 받지 않는다. 예전 서버는 안 보내서 false 그대로
+    halted: false,
     // 다시 붙은 뒤 첫 묶음 맞추기 (startResync · finishResync). null이면 맞추는 중 아님
     resync: null,
   };
@@ -89,6 +92,8 @@ export function apply(store, msg, now = Date.now()) {
       exits: Array.isArray(msg.exits) ? msg.exits : [],
       arrows: Array.isArray(msg.arrows) ? msg.arrows : [],
     };
+  } else if (msg.kind === "halt") {
+    store.halted = msg.on === true;
   } else if (msg.kind === "marker_alert") {
     // {"kind": "marker_alert", robot, marker(마지막으로 읽은 마커), quiet_s(못 읽은 초)}
     if (!msg.robot) return;
@@ -280,11 +285,11 @@ export const HOLD_TEXT = {
   no_ack: "안전 정지: 보드가 명령에 답 없음",
   board: "안전 정지: 보드 동작 오류",
   send: "안전 정지: 보드에 명령 못 보냄",
+  route: "안전 정지: 동선에 없는 길로 들어섬 (갈림길에서 잘못 꺾음)",
   line: "안전 정지: 선을 놓침",
   not_ready: "출발 못 함: 보드·센서 준비 안 됨",
   exit: "Pi 프로그램 꺼짐",
   lap_done: "순찰 완료: 정한 바퀴를 돌고 충전 스테이션에 도착",
-  calib: "정지: 바닥 카메라 각도 맞추는 중 (끝나면 저절로 풀림)",
   dock: "안전 정지: 충전 스테이션 출입이 제시간에 안 끝남", // Pi가 도크 출입(꺾기 포함) 시간 상한을 넘김 (DOCK_IN_MAX_S · DOCK_OUT_MAX_S)
 };
 export function robotStop(msg) {

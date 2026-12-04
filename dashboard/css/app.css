@@ -678,6 +678,33 @@ ul { list-style: none; margin: 0; padding: 0; }
 .stop-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .robot-cards .stop-sent { margin-top: 6px; font-size: 13px; color: var(--muted); }
 .robot-cards .stop-sent.late { color: var(--warn); font-weight: 600; }
+.robot-cards .halt-note { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+
+/* ---------- 전체 정지 (관리자 화면, server #121) ---------- */
+.fleet-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 10px; }
+.fleet-stop-btn {
+  padding: 4px 14px;
+  border: 1px solid var(--bad);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--bad);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.fleet-stop-btn.sure { background: var(--bad); color: #fff; }
+.fleet-stop-btn.minor { border-color: var(--line); color: var(--text); font-weight: 600; }
+.fleet-stop-btn:hover { background: var(--bad-bg); }
+.fleet-stop-btn.sure:hover { background: var(--bad); filter: brightness(0.92); }
+.fleet-stop-btn:disabled { opacity: 0.6; cursor: default; }
+.fleet-stop-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.fleet-stop-ask { flex-basis: 100%; margin: 0; font-size: 13px; }
+.fleet-stop-on { color: var(--bad); font-weight: 700; font-size: 14px; }
+.fleet-stop .error { flex-basis: 100%; margin: 0; }
+.halt-banner { margin: 0 0 var(--gap); padding: 10px 14px; border: 1px solid var(--bad); border-left-width: 6px; border-radius: var(--radius); background: var(--bad-bg); color: var(--text); font-size: 15px; }
+.halt-banner[hidden] { display: none; }
+.halt-banner strong { color: var(--bad); margin-right: 6px; }
 
 /* ---------- 안전모 미착용 기록: 줄을 누르면 사진 팝업 ---------- */
 .helmet-hint { margin: 4px 0 2px; }

@@ -80,10 +80,9 @@ BATTERY_CHECK = {
     "A": {"marker": 13, "heading": "W"},
     "B": {"marker": 8, "heading": "W"},   # B는 8을 동쪽(7 → 8)으로도 지나가므로 서쪽일 때만
 }
-BATTERY_RETURN = 25        # 복귀 지점에서 이 값 이하면 도크로 (대시보드 BATTERY_RETURN과 같게)
+BATTERY_RETURN = 35        # 복귀 지점에서 이 값 이하면 도크로 (대시보드 BATTERY_RETURN과 같게)
 BATTERY_START = int(os.getenv("BATTERY_START", "60"))        # 도크에서 이 값 이상이면 서버가 자동 출발 (임시, 실제 배터리 보고 조정)
 BATTERY_EMERGENCY = 15     # 어디서든 이 값 이하면 그 자리 정지 + 서버에 보고
-NO_MARKER_STOP_S = int(os.getenv("NO_MARKER_STOP_S", "20"))     # 걷는 중(patrol·go·dock) 이 초 넘게 새 마커를 못 읽으면 서버가 stop + 대시보드 알림 (12/02 실기: 마커를 못 읽고 벽까지 직진)
 
 
 # ---------- 만났을 때 우선순위 (server/traffic.py가 씀) ----------
@@ -95,7 +94,7 @@ TIE_WINDOW_S = 0.5                    # 이 시간 안에 같은 마커를 원�
 TIE_BREAK = ("priority", "battery", "name")   # priority: PRIORITY 순, battery: 배터리 낮은 로봇 먼저, name: 이름 순
 SINGLE_LANES = [(12, 15)]             # 한 줄 길 (도크 길). 12는 길 입구. 이어진 두 마커가 모두 들어 있으면 그 구간
 SERVER_DOCK = True                    # True: 복귀 지점에서 배터리가 BATTERY_RETURN 이하면 서버가 dock 명령
-                                      #       (도크 길이 비었을 때만. 안 비었으면 한 바퀴 더 돌고 다음 복귀 지점에서 다시 봄)
+                                      #       (도크 길이 비었을 때만. 안 비었으면 확인 지점에서 wait, 길이 비면 dock)
 
 
 # ---------- 갈림길 동작 (마커, 진행 방향) → 동작 ----------
@@ -140,7 +139,7 @@ if __name__ == "__main__":
         for part in route.values():
             assert all(m in MARKERS for m in part), (r, part)
     assert set(ROUTES["A"]["loop"]) | set(ROUTES["B"]["loop"]) | {15} == set(MARKERS)
-    assert turn("A", 12, "W", 26) == "straight" and turn("A", 12, "W", 25) == "left" and turn("A", 12, "N") == "left"
+    assert turn("A", 12, "W", 36) == "straight" and turn("A", 12, "W", 35) == "left" and turn("A", 12, "N") == "left"
     assert turn("B", 7, "E", 10) == "straight" and turn("B", 7, "W", 20) == "left" and turn("B", 7, "W", 80) == "straight"
     assert turn("B", 1, "N") == "follow" and turn("B", 7, "N") == "left"
     assert all(e in MARKERS for e in EXITS) and DOCK_MARKER not in EXITS
