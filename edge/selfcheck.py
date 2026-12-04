@@ -1099,6 +1099,18 @@ def check_k(spool):
         ag5.board.values["brl"] = 10.0
         run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
         assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
+        # E10: 8 다음에 15가 오면 잘못 읽음 → 무시, 마커 기억은 8 그대로
+        ag6, dog6, clock6, _, _ = make(spool / "e10")
+        run(ag6, clock6, 0.5)
+        ag6.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag6, clock6, 0.5)
+        for m in (15, 12, 7, 6):
+            dog6.inject("E", 1, "color", m)
+            run(ag6, clock6, 0.1)
+        ag6.turn = None
+        dog6.inject("E", 1, "color", 15)
+        run(ag6, clock6, 0.1)
+        assert float(ag6.marker) == 6 and ag6.turn is None and ag6.status == "patrol", (ag6.marker, ag6.turn)
         # E7b: 15 도크 나감은 DOCK_OUT_YAW_DEG만큼 돌면 F
         config.DOCK_OUT_YAW_DEG = 40.0
         ag4, dog4, clock4, _, _ = make(spool / "e7")

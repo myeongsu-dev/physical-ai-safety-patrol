@@ -294,6 +294,11 @@ class Agent:
             return
         role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
         zone = None
+        if (cur is not None and cur == route.map_config.DOCK_MARKER and prev in route.map_config.MARKERS
+                and prev != route.map_config.DOCK_LANE[0]):   # E10: 12가 아닌 곳에서 15 → 잘못 읽음
+            log.warning("마커 15 (전 %s): 12가 아닌 곳에서 읽음 → 잘못 읽은 것으로 보고 무시", prev)
+            self.marker, self.prev_marker = self.prev_marker, self.pp_marker
+            return
         if cur is not None and cur == route.map_config.DOCK_MARKER:
             # 도크 출입구: 역할과 상관없이 사각형 ↔ 줄기로 꺾음 (.env DOCK_TURN이 있으면 그 값)
             way = config.DOCK_TURN if config.DOCK_TURN in ("left", "right") else route.turn_at(role, prev, cur)
