@@ -2,6 +2,8 @@
 // 화면(DOM)은 건드리지 않는다. 그래서 selfcheck.mjs에서 node로 바로 시험할 수 있다.
 
 import { DOCK_MARKER, MARKERS, compass, flameWhere } from "./mapdata.js";
+// 12/04 시연용: 불꽃 자리를 1-5 사이 길로 고정 (null이면 원래대로 로봇 방향으로 계산)
+const FORCE_FLAME = [1, 5];
 
 // 팀 로봇 4대 (Pi의 ROBOT_ID). 서버가 아직 한 번도 못 본 로봇도 "끊김"으로 센다
 export const ROBOTS = ["A", "B", "C", "D"];
@@ -155,7 +157,7 @@ function remember(store, msg) {
     role: prev?.role ?? store.robots[msg.robot]?.role ?? null,
     // 불꽃 경보 자리: 받은 순간 로봇이 가던 방향으로 센 [마커, 다음 마커] 길, 방향을 모르면 마커 하나.
     // 사진이 뒤에 붙어 다시 와도 처음 값 그대로 (그 사이 로봇이 움직였을 수 있음)
-    where: prev ? prev.where : msg.type === "flame" ? flameWhere(msg.marker, store.heading[msg.robot]) : null,
+    where: prev ? prev.where : msg.type === "flame" ? (FORCE_FLAME || flameWhere(msg.marker, store.heading[msg.robot])) : null,
   });
   while (store.history.size > HISTORY_MAX) {
     store.history.delete(Math.min(...store.history.keys()));

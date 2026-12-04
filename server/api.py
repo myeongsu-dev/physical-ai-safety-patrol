@@ -520,6 +520,9 @@ class Server:
             if not fire:
                 raise ValueError("fire가 비었음")
             fire = [dispatch.fire_item(f) for f in fire]            # bool · "7" · 없는 번호 · 안 이어진 길은 ValueError
+        forced = os.getenv("FIRE_FORCE", "").strip()   # 시연용: 화재 자리 고정 "1-5"(두 마커 사이 길) 또는 "3" (확정 때 무엇이 오든 이것으로)
+        if mode == "evacuate" and forced:
+            fire = [dispatch.fire_item([int(x) for x in forced.split("-")] if "-" in forced else int(forced))]
         with self.lock:   # MQTT 스레드(대피 중 새 불꽃) · 1초 tick(대피 해제 대기 출발)과 대피 상태를 같이 건드림 (검수 16번)
             was = self.mode
             self.mode = mode
@@ -555,6 +558,9 @@ class Server:
 
     def flame_at(self, robot, marker):
         """불꽃 경보 자리: 카메라는 앞을 보니, 로봇이 가던 방향을 알면 지난 마커와 다음 마커 사이 길, 모르면 지난 마커"""
+        forced = os.getenv("FIRE_FORCE", "").strip()   # 시연용 고정 자리
+        if forced:
+            return dispatch.fire_item([int(x) for x in forced.split("-")] if "-" in forced else int(forced))
         heading = self.fleet.heading.get(robot)
         ahead = [n for n in dispatch.edges()[marker] if dispatch.compass(marker, n) == heading]
         return (marker, ahead[0]) if ahead else marker
