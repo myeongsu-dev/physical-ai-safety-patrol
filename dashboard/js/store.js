@@ -8,7 +8,7 @@ export const ROBOTS = ["A", "B", "C", "D"];
 
 // 화면에 보이는 로봇 이름. 서버·Pi와 주고받는 이름(ROBOT_ID)은 A~D 그대로 두고 화면에서만 바꾼다.
 // 팀 공통 이름으로 정함 (README "화면 용어")
-export const ROBOT_LABEL = { A: "MD-1", B: "MD-2", C: "MD-3", D: "MD-4" };
+export const ROBOT_LABEL = { A: "MD-A", B: "MD-B", C: "MD-C", D: "MD-D" };
 
 export function robotLabel(name) {
   return ROBOT_LABEL[name] ?? String(name);
@@ -316,7 +316,7 @@ export function robotWaiting(msg) {
   return !!msg && msg.status === "idle" && msg.hold === "wait";
 }
 
-// 사람 호출 목록 (먼저 온 것부터). 화면 말: "MD-2 연결 끊김, 마커 1로 가 주세요"
+// 사람 호출 목록 (먼저 온 것부터). 화면 말: "MD-B 연결 끊김, 마커 1로 가 주세요"
 // 갈 곳은 멈출 마커(stop_marker). 모르면 마지막 마커(marker)
 export function linkAlertList(store) {
   return Object.values(store.linkAlerts).sort((a, b) => a.since - b.since || String(a.robot).localeCompare(String(b.robot)));

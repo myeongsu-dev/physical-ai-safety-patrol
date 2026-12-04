@@ -352,17 +352,6 @@ export function guideLayer(evac) {
   return s;
 }
 
-// 마커 자리를 글로 (경보 팝업의 위치 글). 비상구 앞 · 갈림길 · 충전 스테이션은 이름으로, 나머지는 옆 구역으로
-const PLACE_NAME = { 5: "비상구 1 앞", 9: "비상구 2 앞", 7: "가운데 갈림길 (위)", 12: "가운데 갈림길 (아래)", 15: "충전 스테이션 출입구" };
-export function markerPlaceText(marker) {
-  const p = MARKER_POS[marker];
-  if (!p) return "";
-  if (PLACE_NAME[marker]) return PLACE_NAME[marker];
-  const [x, y] = p, m = 130;
-  const near = Object.entries(ZONES).filter(([, r]) => x >= r.x - m && x <= r.x + r.w + m && y >= r.y - m && y <= r.y + r.h + m).map(([k]) => k);
-  return near.length ? `${near.join(" · ")} 옆` : "";
-}
-
 // 작은 지도(경보 팝업)의 "경보" 글자 자리. 기본은 원 위 (작은 지도에는 로봇 표시가 없음).
 // 큰 지도의 "화재"는 로봇 표시를 피해 fireLabelAt (원 아래)
 //   15번: 위에 다른 마커가 가까워 원 왼쪽
