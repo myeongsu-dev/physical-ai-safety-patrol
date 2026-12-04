@@ -1192,7 +1192,7 @@ def check_k(spool):
         dog4.far = 82.0                      # 먼 줄기가 정면 → 넘김: E24 정면으로 곧장 걷고(M 0) 보드 done 뒤 F
         dog4.sent.clear()
         run(ag4, clock4, 0.3)
-        assert ag4.turn is None and ("M", config.PATROL_STRIDE, 0, config.DOCK_STRAIGHT_MS) in dog4.sent, dog4.sent
+        assert ag4.turn is None and ("M", config.PATROL_STRIDE, -1, config.DOCK_STRAIGHT_MS) in dog4.sent, dog4.sent
         assert not any(x[0] == "F" for x in dog4.sent)
         dog4.inject("E", 9, "done", 1)
         run(ag4, clock4, 0.3)

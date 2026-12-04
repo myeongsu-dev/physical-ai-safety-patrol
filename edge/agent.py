@@ -459,7 +459,7 @@ class Agent:
                 and (turned >= config.DOCK_OUT_YAW_MAX   # E21: 먼 줄기가 정면에 왔을 때 (안 오면 최대 각에서)
                      or (isinstance(far, float) and far >= 0 and abs(far - LINE_CENTER) <= config.DOCK_FAR_HALF))):   # E7b: 15 도크 나감은 각도로 끝내고 보드 선 따라가기에 맡김
             self.turn = None
-            if config.DOCK_STRAIGHT_MS > 0 and self.dog.send("M", config.PATROL_STRIDE, 0, config.DOCK_STRAIGHT_MS):   # E24
+            if config.DOCK_STRAIGHT_MS > 0 and self.dog.send("M", config.PATROL_STRIDE, t["dir"], config.DOCK_STRAIGHT_MS):   # E24
                 self.last_move = now   # 곧장 걷는 동안 F로 끊지 않게 (보드 done → F)
                 log.info("갈림길 %s 돌기 끝: 도크 %s° → 정면으로 %d ms 걷고 선 따라가기", t["name"], deg, config.DOCK_STRAIGHT_MS)
             else:
