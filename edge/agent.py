@@ -110,6 +110,7 @@ class Agent:
         self.marker = None
         self.prev_marker = None   # 지금 마커 바로 전 마커 (진행 방향 계산용)
         self.marker_idle = False  # 지금 마커를 서 있을 때 읽었는지 (그러면 출발할 때 그 마커에서 방향을 정함)
+        self.dispatched = False   # E13: 켜진 뒤 출발 명령(patrol · go · dock · resume)을 받았나
         self.saved_turn = None    # K2: wait로 끊긴 돌기 (다시 출발할 때 이어서)
         self.m_wait = None        # K3: 보드 ok를 기다리는 M {"at", "n"}
         self.off_route = 0        # K5: 동선에 없는 마커를 연속으로 읽은 횟수
@@ -607,6 +608,8 @@ class Agent:
             if _marker_id(val) not in route.map_config.MARKERS:
                 log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)
                 return
+            if not self.dispatched and self.status not in MOVING:   # E13: 출발 전 서 있는 로봇은 위치를 안 받음
+                return
             new = not _same(val, self.marker)
             if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
@@ -742,6 +745,8 @@ class Agent:
             return
         log.info("서버 명령 %s", msg)
         self.blocked = None if cmd != "resume" else self.blocked
+        if cmd in ("patrol", "go", "dock", "resume"):
+            self.dispatched = True   # E13
         if cmd in ("patrol", "go", "dock"):
             self.saved_turn = None   # K2: 새 일이면 끊긴 돌기는 버림
         if cmd == "patrol":

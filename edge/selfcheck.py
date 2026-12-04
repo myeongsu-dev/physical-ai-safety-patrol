@@ -1099,6 +1099,12 @@ def check_k(spool):
         ag5.board.values["brl"] = 10.0
         run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
         assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
+        # E13: 켜진 뒤 출발 명령을 안 받은 로봇은 보이는 마커를 위치로 안 받음
+        ag7, dog7, clock7, _, _ = make(spool / "e13")
+        run(ag7, clock7, 0.5)
+        dog7.inject("E", 1, "color", 10)
+        run(ag7, clock7, 0.2)
+        assert ag7.marker is None, ag7.marker
         # E10: 8 다음에 15가 오면 잘못 읽음 → 무시, 마커 기억은 8 그대로
         ag6, dog6, clock6, _, _ = make(spool / "e10")
         run(ag6, clock6, 0.5)
