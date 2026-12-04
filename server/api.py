@@ -271,6 +271,7 @@ class Server:
                 self.resume_pending()
             if self.mode == "evacuate" and not self.halted:   # 대피 자리 잡기: 도크 길이 비면 다음 로봇, 기다리던 로봇 풀기
                 self.depart_evac_next()
+                self.retry_evac_go()
                 self.send_traffic([(r, m) for r, m in self.traffic.tick() if r in self.evac_go])
             if self.mode == "normal" and not self.halted:     # 전체 정지 중엔 기다리던 로봇도 풀지 않음
                 self.send_traffic(self.traffic.tick())
@@ -621,6 +622,21 @@ class Server:
         self.send_traffic(self.traffic.departed(robot))
         log.warning("대피 자리 잡기: %s 도크에서 출발 → %s", robot, post)
 
+    def retry_evac_go(self):
+        """자리로 가던 로봇이 안전 정지(보드 연결 · 선 놓침 등)로 섰으면 EVAC_RETRY_S마다 그 자리로 다시 보냄 (12/04 이벤트 7회차 D)"""
+        now = self.clock()
+        if not hasattr(self, "evac_retry_at"):
+            self.evac_retry_at = {}
+        for robot, post in list(self.evac_go.items()):
+            s = self.fleet.robots.get(robot, {})
+            if s.get("status") != "idle" or s.get("hold") in (None, "wait", "guide", "stop") or not self.fleet.online(robot):
+                continue
+            if now - self.evac_retry_at.get(robot, -1e9) < float(os.getenv("EVAC_RETRY_S", "5")):
+                continue
+            self.evac_retry_at[robot] = now
+            log.warning("대피 자리 잡기: %s가 %s로 섬 → %s로 다시 보냄", robot, s.get("hold"), post)
+            self.publish(protocol.topic(robot, "cmd"), protocol.command("go", zone=post))
+
     def evac_arrived(self, robot):
         """자리로 가던 로봇이 자리 마커에 닿아 섰으면 그 자리 화살표(guide)"""
         post = self.evac_go.get(robot)
@@ -872,7 +888,9 @@ def create_app(server):
         except (ValueError, TypeError) as e:
             log.warning("%s 명령 거부: %s", robot, e)
             raise HTTPException(400, str(e))
-        if msg["cmd"] == "resume":            # 다시 출발도 예약 · 도크 줄을 거침 (12/03 검수: 예약 없는 resume으로 12번 충돌)
+        if msg["cmd"] == "resume" and robot in server.evac_go:   # 대피 자리로 가던 로봇: 그 자리로 다시 (대피 중 depart는 거부되므로)
+            sent = server.send_all([(protocol.topic(robot, "cmd"), protocol.command("go", zone=server.evac_go[robot]))])
+        elif msg["cmd"] == "resume":            # 다시 출발도 예약 · 도크 줄을 거침 (12/03 검수: 예약 없는 resume으로 12번 충돌)
             try:
                 with server.lock:
                     sent = server.depart(robot)
