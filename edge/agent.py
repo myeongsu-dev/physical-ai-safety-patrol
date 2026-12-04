@@ -114,6 +114,8 @@ class Agent:
                                   #  "ts": M 보낸 시각, "gone": 원래 선이 빠졌는지, "cs": 선이 가운데 들어온 시각}
         self.target = None        # go·dock 목표 구역(마커)
         self.dock_phase = None    # 도크 출입구(15) 기준: "out" 줄에서 나가는 중 · "in" 사각형으로 들어가는 중 · "queue" 줄에 섬
+        self.dock_last_x = None   # 도크 사각형에서 마지막으로 보인 선 x (모서리 돌 쪽 확인)
+        self.dock_straight = False  # 도크 사각형에서 선이 안 보여 곧게 걷는 중 (마커가 선을 가렸을 수 있음)
         self.dock_until = None    # "in"일 때 사각형을 따라 걷다 멈출 시각. 15에서 꺾기를 마치면 정함 (그 전에 앞 로봇에 막히면 거기서 멈춤)
         self.dock_moved = 0.0     # 지금 dock_phase(in·out)에서 걸은 시간 (막혀 서 있던 시간 제외). DOCK_IN_MAX_S · DOCK_OUT_MAX_S와 비교
         self.dock_seen = (None, None)  # (지난 반복의 dock_phase, 그 시각): 걸은 시간 세기용
@@ -213,6 +215,7 @@ class Agent:
         self._keepalive(now)
         self._sync_led(now)
         self._watch_dock(now)
+        self._dock_corner(now)
         if now >= self.next_state:
             self.next_state = now + 1.0
             self.reporter.publish_state(self.state())
@@ -381,6 +384,8 @@ class Agent:
             log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
         # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
         early = self.dock_phase == "out" and turned is not None and turned < config.DOCK_OUT_MIN_DEG
+        lo, hi = t.get("deg", (None, config.TURN_MAX_DEG))   # 도크 모서리는 90° 근처의 선만 받음
+        early = early or (lo is not None and turned is not None and turned < lo)
         if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early and not far_only:
             if t["cs"] is None:
                 t["cs"] = now
@@ -391,7 +396,7 @@ class Agent:
                 return
         else:
             t["cs"] = None
-        if (turned is not None and turned > config.TURN_MAX_DEG) or now - t["ts"] > config.TURN_MAX_S:
+        if (turned is not None and turned > hi) or now - t["ts"] > config.TURN_MAX_S:
             log.warning("갈림길 %s 돌기: %s° · %.0fs 돌아도 선을 못 잡음", t["name"], deg, now - t["ts"])
             self._safe_halt("line")
 
@@ -469,6 +474,10 @@ class Agent:
             self.last_d = self.clock()
         ev = self.board.update(parts)
         if parts[0] == "D":
+            if config.TRACE_D and self.status in MOVING:
+                v = self.board.values
+                log.info("D line=%s br=%s bd=%s yaw=%s sonar=%s m=%s", *(v.get(k) for k in ("line", "br", "bd", "yaw", "sonar")),
+                         self.marker)
             self._note_battery(self.last_d)
             self._pi_guard()
             self._line_guard()
@@ -732,6 +741,47 @@ class Agent:
         elif now >= self.dock_until:
             self._dock_queued("%ss 걸음" % config.DOCK_WALK_S)
 
+    def _dock_corner(self, now):
+        """마커 없는 도크 사각형에서 모서리 돌기: DOCK_CORNER 쪽 가지(br · bd)가 가까이 오거나 선이 DOCK_CORNER_LOST_S 넘게
+        안 보이면 그쪽으로 갈림길 돌기(M → 선 잡으면 F, yaw로 최대 각도 확인). 보드는 놓친 선을 마지막에 비켜난 쪽으로 찾아서
+        직각 모서리에서 반대로 돌곤 함 (12/03 B: 왼쪽 모서리에서 오른쪽으로 84°).
+        선이 안 보이기 시작하면 먼저 곧게 걸음(M 조향 0): 선 위에 붙은 마커(15)가 선을 가린 것일 수 있어, 그대로 가면 마커를
+        읽음 (12/03 C: 15 바로 앞에서 0.3초 안 보여 왼쪽으로 돌아 15를 못 읽음). 그사이 선이 다시 보이면 F로 돌아감"""
+        way = config.DOCK_CORNER or route.map_config.DOCK_CORNER
+        on_rect = ((self.dock_phase == "out" and self.marker is None)
+                   or (self.dock_phase == "in" and self.status == "dock" and self.dock_until is not None))
+        if way not in ("left", "right") or not on_rect or self.turn is not None or self.status not in MOVING or self.hold:
+            self.dock_straight = False
+            return
+        x = self.board.line
+        if x is not None and x >= 0:
+            self.dock_last_x = x
+            if self.dock_straight:   # 가렸던 선이 다시 보임 → 선 따라가기
+                self.dock_straight = False
+                self._move(force=True)
+            return
+        if self.line_lost_since is not None and not self.dock_straight:
+            ms = int(config.DOCK_CORNER_LOST_S * 1000) + 500   # 모서리 판단(DOCK_CORNER_LOST_S)이 먼저 오게 조금 길게
+            if not self.dog.send("M", config.PATROL_STRIDE, 0, ms):
+                self._safe_halt("send")
+                return
+            self.dock_straight, self.last_move = True, now   # last_move: _move가 F로 끊지 않게
+            log.info("도크 사각형에서 선 안 보임 → 곧게 걸으며 마커 · 선을 기다림")
+        want_br, d = (-1, 1) if way == "left" else (1, -1)
+        br, bd = self.board.values.get("br"), self.board.values.get("bd")
+        branch = br == want_br and isinstance(bd, (int, float)) and 0 < bd <= config.TURN_BRANCH_BD
+        lost = self.line_lost_since is not None and now - self.line_lost_since >= config.DOCK_CORNER_LOST_S
+        # 선이 마지막에 반대쪽 화면에 있었으면 모서리가 아님 (선은 오른쪽에 있는데 왼쪽으로 돌아 거꾸로 감, 12/03 C)
+        if lost and self.dock_last_x is not None and d * (self.dock_last_x - LINE_CENTER) > 0:
+            lost = False
+        if not (branch or lost):
+            return
+        log.info("도크 사각형 모서리 → %s (%s)", way, "가지 bd=%.1fcm" % bd if branch else "선 안 보임")
+        self.line_lost_since, self.dock_straight = None, False
+        lo, hi = (float(v) for v in config.DOCK_CORNER_DEG.split(","))
+        self.turn = {"name": way, "dir": d, "want_br": None, "deg": (lo, hi),   # want_br None: 가지로 앞당기지 않고 시간만
+                     "t0": now, "at": now + config.DOCK_CORNER_TURN_S, "yaw0": None}
+
     def _dock_queued(self, why):
         """도크 사각형에서 멈춰 줄에 섬. 다음 출발은 서버가 patrol로 (줄 맨 앞부터)"""
         log.info("도크 줄에 섬 (%s)", why)
@@ -753,7 +803,8 @@ class Agent:
             self.blocked, self.near = None, 0   # 남겨 두면 10초 뒤 가짜 '사람 장애물' 보고 · 음성이 나감
             self.hold = "battery" if self._battery_low() else (self.hold or "not_ready")
             return
-        if self.dock_phase == "queue" and status in ("patrol", "go"):
+        if status in ("patrol", "go") and (self.dock_phase == "queue" or (self.dock_phase is None and self.marker is None)):
+            # 마커를 아직 못 읽은 채(켜자마자 줄에서) 출발해도 줄에서 나가는 것으로 봄
             # 줄에서 출발: 마커 없는 사각형을 따라 15까지 감. 15를 새 마커로 읽어 지난 마커 없이 방향(DOCK_TURN)을 정하게
             log.info("도크 줄에서 출발 → 출입구 %s로", route.map_config.DOCK_MARKER)
             self.dock_phase = "out"
@@ -764,6 +815,7 @@ class Agent:
         self.dock_moved = 0.0   # 도크 출입 시간 상한은 출발(다시 출발)할 때마다 새로
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
+        self.dock_last_x, self.dock_straight = None, False
         self._move(force=True)
         if self.marker_idle:   # 마커 위에 서 있다가 출발: 걸으며 읽은 게 아니라서 그 마커의 방향을 아직 안 정함
             self.marker_idle = False

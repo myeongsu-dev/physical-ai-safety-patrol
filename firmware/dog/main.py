@@ -570,6 +570,9 @@ ROWS_I_MAX = 6.0
 # 들어선 뒤에야 커져 늦었음: 집 바닥 왼쪽 급곡선(반지름 약 14 cm)에서 곡률은 선 방향보다 약 2초 먼저 커졌는데(11.6초 -0.018 → 13.2초
 # -0.06) 보드는 선 방향만 보고 조향 12~26에 머물다 놓침 (2026-12-02 r_R 녹화). 곧은 길에서는 95%가 0.015 안. 튀는 값은 ROWS_KAPPA_MAX로 자름
 ROWS_KAPPA_MAX = 0.1
+# 가지(직각 모서리 · 갈림길)가 보이면 곡률은 가지가 화면 아래쪽(앞 BRANCH_NEAR_CM 안)에 들어온 뒤에만 씀. 화면 전체로 맞춘 곡률이라
+# 모서리가 화면 위쪽(약 40 cm 앞)에 보이자마자 돌기 시작해 모서리 안쪽으로 질러가며 선을 놓쳤음 (2026-12-03 도크 사각형, 가지 37 cm에서 돌기 시작)
+BRANCH_NEAR_CM = 22.0
 # 갈림길 돌기(R): TURN_MIN_DEG 넘게 돌았고 매 줄로 따라갈 선이 잡히면, 선 방향이 TURN_PHI_OK 안이면서 옆으로 TURN_OFF_OUT 안이거나,
 # 선이 도는 반대쪽으로 TURN_OFF_OUT 넘게 밀렸을 때 바로 선 따라가기로 넘김. 도는 쪽 앞에 멀리 있는 선은 더 돌아야 함 (같은 날 R 첫 시험:
 # 오른쪽으로 55° 돌았을 때 선이 몸과 나란하지만 오른쪽 6 cm라 그대로 넘겼다가 옆으로 메우며 놓침). 보폭 30 · 조향 40 돌기는 앞으로도 걸어 선을 지나치므로 방향이 다 맞기를 기다리면 선이 화면 밖으로
@@ -656,6 +659,8 @@ def rows_rate(rs, v):
         return None
     tn = math.tan(math.radians(rs["phi"]))
     k = clamp(rs["kappa"], ROWS_KAPPA_MAX)
+    if rs["branch"] and rs["bd"] > BRANCH_NEAR_CM:  # 가지가 아직 멀면 미리 돌지 않음
+        k = 0.0
     L = max(0.0, rs["top"] - ROWS_D0)
     yt = rs["a"] + tn * L + k / 2 * L * L  # 보이는 선 먼 끝의 옆 위치 (곡률 포함)
     if abs(yt) > ROWS_SIDE_CM and not rs["branch"] and st["corner"] is None:
