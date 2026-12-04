@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.33.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.34.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -45,12 +45,15 @@ st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "even
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
       "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None,
-      "corner": None, "cs": 0, "cn": 0, "cseq": -1}
+      "corner": None, "cs": 0, "cn": 0, "cseq": -1,
+      "last_t": {}, "mk": "-", "mk_t": None, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
 # rs · rs_t: 마지막으로 읽은 매 줄 찾기(0xB2)와 그 시각. geo: 이번 F에서 찾는 쪽을 선 방향으로 정한 적 있음.
 # ia · it: 곧은 길에서 쌓은 비켜남(cm·s)과 마지막으로 쌓은 시각 (rows_integral). turn: 갈림길 돌기(R) 뒤 따라갈 (보폭, 최대 각도)
+# last_t: 이벤트마다 마지막으로 보낸 시각. mk · mk_t · mk_poll: 마지막으로 본 마커 id · 본 시각 · 0xB1을 마지막으로 읽은 시각 (poll_marker)
+# xs: 스트림 D 한 줄 안에서 0xB0을 한 번만 읽으려고 남긴 값 (xs_cached). r3 · r3_t: 마지막으로 읽은 0xB3과 그 시각
 
 
 def now():
@@ -120,9 +123,26 @@ def line_xs():
 LINE_IDS = (0, 5)  # 구역마다 첫 바이트: 0 못 찾음, 5 검정 띠 (patrol_cam BLACK_ID)
 
 
+def xs_cached():
+    """스트림 D 한 줄 안에서는 0xB0을 한 번만 읽고 line · far · mid · near가 같이 씀 (예전에는 채널마다 따로 네 번 읽음, 리뷰 F11).
+    stream이 D를 모으는 동안 st xs를 0으로 두고, 읽은 값(또는 오류)을 남겼다가 끝나면 None으로 지움. D 밖에서는 그때 읽음"""
+    c = st["xs"]
+    if c is None:
+        return line_xs()
+    if c == 0:
+        try:
+            c = st["xs"] = (True, line_xs())
+        except Exception as e:
+            st["xs"] = (False, e)
+            raise
+    if not c[0]:
+        raise c[1]
+    return c[1]
+
+
 def ch_line():
     """선 중심 x, 못 찾으면 -1. 발 바로 앞(아래) → 가운데 → 위 구역 순서"""
-    far, mid, near = line_xs()
+    far, mid, near = xs_cached()
     return near if near >= 0 else mid if mid >= 0 else far
 
 
@@ -170,6 +190,29 @@ def ch_rows(key, none=999):
     return r1(rs[key]) if isinstance(rs[key], float) else int(rs[key])
 
 
+ROWS3_REG = 0xB3
+
+
+def row_scan3():
+    """0xB3 8바이트 (rowscan.h pack3) → {"l": 왼쪽 가지 거리 cm, "r": 오른쪽 (없으면 0), "seq": 장 번호}.
+    첫 바이트가 0xB3이 아니면(한 칸 밀림은 한 칸 뒤부터) 예전 비전 펌웨어라 None"""
+    cam.iic.writeto(0x53, bytes([ROWS3_REG]))
+    c = cam.iic.readfrom(0x53, 8)
+    k = 0 if c[0] == ROWS3_REG else 1 if c[1] == ROWS3_REG else -1
+    if k < 0:
+        return None
+    c = bytes(c[k:]) + bytes(k)
+    return {"l": c[2] / 4 if c[1] & 1 else 0.0, "r": c[3] / 4 if c[1] & 2 else 0.0, "seq": c[6]}
+
+
+def ch_br3(key):
+    """brl · brr 채널: 50 ms 안에 읽은 0xB3이 있으면 그것 (같은 D 줄에서 한 번만 읽음)"""
+    t = now()
+    if st["r3_t"] is None or time.ticks_diff(t, st["r3_t"]) > 50:
+        st["r3"], st["r3_t"] = row_scan3(), t
+    return -1 if st["r3"] is None else r1(st["r3"][key])
+
+
 MK_IDS = (0, 1)  # 0xB1 첫 바이트: 0 못 찾음, 1 찾음 (patrol_cam markerTask)
 # 미션맵에 붙인 마커 번호 (server/map_config.py MARKERS와 같게). 밖의 번호는 잘못 읽은 것으로 보고 못 찾음("-")으로 침
 # (12/03 도크 근처에서 17 · 22를 읽음: 마커 통과 직진이 걸려 모서리를 지나칠 수 있음)
@@ -200,15 +243,18 @@ if imu:
     CHANNELS["yaw"] = lambda: r1(gyro["yaw"])
 if cam:
     CHANNELS["line"] = ch_line
-    CHANNELS["far"] = lambda: line_xs()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
-    CHANNELS["mid"] = lambda: line_xs()[1]  # 가운데 구역 선 x
-    CHANNELS["near"] = lambda: line_xs()[2]  # 아래 구역(발 바로 앞) 선 x
+    CHANNELS["far"] = lambda: xs_cached()[0]  # 위(먼) 구역 선 x (못 찾으면 -1)
+    CHANNELS["mid"] = lambda: xs_cached()[1]  # 가운데 구역 선 x
+    CHANNELS["near"] = lambda: xs_cached()[2]  # 아래 구역(발 바로 앞) 선 x
     # 매 줄 찾기 (0xB2, 새 비전 펌웨어): 이어진 줄 수(예전 펌웨어 -1), 선 방향 °, 비켜남 cm(못 맞추면 999), 가지 (-1 왼쪽 · 0 · 1 오른쪽)
     CHANNELS["rows"] = lambda: ch_rows("rows")
     CHANNELS["phi"] = lambda: ch_rows("phi")
     CHANNELS["off"] = lambda: ch_rows("a")
     CHANNELS["br"] = lambda: ch_rows("branch", 0)
     CHANNELS["bd"] = lambda: ch_rows("bd")
+    # 왼쪽 · 오른쪽 가지 거리 cm (0xB3, T자 · 십자 막대도 셈). 없으면 0, 예전 비전 펌웨어면 -1. br · bd는 그대로
+    CHANNELS["brl"] = lambda: ch_br3("l")
+    CHANNELS["brr"] = lambda: ch_br3("r")
 CHANNELS["steer"] = lambda: st["steer"]  # 마지막으로 dog.move에 보낸 조향 각도 (+ 왼쪽)
 
 
@@ -219,7 +265,53 @@ def ch_loop():
 
 
 CHANNELS["loop_ms"] = ch_loop
-EVENTS = {"color": ev_color}  # 비전 모듈이 없으면 읽기 오류 → stream이 건너뜀
+
+# 마커는 동작 반복(20 ms)에서 MARKER_POLL_MS마다 읽어 본 것을 남기고, 스트림은 지난 주기 안에 한 번이라도 본 마커를 보냄.
+# 스트림(0.2초)에서만 읽으면 그 사이에 잠깐 보인 마커를 건너뜀 (리뷰 F1). 비전 모듈이 마커를 찾는 주기(초당 약 10~15장)보다 자주 읽어 봐야
+# 같은 값이라 40 ms로 둠. 보이는 동안은 MARKER_RESEND_MS마다 같은 값을 다시 보냄 (한 번 빠진 이벤트를 Pi가 다시 받게, Pi는 같은 값을 무시. 리뷰 F4)
+MARKER_POLL_MS = 40
+MARKER_RESEND_MS = 700
+EVENT_RESEND_MS = {"color": MARKER_RESEND_MS}  # "-"(안 보임)는 바뀔 때만
+
+
+def poll_marker():
+    """0xB1을 한 번 읽어 본 마커를 남김 (bus를 잡은 채 부름). 읽기 오류는 그대로 올림"""
+    v = ev_color()
+    t = now()
+    st["mk_poll"] = t
+    if v != "-":
+        st["mk"], st["mk_t"] = v, t
+    return v
+
+
+def tick_marker():
+    """동작 반복에서 마커 읽기: Pi가 color 이벤트를 받는 동안만"""
+    if not cam or not st["period"] or "color" not in st["events"]:
+        return
+    t = now()
+    if st["mk_poll"] is not None and time.ticks_diff(t, st["mk_poll"]) < MARKER_POLL_MS:
+        return
+    try:
+        locked(poll_marker)
+    except Exception as e:
+        st["mk_poll"] = t  # 오류여도 다음 읽기는 MARKER_POLL_MS 뒤
+        report("color", e)
+
+
+def ev_marker():
+    """이벤트 color: 지난번 부른 뒤로(지난 스트림 주기 안에) 본 마커 id, 없으면 "-".
+    동작 반복이 최근에 안 읽었으면(시험 · 동작 반복이 늦음) 여기서 읽음"""
+    t = now()
+    if st["mk_poll"] is None or time.ticks_diff(t, st["mk_poll"]) > 2 * MARKER_POLL_MS:
+        poll_marker()
+    prev, st["mk_ev"] = st["mk_ev"], t
+    seen = st["mk_t"]
+    if seen is not None and (seen == t or prev is None or time.ticks_diff(seen, prev) > 0):
+        return st["mk"]
+    return "-"
+
+
+EVENTS = {"color": ev_marker}  # 비전 모듈이 없으면 읽기 오류 → stream이 건너뜀
 
 
 try:  # 동작 스레드와 스트림 스레드가 I2C 센서를 동시에 읽지 않게
@@ -312,7 +404,8 @@ def c_follow(stride, angle, ms):
         raise ValueError("비전 모듈 없음")
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
         gyro["yaw"] = 0.0  # 출발 방향 = 0
-        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None, marker_t=None,
+        # marker_t는 그대로: M(마커에서 돌기) 뒤 첫 F에서 지우면 마커 통과 직진 · 모서리 무시가 풀렸음 (리뷰 F10). 시각이라 저절로 지남
+        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
                   corner=None, cs=0, cn=0, cseq=-1)
     run_for(ms, "follow", (int(stride), int(angle)))
 
@@ -441,7 +534,8 @@ def c_stream(period, chans=""):
     names = [c for c in chans.split(",") if c]
     st["chans"] = [c for c in names if c not in EVENTS]  # 없는 채널도 자리를 지켜 -1로 (Pi가 순서로 이름을 붙임)
     st["events"] = [c for c in names if c in EVENTS]
-    st["last"], st["t0"], st["period"] = {}, now(), int(period)
+    st["last"], st["last_t"], st["t0"], st["period"] = {}, {}, now(), int(period)
+    st["mk_poll"] = st["mk_ev"] = None  # 새 스트림: 첫 이벤트는 바로 읽음
 
 
 def c_voice(track, volume=20):
@@ -885,6 +979,7 @@ def main():
                     buf = (buf + ch)[-200:]  # 줄바꿈 없는 잡음이 길게 쌓여도 그 뒤에 온 명령은 남김
             tick_watch()
             tick_yaw()
+            tick_marker()
             tick_motion()
         except Exception as e:  # 여기서 죽으면 15초 제한·2초 감시가 같이 꺼진 채 다리는 계속 걷는다
             try:
@@ -905,15 +1000,23 @@ def stream():
             t0 = now()
             t = time.ticks_diff(t0, st["t0"])
             if st["chans"]:
-                send("D", t, *[read(c) for c in st["chans"]])
+                st["xs"] = 0  # 이 D 줄에서는 0xB0을 한 번만 (xs_cached)
+                try:
+                    vals = [read(c) for c in st["chans"]]
+                finally:
+                    st["xs"] = None
+                send("D", t, *vals)
             for name in st["events"]:
                 try:
                     v = locked(EVENTS[name])
                 except Exception as e:
                     report(name, e)
                     continue
-                if st["last"].get(name) != v:
+                gap = EVENT_RESEND_MS.get(name)
+                again = gap is not None and v != "-" and time.ticks_diff(t0, st["last_t"].get(name, t0)) >= gap
+                if st["last"].get(name) != v or again:
                     st["last"][name] = v
+                    st["last_t"][name] = t0
                     send("E", t, name, v)
             time.sleep_ms(max(STREAM_MIN_MS, st["period"] - time.ticks_diff(now(), t0)))  # 읽은 시간을 빼서 D 간격을 주기에 맞춤
         else:

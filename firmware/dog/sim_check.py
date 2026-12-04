@@ -40,12 +40,17 @@ class Cam:
     line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]  # 위 · 가운데 · 아래 구역 (patrol_cam 0xB0)
     marker = bytes([1, 7, 80, 60, 20, 0, 0])  # ArUco 7번 (patrol_cam 0xB1)
     rows = bytes(16)  # 매 줄 찾기 (patrol_cam 0xB2). 0이면 예전 펌웨어 (첫 바이트가 0xB2가 아님)
+    rows3 = bytes(8)  # 왼쪽 · 오른쪽 가지 (patrol_cam 0xB3). 0이면 예전 펌웨어
+    reads = []        # 읽은 레지스터 번호 (몇 번 읽는지 셈)
     class iic:  # 레지스터 번호를 쓰고 따로 읽음
         reg = None
         @staticmethod
         def writeto(addr, buf): Cam.iic.reg = (addr, bytes(buf))
         @staticmethod
         def readfrom(addr, n):
+            Cam.reads.append(Cam.iic.reg[1][0])
+            if Cam.iic.reg == (0x53, bytes([0xB3])) and n == 8:
+                return Cam.rows3
             if Cam.iic.reg == (0x53, bytes([0xB1])) and n == 7:
                 return Cam.marker
             if Cam.iic.reg == (0x53, bytes([0xB2])) and n == 16:
@@ -116,7 +121,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,brl,brr,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -524,6 +529,65 @@ assert len([x for x in sent if x.startswith("CMD|!|read|")]) == 2, sent
 cmd("T", 0)
 del dt.CHANNELS["boom"]
 Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+# 마커 (리뷰 F1): 동작 반복이 40 ms마다 0xB1을 읽어 두어, 스트림(0.2초) 사이에 한 번만 보인 마커도 보냄
+def marker_ticks(n, step=20):
+    for _ in range(n):
+        clock[0] += step; dt.tick_marker()
+cmd("T", 200, "color"); clock[0] += 1000; one_loop(dt.stream)                   # 처음: 지금 보이는 7
+Cam.marker = bytes(7); clock[0] += 200; one_loop(dt.stream)                    # 안 보임: "-"
+sent.clear(); Cam.reads.clear()
+marker_ticks(3)                                                                  # 60 ms: 40 ms마다 읽음
+assert Cam.reads.count(0xB1) == 1, Cam.reads                                    # (스트림 직후라 첫 읽기는 40 ms 뒤)
+Cam.marker = bytes([1, 9, 80, 60, 20, 0, 0]); marker_ticks(2)                   # 9가 잠깐(한 번 읽을 동안) 보였다가
+Cam.marker = bytes(7); marker_ticks(4)                                           # 사라진 뒤 스트림 차례
+assert dt.st["marker_t"] is not None
+sent.clear(); one_loop(dt.stream); assert sent == ["CMD|E|%d|color|9|$" % dt.time.ticks_diff(clock[0], dt.st["t0"])], sent
+clock[0] += 200; sent.clear(); one_loop(dt.stream); assert sent and sent[-1].endswith("|color|-|$"), sent   # 다음 주기에는 "-"
+# 스트림을 안 받으면(T 0 · color 없음) 동작 반복은 0xB1을 안 읽음
+cmd("T", 0); Cam.reads.clear(); marker_ticks(5); assert 0xB1 not in Cam.reads
+cmd("T", 200, "bat"); Cam.reads.clear(); marker_ticks(5); assert 0xB1 not in Cam.reads
+# 같은 마커가 계속 보이면 MARKER_RESEND_MS마다 다시 보냄 (리뷰 F4), "-"는 바뀔 때만
+cmd("T", 200, "color"); Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+got = []
+for _ in range(10):                                                              # 2초
+    sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]; clock[0] += 200
+assert len(got) == 3 and all(x.endswith("|color|7|$") for x in got), got        # 0 · 0.8 · 1.6초
+Cam.marker = bytes(7); got = []
+for _ in range(10):
+    sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]; clock[0] += 200
+assert len(got) == 1 and got[0].endswith("|color|-|$"), got
+cmd("T", 0)
+Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+# M(마커에서 돌기) 뒤 첫 F에서도 마커 본 시각을 지우지 않음 (리뷰 F10): 마커 통과 직진 · 모서리 무시가 이어짐
+cmd("S"); dt.ev_color(); mt = dt.st["marker_t"]; assert mt is not None
+cmd("M", 30, 40, 1000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["marker_t"] == mt and dt.st["mode"] == "follow"
+cmd("S")
+# 스트림 D 한 줄에서 0xB0은 한 번만 읽음 (line · far · mid · near, 리뷰 F11)
+Cam.line = [bytes([5, 30, 20, 20, 10, 40, 30]), bytes([5, 80, 60, 70, 50, 90, 70]), bytes([5, 81, 100, 71, 90, 91, 110])]
+cmd("T", 200, "line,far,mid,near"); Cam.reads.clear(); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB0) == 1 and sent == ["CMD|D|0|81|30|80|81|$"], (Cam.reads, sent)
+real = Cam.iic.readfrom                                                          # 0xB0 읽기 오류: 네 채널 모두 -1, 읽기는 한 번
+Cam.iic.readfrom = staticmethod(lambda addr, n: Cam.reads.append(Cam.iic.reg[1][0]) or bytes([167, 9] + [0] * 19))
+Cam.reads.clear(); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB0) == 1 and "CMD|D|0|-1|-1|-1|-1|$" in sent, (Cam.reads, sent)
+Cam.iic.readfrom = real
+assert dt.ch_line() == 81 and dt.st["xs"] is None                                # D 밖에서는 그때 읽음
+Cam.line[2] = bytes(7); assert dt.ch_line() == 80
+cmd("T", 0)
+# 왼쪽 · 오른쪽 가지 brl · brr (0xB3, T자 · 십자도): 거리 cm, 없으면 0, 예전 비전 펌웨어면 -1. br · bd는 그대로
+Cam.rows3 = bytes([0xB3, 3, 92, 94, 11, 10, 5, 0]); dt.st["r3_t"] = None
+assert dt.read("brl") == 23.0 and dt.read("brr") == 23.5
+Cam.rows3 = bytes([0xB3, 2, 0, 94, 0, 10, 6, 0]); clock[0] += 100
+assert dt.read("brl") == 0 and dt.read("brr") == 23.5
+Cam.iic.readfrom = staticmethod(lambda addr, n: bytes([167, 0xB3, 1, 80, 0, 9, 0, 7]))   # 한 칸 밀림 (#40)
+clock[0] += 100; assert dt.read("brl") == 20.0 and dt.read("brr") == 0
+Cam.iic.readfrom = real
+Cam.rows3 = bytes(8); clock[0] += 100; assert dt.read("brl") == -1 and dt.read("brr") == -1
+clock[0] += 100; Cam.reads.clear(); cmd("T", 200, "brl,brr"); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB3) == 1 and sent == ["CMD|D|0|-1|-1|$"], (Cam.reads, sent)
+cmd("T", 0)
+Cam.line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]
 # loop_ms: 지난번 읽은 뒤 동작 반복 한 바퀴 간격의 최대, 읽으면 0부터 다시
 dt.st["lt"], dt.st["loop"] = clock[0], 0
 for gap in (20, 65, 20):
