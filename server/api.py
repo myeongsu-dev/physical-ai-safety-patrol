@@ -603,6 +603,11 @@ class Server:
                     if self.fleet.online(r) and self.fleet.in_field(r)} - {None}
         posts = dispatch.evac_posts(arrows, fires, occupied=occupied, count=min(count, len(waiting)))
         self.evac_queue = list(zip(waiting, posts))
+        fixed = os.getenv("EVAC_ASSIGN", "").strip()   # 시연용 고정 배정 "C:11,D:7" (적힌 순서대로 출발). 불 · 위험 구역 · 다른 로봇 자리면 뺌
+        if fixed:
+            bad = set(dispatch.fire_parts(fires)[0]) | dispatch.danger_zone(fires) | occupied
+            pairs = [(r.strip(), int(m)) for r, m in (x.split(":") for x in fixed.split(",") if ":" in x)]
+            self.evac_queue = [(r, m) for r, m in pairs if r in waiting and m not in bad]
         if self.evac_queue:
             log.warning("대피 자리 잡기: %s", ", ".join("%s → %s" % p for p in self.evac_queue))
         elif waiting:

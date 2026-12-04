@@ -176,6 +176,16 @@ def evac_posts(arrows, fire, occupied=(), count=2, start=None):
         picked.append(m)
     return picked
 
+def course_heading(role, marker):
+    """보는 방향을 모를 때(맵 위에서 바로 출발해 마커를 하나만 읽음) 코스 순서로 짐작: 코스에서 그 마커 바로 앞 마커 → 그 마커 방향.
+    B처럼 한 바퀴에 두 번 지나는 마커는 처음 것 (12/04 이벤트 10회차: A가 5만 읽고 화재 → 방향 몰라 화살표 못 받음)"""
+    r = map_config.ROUTES.get(role)
+    if not r or marker not in r["loop"]:
+        return None
+    loop = r["loop"]
+    i = loop.index(marker)
+    return compass(loop[i - 1], marker)
+
 def guide_commands(fleet, arrows):
     """대피 시작 때 연결된 로봇마다 보낼 guide 명령 [(로봇, 명령 dict)]. 마커나 방향을 모르는 로봇은 뺀다.
     도크에서 쉬는 로봇도 뺀다 (현장에 없고, 대피가 끝나 resume을 받으면 쉬던 로봇이 걸어 나가므로)."""
@@ -190,11 +200,12 @@ def guide_commands(fleet, arrows):
             continue
         p = a["path"]
         then = compass(p[1], p[2]) if len(p) >= 3 else None     # 다음 마커에서 꺾는 방향
+        heading = fleet.heading.get(robot) or course_heading(fleet.role_of(robot), a["marker"])
         d = EXIT_DIR.get(a["marker"], a["dir"]) if a["dir"] == "here" else a["dir"]   # 출구면 비상구 쪽
-        if d == "x" and fleet.heading.get(robot) in COMPASS:
+        if d == "x" and heading in COMPASS:
             # 불난 마커에 서 있음: 불은 카메라가 본 앞쪽 → 불 반대(로봇 뒤쪽)를 가리킴. 로봇은 움직이지 않고 화살표만
-            d = COMPASS[(COMPASS.index(fleet.heading[robot]) + 2) % 4]
-        arrow = robot_arrow(d, fleet.heading.get(robot), then)
+            d = COMPASS[(COMPASS.index(heading) + 2) % 4]
+        arrow = robot_arrow(d, heading, then)
         if arrow:
             out.append((robot, protocol.command("guide", arrow=arrow)))
     return out
