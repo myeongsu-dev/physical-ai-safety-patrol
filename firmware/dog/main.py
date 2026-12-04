@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.4"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.5"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -781,8 +781,8 @@ def rows_rate(rs, v):
     if not rows_ok(rs):
         # 맞춤이 끊겨도 선 방향으로 정한 쪽은 그대로 (U자 꼭대기에서 맨 아래 띠가 가운데보다 2칸 오른쪽이라 오른쪽으로 덮어써
         # 반대로 120° 돌았음, 2026-12-02 실기). 새로 출발해 아직 방향을 모를 때만 맨 아래 띠가 있는 쪽으로
-        if not searching and not st["geo"] and rs["seen"] and not rs["flat"] and rs["bx"] >= 0:
-            st["side"] = 1 if rs["bx"] < FOLLOW_CENTER else -1
+        if not searching and not st["geo"] and not pi_turn and rs["seen"] and not rs["flat"] and rs["bx"] >= 0:
+            st["side"] = 1 if rs["bx"] < FOLLOW_CENTER else -1  # Pi 돌기 직후엔 안 바꿈 (15 위 고리 선 조각이 왼쪽 아래라 왼쪽으로 덮어썼음, 이벤트 6회차 C)
         return None
     if searching and abs(rs["phi"]) > ROWS_REACQ_DEG:
         return None
@@ -790,7 +790,7 @@ def rows_rate(rs, v):
     k = clamp(rs["kappa"], ROWS_KAPPA_MAX)
     L = max(0.0, rs["top"] - ROWS_D0)
     yt = rs["a"] + tn * L + k / 2 * L * L  # 보이는 선 먼 끝의 옆 위치 (곡률 포함)
-    if abs(yt) > ROWS_SIDE_CM and not rs["branch"] and st["corner"] is None:
+    if abs(yt) > ROWS_SIDE_CM and not rs["branch"] and st["corner"] is None and not (pi_turn and not searching):
         st["side"] = 1 if yt < 0 else -1
         st["geo"] = True
     return -math.degrees(v * (tn / ROWS_D0 + 2 * rs["a"] / (ROWS_D0 * ROWS_D0) + k))

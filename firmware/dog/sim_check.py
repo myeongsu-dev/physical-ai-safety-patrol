@@ -788,4 +788,10 @@ cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
 rfollow(branch=1, bd=20.0); rfollow(branch=1, bd=20.0)
 assert dt.st["side"] == 1, dt.st["side"]
 cmd("S"); dt.st["msteer"] = None
+# Pi가 오른쪽으로 돌린 직후 F에서 선 맞춤이 안 되고 맨 아래 띠가 왼쪽이어도(15 위 고리 선 조각) 찾는 쪽은 오른쪽 유지 (이벤트 6회차 C)
+cmd("S"); cmd("M", 50, -1, 1200); clock[0] += 1300; dt.tick_motion(); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == -1
+rfollow(fit=False, bx=20); rfollow(fit=False, bx=20)
+assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); dt.st["msteer"] = None
 print("sim_check ok")
