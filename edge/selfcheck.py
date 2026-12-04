@@ -1181,7 +1181,12 @@ def check_k(spool):
         dog4.inject("E", 1, "color", 15)
         run(ag4, clock4, config.DOCK_APPROACH_S + 0.5)
         assert ag4.dock_phase == "out" and ag4.turn is not None and ag4.turn["yaw0"] is not None, ag4.turn
-        dog4.yaw = (dog4.yaw or 0.0) + ag4.turn["dir"] * 41
+        y0 = dog4.yaw or 0.0
+        dog4.line, dog4.far = 100.0, 120.0   # E21: 먼 줄기가 아직 오른쪽 → 41°에서도 안 넘김
+        dog4.yaw = y0 + ag4.turn["dir"] * 41
+        run(ag4, clock4, 0.3)
+        assert ag4.turn is not None
+        dog4.far = 82.0                      # 먼 줄기가 정면 → 넘김
         dog4.sent.clear()
         run(ag4, clock4, 0.3)
         assert ag4.turn is None and any(x[0] == "F" for x in dog4.sent)
