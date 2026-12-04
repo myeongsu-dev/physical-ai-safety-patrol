@@ -4,7 +4,8 @@
 //      검정은 0xA8(화면 위 구역)·0xA9(가운데 구역, 못 찾으면 아래 구역), 7바이트. 0xB0은 세 구역 21바이트 [ID 5, 중심x, 중심y, 좌상x, 좌상y, 우하x, 우하y].
 //      좌표는 160x120 기준(가운데 x=80). 다른 레지스터는 0.
 //      매 줄 찾기 (rowscan.h): 줄마다 이어진 띠를 바닥 좌표로 바꿔 맞춘 선 방향 · 비켜남 · 곡률, 가지(옆으로 뻗은 선), 가로지르는 선을
-//      0xB2 16바이트로 (형식은 rowscan.h pack). 영상에는 따라간 줄 가운데를 빨간 점으로 그림.
+//      0xB2 16바이트로 (형식은 rowscan.h pack). 왼쪽 · 오른쪽 가지를 따로 본 값은 0xB3 8바이트 (pack3).
+//      영상에는 따라간 줄 가운데를 빨간 점으로 그림.
 //   2. 영상 보내기 (켤 때만): USB 시리얼로 JPEG를 이어 보낸다. 찾은 선 상자와 구역 경계를 그려서 보냄.
 //      Wi-Fi로도 http://<이름>.local/stream (MJPEG)으로 보낸다. 받는 쪽이 붙어 있는 동안만 만든다.
 //      /stream?raw=1은 상자·구역 경계 없이 JPEG 품질을 높여 보낸다 (Pi에서 ArUco 읽기용).
@@ -75,7 +76,7 @@ static const int DATA_PINS[8] = {11, 9, 8, 10, 12, 18, 17, 16};  // Y2..Y9
 // 옆으로 누워 띠 가운데가 40칸 넘게 비켜나 버렸음(2026-11-27 주행 영상 89~90장). 한 구역 건너(아래 → 위)나 지난 장과는 JUMP_MAX
 #define JUMP_MAX 40
 #define TOUCH_GAP 6
-#define NEAR_KEEP 15  // 아래 구역을 이만큼(장) 놓쳐도 마지막 위치를 기준으로 씀 (약 0.5초)
+#define NEAR_KEEP 4   // 아래 구역을 이만큼(장) 놓쳐도 마지막 위치를 기준으로 씀 (약 0.13초, rowscan KEEP_FRAMES와 같게. 리뷰 F8)
 #define TRIO_REG 0xB0  // 이 레지스터를 읽으면 위 · 가운데 · 아래 구역 7바이트씩 21바이트 (가운데는 아래로 바꾸기 전 값)
 
 static uint8_t regs[256][7];  // I2C 레지스터 (주소 → 7바이트)
@@ -86,6 +87,7 @@ static rowscan::Table rtab;
 static rowscan::State rstate;
 static rowscan::Result rres;
 static uint8_t rowreg[rowscan::LEN];
+static uint8_t rowreg3[rowscan::LEN3];  // 0xB3: 같은 장의 왼쪽 · 오른쪽 가지 (rowscan.h pack3)
 static uint8_t trio[21];      // TRIO_REG
 static portMUX_TYPE regLock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t reqReg = 0;
@@ -158,9 +160,9 @@ static void onReceive(int n) {
 
 static void onRequest() {
   uint8_t out[21];
-  int n = reqReg == TRIO_REG ? 21 : reqReg == rowscan::REG ? rowscan::LEN : 7;
+  int n = reqReg == TRIO_REG ? 21 : reqReg == rowscan::REG ? rowscan::LEN : reqReg == rowscan::REG3 ? rowscan::LEN3 : 7;
   portENTER_CRITICAL(&regLock);
-  memcpy(out, reqReg == TRIO_REG ? trio : reqReg == rowscan::REG ? rowreg : regs[reqReg], n);
+  memcpy(out, reqReg == TRIO_REG ? trio : reqReg == rowscan::REG ? rowreg : reqReg == rowscan::REG3 ? rowreg3 : regs[reqReg], n);
   portEXIT_CRITICAL(&regLock);
   Wire.write(out, n);
 }
@@ -273,8 +275,9 @@ static void detectTask(void *) {
     for (int y = 0; y < SH; y++)
       for (int x = 0; x < SW; x++) gray160[y * SW + x] = lineVal(px(fb->buf, x * 2, y * 2));
     rowscan::scan(gray160, rtab, rstate, rres);
-    uint8_t rr[rowscan::LEN];
+    uint8_t rr[rowscan::LEN], r3[rowscan::LEN3];
     rowscan::pack(rres, rstate.seq, rr);
+    rowscan::pack3(rres, rstate.seq, r3);
     // 아래(발 바로 앞) → 가운데 → 위 순서로, 바로 아래 구역 위치에서 이어지는 띠만 (JUMP_MAX)
     int k = nearMiss < NEAR_KEEP ? nearX : -1;
     findLine(fb->buf, 2, k, k, JUMP_MAX, aa);
@@ -286,6 +289,7 @@ static void detectTask(void *) {
     portENTER_CRITICAL(&regLock);
     memcpy(trio, a8, 7); memcpy(trio + 7, a9, 7); memcpy(trio + 14, aa, 7);
     memcpy(rowreg, rr, rowscan::LEN);
+    memcpy(rowreg3, r3, rowscan::LEN3);
     if (!a9[0]) memcpy(a9, aa, 7);  // Hiwonder 형식(0xA9): 가운데에서 놓치면 아래 구역. 중심 y(80~119)로 구분
     memcpy(regs[0xA8], a8, 7);
     memcpy(regs[0xA9], a9, 7);
@@ -566,9 +570,9 @@ static esp_err_t markerHandler(httpd_req_t *req) {
 // 저장값 · 선 찾기 상태 보기: GET /info (읽기만, 열쇠 없음). USB INFO의 설정 부분과 같은 이름
 static esp_err_t infoHandler(httpd_req_t *req) {
   char b[240];
-  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d\n",
+  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d brl=%.1f brr=%.1f\n",
            thr, (int)WiFi.getTxPower(), host, netN, (int)WiFi.RSSI(), geom.pitch, geom.camH, geom.back,
-           rres.rows, rres.phi, rres.a, rres.branch);
+           rres.rows, rres.phi, rres.a, rres.branch, rres.brL ? rres.brLD : 0.0f, rres.brR ? rres.brRD : 0.0f);
   httpd_resp_set_type(req, "text/plain");
   return httpd_resp_sendstr(req, b);
 }

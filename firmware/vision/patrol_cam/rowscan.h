@@ -22,7 +22,9 @@ static const int CONTRAST_MIN = 50;    // 줄 안 밝기 차이가 이보다 작
 static const int MIN_RUN = 2;          // 이보다 좁은 검정은 버림 (칸)
 static const int GAP_ROWS = 2;         // 이어 찾을 때 건너뛸 수 있는 줄 수
 static const int JUMP_MAX = 40;        // 맨 아래 줄을 지난 장 위치에서 이만큼(칸) 안에서만 고름
-static const int KEEP_FRAMES = 15;     // 지난 장 위치를 이만큼(장) 기억 (약 0.5초)
+// 지난 장 위치를 이만큼(장) 기억 (약 0.13초). 15장(0.5초)이면 돌고 난 뒤 선이 화면 다른 자리로 왔을 때 0.5초 동안 옛 자리
+// 40칸 안만 보며 새 선을 안 잡았음 (리뷰 F8). 한두 장 깜빡임만 넘기면 됨
+static const int KEEP_FRAMES = 4;
 static const int FIT_MIN_ROWS = 6;     // 선 방향을 맞추는 최소 줄 수
 static const float FIT_MIN_SPAN = 3.0f;    // 맞추는 줄이 앞뒤로 이만큼(cm) 퍼져야 함
 static const float FLAT_CM = 7.0f;     // 한 줄 폭이 이보다 넓으면(테이프 약 2 cm) 가로지르는 선의 줄
@@ -79,6 +81,11 @@ struct Result {
   float botD = 0;        // 이어진 띠의 가장 가까운 앞 거리 cm (먼 곳에만 보이는 선은 크게 나옴)
   float branchD = 0;     // 가지가 보이는 가장 가까운 앞 거리 cm
   uint8_t branchRows = 0;
+  // 왼쪽 · 오른쪽 가지를 따로 (0xB3). branch는 많은 쪽 하나만이고 화면 양 끝에 다 닿는 줄(T자 · 십자 막대)은 세지 않아
+  // T자 · 십자에서 가지가 0으로 나왔음 (리뷰 F7). 여기서는 따라온 선(보통 폭 줄 3줄 이상) 위의 양 끝 줄을 양쪽에 다 셈
+  bool brL = false, brR = false;
+  uint8_t brLRows = 0, brRRows = 0;
+  float brLD = 0, brRD = 0;
   int8_t corner = 0;      // 모서리 막대가 뻗은 쪽: -1 왼쪽, +1 오른쪽, 2 양쪽(T · 십자), 0 없음
   bool cornerL = false;   // 한쪽으로만 꺾이고 막대 위로 선이 안 이어지는 L자 (보드가 스스로 돎)
   float cornerD = 0;      // 막대의 가장 가까운 앞 거리 cm
@@ -212,8 +219,8 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
     float dd = tb.d[y1] - tb.d[y2];
     if (dd > 0.05f) { float sl = (x1 - x2) / dd; wmax[y] = 2.5f * tw * sqrtf(1 + sl * sl); }
   }
-  int left = 0, right = 0, flat = 0, n = 0, all = 0;
-  float nearL = 0, nearR = 0, dmin = 1e9f, dmax = 0;
+  int left = 0, right = 0, flat = 0, n = 0, all = 0, both = 0;
+  float nearL = 0, nearR = 0, nearB = 0, dmin = 1e9f, dmax = 0;
   double S1[3][4] = {{0}}, S2[3][4] = {{0}};
   for (int y = 0; y < SH; y++) {
     if (r.ra[y] == 255 || tb.d[y] <= 0) continue;
@@ -243,6 +250,14 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
     n++;
   }
   r.flat = all > 0 && flat * 2 >= all;
+  // T자 · 십자 막대 줄: 화면 양 끝에 다 닿고, 그 아래로 보통 폭 줄이 3줄 넘게 따라온 것 (가로지르는 선만 보일 때는 세지 않음)
+  for (int y = SH - 1, normal = 0; y >= 0; y--) {
+    if (r.ra[y] == 255 || tb.d[y] <= 0) continue;
+    bool eL = r.ra[y] <= 1, eR = r.rb[y] >= SW - 2;
+    if (eL && eR) {
+      if (normal >= 3) { both++; if (!nearB || tb.d[y] < nearB) nearB = tb.d[y]; }
+    } else if (!eL && !eR && (r.rb[y] - r.ra[y] + 1) * tb.k[y] <= 1.6f * tw) normal++;
+  }
   for (int y = 0; y < SH; y++) {
     if (r.ra[y] == 255 || tb.d[y] <= 0) continue;
     if (tb.d[y] > r.topD) r.topD = tb.d[y];
@@ -334,6 +349,12 @@ static inline void scan(const uint8_t *gray, const Table &tb, State &st, Result 
     r.branchD = left > right ? nearL : nearR;
     r.branchRows = m > 255 ? 255 : m;
   }
+  // 왼쪽 · 오른쪽 따로: 한쪽 끝 줄 + 양 끝 줄
+  int nl = left + both, nrr = right + both;
+  float dl = nearL && (!nearB || nearL < nearB) ? nearL : nearB, dr = nearR && (!nearB || nearR < nearB) ? nearR : nearB;
+  r.brLRows = nl > 255 ? 255 : nl; r.brRRows = nrr > 255 ? 255 : nrr;
+  if (nl >= BRANCH_MIN_ROWS) { r.brL = true; r.brLD = dl; }
+  if (nrr >= BRANCH_MIN_ROWS) { r.brR = true; r.brRD = dr; }
 }
 
 // I2C 레지스터 0xB2 16바이트 (작은 바이트 먼저). 첫 바이트는 0xB2: 보드가 한 칸 밀림(#40)을 알아챔
@@ -345,6 +366,20 @@ static const uint8_t REG = 0xB2, MAGIC = 0xB2, LEN = 16;
 
 static inline int16_t clip16(float v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)lroundf(v); }
 static inline uint8_t clip8(float v) { return v > 255 ? 255 : v < 0 ? 0 : (uint8_t)lroundf(v); }
+
+// I2C 레지스터 0xB3 8바이트: 0xB2와 같은 장의 왼쪽 · 오른쪽 가지 (Result brL · brR)
+//  0 0xB3 | 1 flags(1 왼쪽 가지 · 2 오른쪽 가지) | 2 왼쪽 가지 거리 0.25 cm | 3 오른쪽 가지 거리 0.25 cm
+//  4 왼쪽 가지 줄 수 | 5 오른쪽 가지 줄 수 | 6 장 번호(아래 바이트, 0xB2 14와 같음) | 7 0
+static const uint8_t REG3 = 0xB3, MAGIC3 = 0xB3, LEN3 = 8;
+
+static inline void pack3(const Result &r, uint16_t seq, uint8_t out[LEN3]) {
+  out[0] = MAGIC3;
+  out[1] = (r.brL ? 1 : 0) | (r.brR ? 2 : 0);
+  out[2] = r.brL ? clip8(r.brLD * 4) : 0;
+  out[3] = r.brR ? clip8(r.brRD * 4) : 0;
+  out[4] = r.brLRows; out[5] = r.brRRows;
+  out[6] = seq & 0xFF; out[7] = 0;
+}
 
 static inline void pack(const Result &r, uint16_t seq, uint8_t out[LEN]) {
   int16_t a = clip16(r.a * 100), p = clip16(r.phi * 10), k = clip16(r.kappa * 10000);
