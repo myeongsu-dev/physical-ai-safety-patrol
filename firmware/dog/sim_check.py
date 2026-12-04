@@ -121,7 +121,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,brl,brr,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,brl,brr,mky,mks,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -628,6 +628,17 @@ Cam.marker = bytes(7); got = []
 for _ in range(10):
     sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]; clock[0] += 200
 assert len(got) == 1 and got[0].endswith("|color|-|$"), got
+# 깜빡임 없음 (12/04 11회차): 보이는 동안 스트림 주기(50 ms)와 읽기 주기(40 ms)가 어긋나도 "-"가 끼지 않음
+cmd("T", 50, "color"); Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0]); clock[0] += 1000
+got = []
+for _ in range(20):                                                              # 1초
+    marker_ticks(2, step=25); sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]
+assert got and not any(x.endswith("|color|-|$") for x in got), got
+cmd("T", 0)
+# 2안 채널 mky · mks: 보이는 마커의 가운데 y · 한 변, 안 보인 지 MARKER_SEEN_MS 넘으면 -1
+Cam.marker = bytes([1, 7, 80, 47, 22, 0, 0]); dt.poll_marker()
+assert dt.CHANNELS["mky"]() == 47 and dt.CHANNELS["mks"]() == 22
+clock[0] += dt.MARKER_SEEN_MS + 10; assert dt.CHANNELS["mky"]() == -1 and dt.CHANNELS["mks"]() == -1
 cmd("T", 0)
 Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
 # M(마커에서 돌기) 뒤 첫 F에서도 마커 본 시각을 지우지 않음 (리뷰 F10): 마커 통과 직진 · 모서리 무시가 이어짐
@@ -735,5 +746,21 @@ for _ in range(50):
 assert abs(dt.gyro["yaw"]) < 1e-6, dt.gyro
 # 걷는 중에 F가 다시 오면(Pi가 시간을 늘림) 한 걸음 기록 · 꺾던 쪽을 지우지 않음
 fresh(); run(100, 100); w0 = list(dt.st["win"]); cmd("F", 50, 25, 10000); assert dt.st["win"] == w0 != [] and dt.st["side"] == -1
+cmd("S")
+# 좌우 찾기 이어 하기 (12/04 11회차): 찾다가 선이 잠깐 보였다 다시 놓치면 처음부터가 아니라 이어서 → 첫 쪽 65° 뒤 반대쪽으로
+fresh(40); rrun(n=10); sent.clear()
+for _ in range(25):
+    rfollow(seen=False, fit=False, n=0, bx=255)
+s1 = dt.st["search"]; side1 = dt.st["side"]
+assert s1 is not None and any("|search|" in x for x in sent), sent
+dt.gyro["yaw"] = s1[1] + side1 * 40.0                                            # 첫 쪽으로 40° 돎
+rfollow(); rfollow()                                                             # 선이 잠깐 보임
+assert dt.st["search"] is None and dt.st["search_last"] is not None
+for _ in range(3):
+    rfollow(seen=False, fit=False, n=0, bx=255)                                  # 바로 다시 놓침
+assert dt.st["search"] == s1 and not dt.st["search2"], (dt.st["search"], s1)     # 처음부터가 아니라 이어서
+dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 1)
+rfollow(seen=False, fit=False, n=0, bx=255)
+assert dt.st["search2"] and dt.st["side"] == -side1                              # 첫 쪽 다 봄 → 반대쪽
 cmd("S")
 print("sim_check ok")

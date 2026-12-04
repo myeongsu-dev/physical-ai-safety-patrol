@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.34.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -47,7 +47,7 @@ st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "even
       "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None,
       "search2": False, "slow": False, "rs_ok": False, "rs_fail": 0,
       "corner": None, "cs": 0, "cn": 0, "cseq": -1,
-      "last_t": {}, "mk": "-", "mk_t": None, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
+      "last_t": {}, "mk": "-", "mk_t": None, "mk_y": -1, "mk_s": -1, "search_last": None, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
@@ -232,6 +232,7 @@ def ev_color():
         raise ValueError("I2C 자리 안 맞음: %s" % list(c[:3]))
     if c[k] and c[k + 1] in MARKER_IDS:
         st["marker_t"] = now()
+        st["mk_y"], st["mk_s"] = c[k + 3], c[k + 4]  # 가운데 y(0~59) · 한 변 (2안: Pi가 가까워졌는지 봄)
         return str(c[k + 1])
     return "-"
 
@@ -258,6 +259,8 @@ if cam:
     # 왼쪽 · 오른쪽 가지 거리 cm (0xB3, T자 · 십자 막대도 셈). 없으면 0, 예전 비전 펌웨어면 -1. br · bd는 그대로
     CHANNELS["brl"] = lambda: ch_br3("l")
     CHANNELS["brr"] = lambda: ch_br3("r")
+    CHANNELS["mky"] = lambda: ch_mk("mk_y")  # 2안: 마커가 화면 아래로 내려올수록 큼 (가까움)
+    CHANNELS["mks"] = lambda: ch_mk("mk_s")
 CHANNELS["steer"] = lambda: st["steer"]  # 마지막으로 dog.move에 보낸 조향 각도 (+ 왼쪽)
 
 
@@ -274,6 +277,7 @@ CHANNELS["loop_ms"] = ch_loop
 # 같은 값이라 40 ms로 둠. 보이는 동안은 MARKER_RESEND_MS마다 같은 값을 다시 보냄 (한 번 빠진 이벤트를 Pi가 다시 받게, Pi는 같은 값을 무시. 리뷰 F4)
 MARKER_POLL_MS = 40
 MARKER_RESEND_MS = 700
+MARKER_SEEN_MS = 150  # 마지막으로 본 뒤 이 안이면 보임 (읽기 · 이벤트 주기가 어긋나도 깜빡이지 않게)
 EVENT_RESEND_MS = {"color": MARKER_RESEND_MS}  # "-"(안 보임)는 바뀔 때만
 
 
@@ -309,9 +313,15 @@ def ev_marker():
         poll_marker()
     prev, st["mk_ev"] = st["mk_ev"], t
     seen = st["mk_t"]
-    if seen is not None and (seen == t or prev is None or time.ticks_diff(seen, prev) > 0):
+    if seen is not None and time.ticks_diff(t, seen) <= MARKER_SEEN_MS:
         return st["mk"]
     return "-"
+
+
+def ch_mk(key):
+    """mky · mks 채널: 지금 보이는 마커의 가운데 y · 한 변, 안 보이면 -1"""
+    seen = st["mk_t"]
+    return st[key] if seen is not None and time.ticks_diff(now(), seen) <= MARKER_SEEN_MS else -1
 
 
 EVENTS = {"color": ev_marker}  # 비전 모듈이 없으면 읽기 오류 → stream이 건너뜀
@@ -409,7 +419,7 @@ def c_follow(stride, angle, ms):
         gyro["yaw"] = 0.0  # 출발 방향 = 0
         # marker_t는 그대로: M(마커에서 돌기) 뒤 첫 F에서 지우면 마커 통과 직진 · 모서리 무시가 풀렸음 (리뷰 F10). 시각이라 저절로 지남
         st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
-                  corner=None, cs=0, cn=0, cseq=-1, search2=False, slow=False, rs_fail=0)
+                  corner=None, cs=0, cn=0, cseq=-1, search2=False, slow=False, rs_fail=0, search_last=None)
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
@@ -648,6 +658,7 @@ SEARCH_ANGLE = 40
 SEARCH_FIRST_DEG = 65.0
 SEARCH_BACK_DEG = 65.0
 SEARCH_FIRST_MS = 8000
+SEARCH_RESUME_MS = 1500  # 찾다가 잠깐 잡은 선을 이 안에 다시 놓치면 이전 찾기를 이어감 (12/04 11회차: 한쪽으로만 계속 돎)
 SEARCH_MS = 24000  # 65° + 130° 약 195°, 초당 약 10°
 # 선이 안 보일 때 앞 HIDDEN_CM 안에 무엇이 있으면 가려진 것으로 보고 돌지 않고 서서 기다림 (2026-12-01 출발 때 바로 앞 로봇에 가려
 # 선을 찾느라 헤맴). 비키면 그 자리에서 다시 따라감. 30 cm면 벽 · 물건 앞 모서리에서 선을 놓쳤을 때 찾지 않고 서 버려 15 cm로 (리뷰 F17)
@@ -854,6 +865,13 @@ def tick_follow(stride, amax):
             st["search"], st["steer"] = None, 0
             dog.move(stride, 0)
             return
+        last = st["search_last"]
+        if st["search"] is None and last is not None and time.ticks_diff(t, last[0]) <= SEARCH_RESUME_MS:
+            st["search"], st["search2"] = last[1], last[2]  # 이어서 찾기 (돈 각도 · 첫 쪽/반대쪽 그대로)
+            if st["corner"] is None:
+                st["side"] = last[3]
+            st["search_last"] = None
+            send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         if st["search"] is None:
             st["search"] = (t, gyro["yaw"])
             st["search2"] = False
@@ -876,6 +894,8 @@ def tick_follow(stride, amax):
             st["steer"] = st["side"] * SEARCH_ANGLE
             dog.move(SEARCH_STRIDE, st["steer"])
         return
+    if st["search"] is not None:  # 찾던 중 선을 잡음: 곧 다시 놓치면 이어 찾게 남겨 둠
+        st["search_last"] = (t, st["search"], st["search2"], st["side"])
     st["search"] = None
     w = st["win"]
     w.append((t, r))
