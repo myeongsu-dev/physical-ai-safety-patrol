@@ -458,9 +458,13 @@ class Agent:
                 and turned >= config.DOCK_OUT_YAW_DEG and x is not None and x >= 0   # E9: 선이 보일 때만 넘김
                 and (turned >= config.DOCK_OUT_YAW_MAX   # E21: 먼 줄기가 정면에 왔을 때 (안 오면 최대 각에서)
                      or (isinstance(far, float) and far >= 0 and abs(far - LINE_CENTER) <= config.DOCK_FAR_HALF))):   # E7b: 15 도크 나감은 각도로 끝내고 보드 선 따라가기에 맡김
-            log.info("갈림길 %s 돌기 끝: 도크 나감 %s° (DOCK_OUT_YAW_DEG) → 선 따라가기", t["name"], deg)
             self.turn = None
-            self._move(force=True)
+            if config.DOCK_STRAIGHT_MS > 0 and self.dog.send("M", config.PATROL_STRIDE, 0, config.DOCK_STRAIGHT_MS):   # E24
+                self.last_move = now   # 곧장 걷는 동안 F로 끊지 않게 (보드 done → F)
+                log.info("갈림길 %s 돌기 끝: 도크 %s° → 정면으로 %d ms 걷고 선 따라가기", t["name"], deg, config.DOCK_STRAIGHT_MS)
+            else:
+                log.info("갈림길 %s 돌기 끝: 도크 %s° → 선 따라가기", t["name"], deg)
+                self._move(force=True)
             return
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
         # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
