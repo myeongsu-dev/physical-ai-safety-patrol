@@ -315,9 +315,11 @@ class Agent:
                 elif config.OFF_ROUTE_STOP:
                     self.off_route += 1
                     if self.off_route < config.OFF_ROUTE_CONFIRM:
-                        log.warning("마커 %s (전 %s, 역할 %s): 동선에 없음 → 잘못 읽은 것으로 보고 무시 (%d/%d)",
+                        # 5회차: 되돌리면(무시) 위치가 한 마커 늦어짐 → 마커는 받아들이고 진행 방향만 모름으로.
+                        # 다음 마커도 동선에 안 맞으면(거꾸로 도는 중 등) 그때 멈춤
+                        log.warning("마커 %s (전 %s, 역할 %s): 동선에 없음 → 방향 모름으로 두고 계속 (%d/%d)",
                                     cur, prev, role, self.off_route, config.OFF_ROUTE_CONFIRM)
-                        self.marker, self.prev_marker = self.prev_marker, self.pp_marker
+                        self.prev_marker = None
                         return
                     log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
                     self._safe_halt("route")
@@ -394,9 +396,9 @@ class Agent:
             self._safe_halt("send")
 
     def _skipped_prev(self, role, prev, cur):
-        """K5: prev 다음 마커를 1~2개 놓치고 cur를 읽었으면 cur 바로 앞 마커, 아니면 None"""
+        """K5: prev 다음 마커를 1~3개 놓치고 cur를 읽었으면 cur 바로 앞 마커, 아니면 None"""
         a, b = _marker_id(self.pp_marker), prev
-        for _ in range(2):
+        for _ in range(3):
             n = route.next_marker(role, a, b)
             if n is None:
                 return None

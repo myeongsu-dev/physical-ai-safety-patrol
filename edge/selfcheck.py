@@ -1009,13 +1009,13 @@ def check_turn(spool):
     assert ag4.status == "patrol" and ag4.turn["name"] == "right", ag4.turn
     ag4.turn = None
     # B 동선에 없는 마커(10, 5에서 못 꺾고 내려감 등): 안전 정지 hold route
-    # K5: 한 번은 잘못 읽은 것으로 보고 계속, 마커 기억은 되돌림. 다시 읽으면(2번 연속) 멈춤
+    # K5: 한 번은 방향 모름으로 두고 계속, 다음 마커도 동선에 안 맞으면 멈춤
     dog4.inject("E", 1, "color", 10)
     run(ag4, clock4, 0.3)
-    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 2, (ag4.status, ag4.marker)
-    dog4.inject("E", 1, "color", 10)
+    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 10 and ag4.prev_marker is None
+    dog4.inject("E", 1, "color", 11)   # 10 → 11도 B 동선이 아님 → 2번째라 멈춤
     run(ag4, clock4, 0.3)
-    assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None
+    assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None, (ag4.status, ag4.hold)
 
 
 
