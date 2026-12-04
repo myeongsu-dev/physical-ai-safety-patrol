@@ -143,6 +143,38 @@ def robot_arrow(direction, heading, then=None):
     return rel
 
 
+def evac_posts(arrows, fire, occupied=(), count=2, start=None):
+    """대피 때 도크에서 걸어 나가 화살표를 띄울 자리 (12/04 실험). 마커 번호 목록 (가까운 것부터, count개까지).
+    - 화살표가 있는 마커(dir이 N·E·S·W)만, 불난 마커 · 위험 구역 · 다른 로봇이 있거나 가기로 한 마커(occupied)는 뺌
+    - 도크 길(12-15)은 뺌: 서 있으면 다음 로봇이 못 나감
+    - 도크(15)에서 가는 최단 길(로봇이 실제로 걷는 길)에 불난 마커 · occupied가 없어야 함 (부딪히지 않게).
+      위험 구역은 지나가도 됨 (로봇이라, 그리고 도크 길 12가 위험 구역이면 아무도 못 나감)
+    - 갈림길을 먼저 (사람이 여러 방향에서 오는 곳), 그다음 가까운 순"""
+    start = map_config.DOCK_MARKER if start is None else start
+    fires, _ = fire_parts(fire) if fire else (set(), set())
+    danger = danger_zone(fire) if fire else set()
+    occupied = set(occupied)
+    blocked = set(fires) | danger | occupied
+    lane = set(map_config.DOCK_LANE)
+    out = []
+    for a in arrows:
+        m = a["marker"]
+        if a["dir"] not in COMPASS or m in blocked or m in lane:
+            continue
+        path = route.shortest_path(start, m)
+        if not path or any(n in fires or n in occupied for n in path[1:]):
+            continue
+        out.append((0 if route.junction(m) else 1, len(path), m))
+    picked = []
+    for _, _, m in sorted(out):
+        if len(picked) >= count:
+            break
+        # 두 번째 자리는 첫 자리로 가는 길 위가 아니어야 함 (먼저 간 로봇이 길을 막지 않게, 나중 로봇이 먼저 간 로봇을 지나지 않게)
+        if any(m in route.shortest_path(start, p) or p in route.shortest_path(start, m) for p in picked):
+            continue
+        picked.append(m)
+    return picked
+
 def guide_commands(fleet, arrows):
     """대피 시작 때 연결된 로봇마다 보낼 guide 명령 [(로봇, 명령 dict)]. 마커나 방향을 모르는 로봇은 뺀다.
     도크에서 쉬는 로봇도 뺀다 (현장에 없고, 대피가 끝나 resume을 받으면 쉬던 로봇이 걸어 나가므로)."""

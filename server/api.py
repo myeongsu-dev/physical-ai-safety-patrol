@@ -127,6 +127,10 @@ class Server:
         self.fires = []     # 불 전부 (마커 또는 두 마커 사이 길 (a, b)), 생긴 순서 (관리자 확정 · 대피 중 새 불꽃 경보)
         self.flame_where = {}   # 불꽃 경보 번호 → 불 자리 (로봇이 가던 방향을 알면 길)
         self.guided = set() # 이번 대피에서 guide를 보낸 로봇 (대피가 끝나면 resume으로 풂)
+        # 대피 자리 잡기 (12/04 실험): 도크에서 대기하던 로봇을 화살표 자리로 보냄
+        self.evac_queue = []    # 아직 도크에서 안 나간 (로봇, 자리) 차례대로 (도크 길은 한 대씩)
+        self.evac_go = {}       # 자리로 걸어가는 중인 로봇 → 자리 마커 (교통 정리는 이 로봇만 켬)
+        self.evac_posted = set()  # 대피 때 도크에서 나간 로봇 (대피가 끝나면 도크로 돌려보냄)
         self.pending = []   # 대피 해제 뒤 다시 출발할 로봇 (예약이 될 때 한 대씩, tick)
         self.halted = False # 전체 정지 (POST /fleet/stop). 풀 때까지 어떤 출발도 안 함
         self.admin_password = admin_password or None   # 없으면 잠그지 않음
@@ -219,7 +223,10 @@ class Server:
                 if msg.get("dock_phase") == "queue":   # 줄에 섬: 새 마커를 안 읽으니 남은 예약을 풂 (D님 리뷰: 12가 계속 막힘)
                     self.traffic._drop(robot)
                 # 전체 정지 중엔 위치만 기억 (stop보다 먼저 떠난 state로 wait · dock을 보내고 tick이 resume으로 풀어 로봇이 걸었음)
-                self.send_traffic(self.traffic.on_state(robot, active=self.mode == "normal" and not self.halted))
+                walking = self.mode == "evacuate" and robot in self.evac_go   # 대피 자리로 가는 로봇만 교통 정리
+                self.send_traffic(self.traffic.on_state(robot, active=(self.mode == "normal" or walking) and not self.halted))
+                if walking:
+                    self.evac_arrived(robot)
             if self.linked.get(robot) is False:
                 log.info("%s 다시 연결됨", robot)
             self.linked[robot] = True
@@ -262,6 +269,9 @@ class Server:
             if self.mode == "normal" and not self.halted:
                 self.rejoin()
                 self.resume_pending()
+            if self.mode == "evacuate" and not self.halted:   # 대피 자리 잡기: 도크 길이 비면 다음 로봇, 기다리던 로봇 풀기
+                self.depart_evac_next()
+                self.send_traffic([(r, m) for r, m in self.traffic.tick() if r in self.evac_go])
             if self.mode == "normal" and not self.halted:     # 전체 정지 중엔 기다리던 로봇도 풀지 않음
                 self.send_traffic(self.traffic.tick())
             # 대피 해제 뒤 다시 출발할 로봇(pending)이 있는 동안은 자동 출발 안 함: 그 로봇은 아직 guide 상태라
@@ -569,16 +579,66 @@ class Server:
                      "danger": sorted(dispatch.danger_zone(fires)),
                      "exits": list(map_config.EXITS), "arrows": arrows}
         self.hub.push(self.evac)
-        cmds = dispatch.guide_commands(self.fleet, arrows)
+        cmds = [(r, c) for r, c in dispatch.guide_commands(self.fleet, arrows) if r not in self.evac_go]   # 자리로 가는 중이면 도착해서
         for robot, cmd in cmds:
             log.info("대피 안내 %s 화살표 %s", robot, cmd["arrow"])
             self.publish(protocol.topic(robot, "cmd"), cmd)
             self.guided.add(robot)
         given = {r for r, _ in cmds}
         for robot in sorted(self.fleet.robots):   # 위치 · 방향을 몰라 화살표를 못 받은 현장 로봇이 순찰을 계속하지 않게
-            if robot not in given and self.fleet.in_field(robot):
+            if robot not in given and self.fleet.in_field(robot) and robot not in self.evac_go:
                 log.warning("대피 안내를 못 보냄 (위치 · 방향 모름) %s → stop", robot)
                 self.publish(protocol.topic(robot, "cmd"), protocol.command("stop"))
+        self.plan_evac_posts(arrows, fires)
+
+    def plan_evac_posts(self, arrows, fires):
+        """대피 자리 잡기 (12/04 실험): 도크에서 대기하던 로봇을 EVAC_POSTS대까지 화살표 자리로 보냄.
+        자리는 dispatch.evac_posts (불 · 위험 구역 · 다른 로봇 자리 · 가는 길에 로봇이 있는 곳은 뺌). 이미 보냈으면 다시 안 고름"""
+        count = int(os.getenv("EVAC_POSTS", "2"))
+        if count <= 0 or self.evac_queue or self.evac_go or self.evac_posted:
+            return
+        waiting = [r for r in self.fleet.dock_line() if self.fleet.online(r)]
+        occupied = {self.fleet.robots[r].get("marker") for r in self.fleet.robots
+                    if self.fleet.online(r) and self.fleet.in_field(r)} - {None}
+        posts = dispatch.evac_posts(arrows, fires, occupied=occupied, count=min(count, len(waiting)))
+        self.evac_queue = list(zip(waiting, posts))
+        if self.evac_queue:
+            log.warning("대피 자리 잡기: %s", ", ".join("%s → %s" % p for p in self.evac_queue))
+        elif waiting:
+            log.warning("대피 자리 잡기: 보낼 자리가 없음 (불 %s, 다른 로봇 %s)", fires, sorted(occupied))
+        self.depart_evac_next()
+
+    def depart_evac_next(self):
+        """도크 길이 비었으면 다음 로봇을 자리로 (go zone=자리). 한 대씩"""
+        if not self.evac_queue or not self.traffic.can_depart():
+            return
+        robot, post = self.evac_queue.pop(0)
+        if not self.fleet.online(robot):
+            log.warning("대피 자리 잡기: %s 연결 끊김 → 건너뜀", robot)
+            return
+        self.evac_go[robot] = post
+        self.publish(protocol.topic(robot, "cmd"), protocol.command("go", zone=post))
+        self.send_traffic(self.traffic.departed(robot))
+        log.warning("대피 자리 잡기: %s 도크에서 출발 → %s", robot, post)
+
+    def evac_arrived(self, robot):
+        """자리로 가던 로봇이 자리 마커에 닿아 섰으면 그 자리 화살표(guide)"""
+        post = self.evac_go.get(robot)
+        s = self.fleet.robots.get(robot, {})
+        if post is None or s.get("marker") != post or s.get("status") != "idle" or not self.evac:
+            return
+        a = next((x for x in self.evac["arrows"] if x["marker"] == post), None)
+        if a is None:
+            return
+        p = a["path"]
+        then = dispatch.compass(p[1], p[2]) if len(p) >= 3 else None
+        arrow = dispatch.robot_arrow(a["dir"], self.fleet.heading.get(robot), then) or "x"
+        del self.evac_go[robot]
+        self.evac_posted.add(robot)
+        self.guided.add(robot)
+        self.traffic._drop(robot)
+        log.warning("대피 자리 잡기: %s가 %s에 도착 → 화살표 %s", robot, post, arrow)
+        self.publish(protocol.topic(robot, "cmd"), protocol.command("guide", arrow=arrow))
 
     def end_evac(self):
         """대피 해제: 서버가 guide로 세운 로봇을 resume으로 풀어 하던 순찰로. 다른 이유로 멈춘 로봇은 그대로"""
@@ -594,6 +654,12 @@ class Server:
             if robot not in self.pending:
                 self.pending.append(robot)
         self.guided.clear()
+        for robot in sorted(self.evac_posted | set(self.evac_go)):   # 대피 자리로 나갔던 로봇은 순찰이 아니라 도크로
+            if robot in self.pending:
+                self.pending.remove(robot)
+            log.info("대피 끝, %s 도크로 복귀", robot)
+            self.publish(protocol.topic(robot, "cmd"), protocol.command("dock"))
+        self.evac_queue, self.evac_go, self.evac_posted = [], {}, set()
 
     def save_state(self):
         """대피 · 불 위치 · 전체 정지를 기록 파일에 남김 (서버를 다시 켜도 이어 가게, 검수 15번)"""
