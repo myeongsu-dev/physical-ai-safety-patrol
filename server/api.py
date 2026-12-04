@@ -632,7 +632,8 @@ class Server:
             return
         p = a["path"]
         then = dispatch.compass(p[1], p[2]) if len(p) >= 3 else None
-        arrow = dispatch.robot_arrow(a["dir"], self.fleet.heading.get(robot), then) or "x"
+        d = dispatch.EXIT_DIR.get(post, a["dir"]) if a["dir"] == "here" else a["dir"]
+        arrow = dispatch.robot_arrow(d, self.fleet.heading.get(robot), then) or "x"
         del self.evac_go[robot]
         self.evac_posted.add(robot)
         self.guided.add(robot)

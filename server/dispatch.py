@@ -25,6 +25,7 @@ ROBOT_ARROWS = ("left", "right", "up", "down", "x")   # 펌웨어(firmware/dog/m
 # 꺾는 화살표 "먼저 간 쪽_다음 갈림길에서 꺾는 쪽" (로봇 기준, 예: up_right = 앞으로 가서 오른쪽). 펌웨어 dog-1.23.0부터
 TURN_ARROWS = tuple(a + "_" + b for a in ("up", "down") for b in ("left", "right")) +     tuple(a + "_" + b for a in ("left", "right") for b in ("up", "down"))
 USE_TURN_ARROWS = True   # 꺾는 화살표를 아직 모르는 펌웨어(dog-1.23.0 전)면 False: 먼저 갈 쪽만 보냄
+EXIT_DIR = {5: "W", 9: "E"}   # 12/04: 출구 마커에 서 있으면 비상구 쪽(맵 바깥) 화살표. 5 = 왼쪽 끝 비상구 1, 9 = 오른쪽 끝 비상구 2
 
 
 # 길 · 방향 · 거리는 route.py와 같은 것을 쓴다 (서버 · Pi가 같은 계산)
@@ -189,7 +190,8 @@ def guide_commands(fleet, arrows):
             continue
         p = a["path"]
         then = compass(p[1], p[2]) if len(p) >= 3 else None     # 다음 마커에서 꺾는 방향
-        arrow = robot_arrow(a["dir"], fleet.heading.get(robot), then)
+        d = EXIT_DIR.get(a["marker"], a["dir"]) if a["dir"] == "here" else a["dir"]   # 출구면 비상구 쪽
+        arrow = robot_arrow(d, fleet.heading.get(robot), then)
         if arrow:
             out.append((robot, protocol.command("guide", arrow=arrow)))
     return out
