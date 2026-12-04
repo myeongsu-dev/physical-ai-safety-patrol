@@ -1088,6 +1088,17 @@ def check_k(spool):
         dog3.inject("E", 1, "corner", 1)
         run(ag3, clock3, 0.1)
         assert ag3.turn is None
+        # dog 1.34 brl: T자 막대도 세는 왼쪽 가지 거리가 가까우면 시간 대기 없이 바로 돎
+        ag5, dog5, clock5, _, _ = make(spool / "brl")
+        run(ag5, clock5, 0.5)
+        ag5.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag5, clock5, 0.5)
+        for m in (15, 12, 7):
+            dog5.inject("E", 1, "color", m)
+            run(ag5, clock5, 0.1)
+        ag5.board.values["brl"] = 10.0
+        run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
+        assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
         # E7b: 15 도크 나감은 DOCK_OUT_YAW_DEG만큼 돌면 F
         config.DOCK_OUT_YAW_DEG = 40.0
         ag4, dog4, clock4, _, _ = make(spool / "e7")

@@ -354,10 +354,14 @@ class Agent:
         if t["yaw0"] is None:
             br = self.board.values.get("br")
             bd = self.board.values.get("bd")
+            side = self.board.values.get("brl" if t["dir"] > 0 else "brr")   # dog 1.34: T자 막대도 세는 쪽별 가지 거리
+            by_side = isinstance(side, (int, float)) and 0 < side <= config.TURN_BRANCH_BD
             by_branch = (now - t["t0"] >= config.TURN_APPROACH_MIN_S
-                         and br == t["want_br"]
-                         and isinstance(bd, (int, float))
-                         and 0 < bd <= config.TURN_BRANCH_BD)
+                         and (by_side or (br == t["want_br"]
+                                          and isinstance(bd, (int, float))
+                                          and 0 < bd <= config.TURN_BRANCH_BD)))
+            if by_side:
+                bd = side
             if not by_branch and now < t["at"]:
                 return
             if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
@@ -607,9 +611,9 @@ class Agent:
             self.marker = val
             if new and _marker_id(val) != route.map_config.DOCK_MARKER and self.dock_phase == "out":
                 self.dock_phase = None                     # 줄기로 나감 (12)
-            if self.status == "dock" and self.target is not None and _same(val, self.target)                     and _marker_id(val) == route.map_config.DOCK_MARKER:
+            if new and self.status == "dock" and self.target is not None and _same(val, self.target)                     and _marker_id(val) == route.map_config.DOCK_MARKER:
                 self._dock_enter()
-            elif self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
+            elif new and self.status in ("go", "dock") and self.target is not None and _same(val, self.target):   # dog 1.34: 같은 마커가 0.7초마다 다시 옴
                 log.info("목표 %s 도착", self.target)
                 self.target = None
                 self._halt("idle")
