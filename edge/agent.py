@@ -338,10 +338,12 @@ class Agent:
         log.info("마커 %s (전 %s, 역할 %s, %s) → %s", cur, prev, role, self.status, way)
         if way in ("left", "right"):
             now = self.clock()
-            wait = config.DOCK_APPROACH_S if cur == route.map_config.DOCK_MARKER else config.TURN_APPROACH_S
+            gm = bool(config.MARKER_GONE_TURN) and cur != route.map_config.DOCK_MARKER   # E18
+            wait = (config.DOCK_APPROACH_S if cur == route.map_config.DOCK_MARKER
+                    else config.MARKER_GONE_MAX_S if gm else config.TURN_APPROACH_S)
             self.turn = {"name": way, "dir": 1 if way == "left" else -1,
                          "want_br": -1 if way == "left" else 1,
-                         "t0": now, "at": now + wait, "yaw0": None}
+                         "t0": now, "at": now + wait, "yaw0": None, "gm": gm}
 
     def _line_turn(self):
         """돌기 끝을 선(line)으로 정할 수 있는지: line 채널을 받고 있을 때"""
@@ -610,6 +612,11 @@ class Agent:
             self.on_clear()
         elif ch == "color":
             if val in ("-", ""):
+                t = self.turn
+                if t is not None and t.get("gm") and t["yaw0"] is None and not t.get("gone_at"):   # E18
+                    now = self.clock()
+                    t["gone_at"], t["at"] = now, min(t["at"], now + config.MARKER_GONE_WAIT_S)
+                    log.info("마커 사라짐 (처음 본 뒤 %.1f초) → %.1f초 뒤 %s 돌기", now - t["t0"], config.MARKER_GONE_WAIT_S, t["name"])
                 return
             if _marker_id(val) not in route.map_config.MARKERS:
                 log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)

@@ -8,6 +8,7 @@ from edge import config
 from edge.agent import Agent
 from edge.camera import SOI, EOI, Frame, split_jpegs
 config.PATROL_FROM_DOCK = 0   # E5: 기존 시험은 현장에서 patrol을 받는 경우도 다루므로 예전 동작으로
+config.MARKER_GONE_TURN = 0   # E18: 기존 시험은 '처음 본 뒤 TURN_APPROACH_S' 기준
 from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_order_problems, filter_conf,
                          find_model, has_person, no_helmet)
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
@@ -1099,6 +1100,23 @@ def check_k(spool):
         ag5.board.values["brl"] = 10.0
         run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
         assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
+        # E18: 마커가 사라지면(color -) 그때 돌기 시작, 안 사라지면 MARKER_GONE_MAX_S 뒤
+        config.MARKER_GONE_TURN = 1
+        try:
+            ag9, dog9, clock9, _, _ = make(spool / "e18")
+            run(ag9, clock9, 0.5)
+            ag9.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+            run(ag9, clock9, 0.5)
+            for m in (15, 12, 7):
+                dog9.inject("E", 1, "color", m)
+                run(ag9, clock9, 0.1)
+            run(ag9, clock9, config.MARKER_GONE_MAX_S * 0.5)
+            assert ag9.turn is not None and ag9.turn["yaw0"] is None, "사라지기 전에는 안 돎"
+            dog9.inject("E", 1, "color", "-")
+            run(ag9, clock9, config.MARKER_GONE_WAIT_S + 0.3)
+            assert ag9.turn["yaw0"] is not None and ag9.turn.get("gone_at")
+        finally:
+            config.MARKER_GONE_TURN = 0
         # E16: 위 구역에만 보인 선이 가운데에 TURN_FAR_HOLD_S 넘게 있으면 받음 (짧으면 안 받음)
         ag8, dog8, clock8, _, _ = make(spool / "e16")
         run(ag8, clock8, 0.5)
