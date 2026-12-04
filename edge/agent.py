@@ -281,6 +281,9 @@ class Agent:
 
     def _decide_turn(self, prev, cur):
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
+        if prev is None and cur == route.map_config.DOCK_LANE[0] and self.status in ("go", "patrol"):   # E27
+            prev = route.map_config.DOCK_MARKER
+            self.prev_marker = str(prev)
         if self.turn is not None and self.turn["yaw0"] is not None:   # K1: 도는 중(M)에 읽은 마커는 기록만
             log.info("마커 %s (전 %s): 도는 중이라 기록만, %s 돌기 유지", cur, prev, self.turn["name"])
             return
