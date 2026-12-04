@@ -91,8 +91,13 @@ TURN_LINE_HALF = _get("TURN_LINE_HALF", 30.0, float)     # 새 선을 잡았다�
 TURN_LINE_HOLD_S = _get("TURN_LINE_HOLD_S", 0.3, float)  # 새 선이 가운데에 이만큼 머물면 잡음
 TURN_JUMP = _get("TURN_JUMP", 40, float)            # 돌기 중 선 x가 이만큼 한 번에 도는 쪽으로 뛰면 새 가지로 갈아탄 것 = 원래 선 빠짐 (0이면 끔). 12/03 실기: B 5에서 31 → 79 → 126으로 갈아타 빠짐을 못 봄
 TURN_JUMP_DEG = _get("TURN_JUMP_DEG", 8, float)      # 이만큼 돈 뒤에만 TURN_JUMP를 봄 (yaw 없으면 바로)
-TURN_MIN_DEG = _get("TURN_MIN_DEG", 40.0, float)   # E4: 갈림길 돌기에서 이만큼 돌기 전에는 새 선을 안 받음 (0이면 끔)
+TURN_MIN_DEG = _get("TURN_MIN_DEG", 45.0, float)   # E4: 갈림길 돌기에서 이만큼 돌기 전에는 새 선을 안 받음 (0이면 끔)
 TURN_MIN_SKIP = {int(m) for m in str(_get("TURN_MIN_SKIP", "6")).replace(" ", "").split(",") if m}   # E4: 새 선이 일찍 보이는 갈림길 (B 6은 10~36°)
+TURN_GONE_DEG = _get("TURN_GONE_DEG", 10.0, float)   # K4: 원래 선 빠짐은 2번 연속이거나 이만큼 돈 뒤에만
+M_ACK_S = _get("M_ACK_S", 0.5, float)   # K3: M(돌기)에 보드 ok가 이 안에 없으면 다시 보냄
+M_RETRY = _get("M_RETRY", 2, int)       # K3: 다시 보내는 최대 횟수, 넘으면 안전 정지
+OFF_ROUTE_CONFIRM = _get("OFF_ROUTE_CONFIRM", 2, int)   # K5: 동선에 없는 마커는 이만큼 연속일 때만 멈춤
+DOCK_OUT_YAW_DEG = _get("DOCK_OUT_YAW_DEG", 0.0, float)   # E7b: 15 도크 나감은 yaw로 이만큼 돌면 F (0이면 끔)
 PATROL_FROM_DOCK = _get("PATROL_FROM_DOCK", 1, int)   # E5: 서버 patrol(새 출발)은 도크에서 나가는 것으로 봄 (0이면 예전대로)
 DOCK_OUT_MIN_DEG = _get("DOCK_OUT_MIN_DEG", 60.0, float)  # 도크에서 나갈 때 15의 꺾기는 이만큼 돌기 전에는 새 선을 안 받음 (0이면 끔). 12/03 실기: 10~17°에서 도크 사각형 선을 잡음 3번, 제대로 나간 C는 93°
 OFF_ROUTE_STOP = _get("OFF_ROUTE_STOP", 1, int)      # 순찰 중 동선에 없는 마커를 읽으면(갈림길에서 잘못 듦) 안전 정지 hold "route" (0이면 끔). 12/03 실기: 12에서 7로 잘못 듦

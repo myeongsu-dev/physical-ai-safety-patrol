@@ -110,6 +110,10 @@ class Agent:
         self.marker = None
         self.prev_marker = None   # 지금 마커 바로 전 마커 (진행 방향 계산용)
         self.marker_idle = False  # 지금 마커를 서 있을 때 읽었는지 (그러면 출발할 때 그 마커에서 방향을 정함)
+        self.saved_turn = None    # K2: wait로 끊긴 돌기 (다시 출발할 때 이어서)
+        self.m_wait = None        # K3: 보드 ok를 기다리는 M {"at", "n"}
+        self.off_route = 0        # K5: 동선에 없는 마커를 연속으로 읽은 횟수
+        self.pp_marker = None     # K5: 직전 마커의 직전
         self.turn = None          # 갈림길에서 돌기: {"name", "dir": +1 왼쪽·-1 오른쪽, "at": 돌기 시작 시각, "yaw0": 돌기 시작 yaw,
                                   #  "ts": M 보낸 시각, "gone": 원래 선이 빠졌는지, "cs": 선이 가운데 들어온 시각}
         self.target = None        # go·dock 목표 구역(마커)
@@ -276,6 +280,9 @@ class Agent:
 
     def _decide_turn(self, prev, cur):
         """새 마커에서 갈림길 방향을 정함. left·right면 TURN_APPROACH_S 뒤에 돌도록 예약, 아니면 선 따라가기 그대로"""
+        if self.turn is not None and self.turn["yaw0"] is not None:   # K1: 도는 중(M)에 읽은 마커는 기록만
+            log.info("마커 %s (전 %s): 도는 중이라 기록만, %s 돌기 유지", cur, prev, self.turn["name"])
+            return
         self.turn = None
         way = config.TEST_TURNS.get(str(cur))
         if way is not None:
@@ -299,11 +306,24 @@ class Agent:
             return
         else:
             zone = _marker_id(self.target) if self.status == "go" else None
-            if (config.OFF_ROUTE_STOP and self.status == "patrol" and prev in route.map_config.MARKERS
+            if (self.status == "patrol" and prev in route.map_config.MARKERS
                     and route.next_marker(role, prev, cur) is None):
-                log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
-                self._safe_halt("route")
-                return
+                skip = self._skipped_prev(role, prev, cur)   # K5: 사이 마커 1~2개를 놓친 것이면 그 앞 마커로 계산
+                if skip is not None:
+                    log.warning("마커 %s (전 %s): 사이 마커를 놓친 것으로 봄 → 전 %s로 계산", cur, prev, skip)
+                    prev, self.prev_marker, self.off_route = skip, str(skip), 0
+                elif config.OFF_ROUTE_STOP:
+                    self.off_route += 1
+                    if self.off_route < config.OFF_ROUTE_CONFIRM:
+                        log.warning("마커 %s (전 %s, 역할 %s): 동선에 없음 → 잘못 읽은 것으로 보고 무시 (%d/%d)",
+                                    cur, prev, role, self.off_route, config.OFF_ROUTE_CONFIRM)
+                        self.marker, self.prev_marker = self.prev_marker, self.pp_marker
+                        return
+                    log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
+                    self._safe_halt("route")
+                    return
+            else:
+                self.off_route = 0
             way = route.turn_at(role, prev, cur, going=self.status, zone=zone)
         if way == "follow" and config.TURN_CORNER:
             way = _corner_way(role, prev, cur, self.status, zone) or way
@@ -341,6 +361,7 @@ class Agent:
             if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
                 self._safe_halt("send")
                 return
+            self.m_wait = {"at": now, "n": 0}   # K3
             t["yaw0"] = yaw if isinstance(yaw, float) else 0.0
             t.update(ts=now, gone=False, cs=None, tl=now)
             reason = f"가지 bd={bd:.1f}cm" if by_branch else f"시간 {config.TURN_APPROACH_S}s"
@@ -351,6 +372,38 @@ class Agent:
             log.info("갈림길 %s 돌기 끝 (%.0f°) → 선 따라가기", t["name"], abs(yaw - t["yaw0"]))
             self.turn = None
             self._move(force=True)
+
+    def _m_ack_tick(self, now):
+        """K3: 돌기 M에 보드 ok가 없으면 다시 보냄. 줄이 깨져 M이 사라지면 보드는 직진하는데 Pi는 도는 줄 앎"""
+        mw, t = self.m_wait, self.turn
+        if mw is None:
+            return
+        if t is None or t["yaw0"] is None or self.status not in MOVING or self.hold:
+            self.m_wait = None
+            return
+        if now - mw["at"] <= config.M_ACK_S:
+            return
+        if mw["n"] >= config.M_RETRY:
+            log.warning("보드가 M(돌기)에 답이 없음 (%d번 다시 보냄) → 안전 정지", mw["n"])
+            self.m_wait = None
+            self._safe_halt("no_ack")
+            return
+        mw["n"], mw["at"] = mw["n"] + 1, now
+        log.warning("보드가 M(돌기)에 %.1f초 답이 없음 → 다시 보냄 (%d)", config.M_ACK_S, mw["n"])
+        if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
+            self._safe_halt("send")
+
+    def _skipped_prev(self, role, prev, cur):
+        """K5: prev 다음 마커를 1~2개 놓치고 cur를 읽었으면 cur 바로 앞 마커, 아니면 None"""
+        a, b = _marker_id(self.pp_marker), prev
+        for _ in range(2):
+            n = route.next_marker(role, a, b)
+            if n is None:
+                return None
+            if route.next_marker(role, b, n) == cur:
+                return n
+            a, b = b, n
+        return None
 
     def _turn_by_line(self, t, yaw, now):
         """한쪽으로만 돌며 새 선 잡기. 원래 선이 도는 반대쪽 화면 끝으로 빠지면(왼쪽으로 돌면 오른쪽 끝, 안 보여도) '빠짐',
@@ -368,6 +421,12 @@ class Agent:
         if now - t["tl"] >= 0.2:
             t["tl"] = now
             log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
+        if (config.DOCK_OUT_YAW_DEG > 0 and self.dock_phase == "out" and turned is not None
+                and turned >= config.DOCK_OUT_YAW_DEG):   # E7b: 15 도크 나감은 각도로 끝내고 보드 선 따라가기에 맡김
+            log.info("갈림길 %s 돌기 끝: 도크 나감 %s° (DOCK_OUT_YAW_DEG) → 선 따라가기", t["name"], deg)
+            self.turn = None
+            self._move(force=True)
+            return
         edge = x >= LINE_W - config.TURN_EDGE if t["dir"] > 0 else x <= config.TURN_EDGE
         # 원래 선이 끝으로 빠지기 전에 모듈이 도는 쪽에 나타난 새 가지로 갈아타면 x가 도는 쪽으로 뜀 (왼쪽으로 돌면 작아짐)
         lx = t.get("lx")
@@ -376,7 +435,9 @@ class Agent:
                 and (turned is None or turned >= config.TURN_JUMP_DEG))
         if x >= 0:
             t["lx"] = x
-        if not t["gone"] and (x < 0 or edge or jump):
+        cand = x < 0 or edge or jump
+        t["gc"] = t.get("gc", 0) + 1 if cand else 0   # K4: 한 장만 -1이면 아직 빠짐으로 안 봄
+        if not t["gone"] and cand and (t["gc"] >= 2 or (turned is not None and turned >= config.TURN_GONE_DEG)):
             t["gone"] = True
             log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
         # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
@@ -458,6 +519,7 @@ class Agent:
             self.await_ack = None
             if self.status in MOVING:
                 self._safe_halt("no_ack")
+        self._m_ack_tick(now)
         self._turn_tick(now)
         self._move()
         if self.dog.connected and now - self.last_d > STREAM_LOST_S and now - self.last_t_cmd > STREAM_LOST_S:
@@ -495,6 +557,8 @@ class Agent:
                 log.warning("보드가 F를 거부: %s", error)
                 if self.status in MOVING:
                     self._safe_halt("board")
+        elif name == "M" and error is None:   # K3
+            self.m_wait = None
         elif name == "M" and error is not None and self.turn:  # 갈림길 돌기를 보드가 거부 → 그 자리에 서 있게 됨
             log.warning("보드가 M(갈림길 돌기)을 거부: %s", error)
             self._safe_halt("board")
@@ -535,6 +599,7 @@ class Agent:
             new = not _same(val, self.marker)
             if new:
                 self.next_state = 0.0   # 새 마커는 서버에 바로 알림 (교통 정리 예약·wait가 늦지 않게)
+                self.pp_marker = self.prev_marker
                 self.prev_marker = self.marker
                 self.marker_idle = self.status not in MOVING
             self.marker = val
@@ -570,6 +635,7 @@ class Agent:
                 if not self.dog.send("M", config.TURN_STRIDE, t["dir"] * config.TURN_ANGLE, config.TURN_MS):
                     self._safe_halt("send")
                     return
+                self.m_wait = {"at": self.clock(), "n": 0}   # K3
                 log.info("갈림길 %s 돌기: 아직 선을 못 잡음 → 같은 방향 M 다시", t["name"])
                 return
             if self.turn and self.turn["yaw0"] is not None:  # yaw 없이 TURN_MS만큼 돌고 끝남
@@ -581,6 +647,9 @@ class Agent:
             if self.status in MOVING:
                 self._safe_halt("line")
         elif ch in ("corner", "search", "turn"):
+            if ch in ("corner", "turn") and self.turn is not None and self.turn["yaw0"] is None:   # K6
+                log.info("보드가 먼저 돎(%s) → 예약한 %s 돌기 취소", ch, self.turn["name"])
+                self.turn = None
             log.info("보드 이벤트 %s=%s (yaw=%s, line=%s)", ch, val, self.board.values.get("yaw"), self.board.line)
 
     def _pi_guard(self):
@@ -662,6 +731,8 @@ class Agent:
             return
         log.info("서버 명령 %s", msg)
         self.blocked = None if cmd != "resume" else self.blocked
+        if cmd in ("patrol", "go", "dock"):
+            self.saved_turn = None   # K2: 새 일이면 끊긴 돌기는 버림
         if cmd == "patrol":
             if role is not None:  # 역할 없이 온 patrol은 지난 역할을 이어 감
                 self.role = role
@@ -685,7 +756,10 @@ class Agent:
             self._start(cmd, target=config.DOCK_MARKER if zone is None else zone)
         elif cmd == "wait":
             # 마커를 읽고 돌기 전(다가가는 중)에 서면 그 마커의 방향을 다시 출발할 때 정함 (12/03 실기: C가 12에서 wait, 풀리면 직진할 뻔)
-            pending = self.turn is not None and self.clock() < self.turn["at"]
+            t = self.turn
+            pending = t is not None and t["yaw0"] is None and self.clock() < t["at"]
+            if t is not None and not pending:   # K2: 이미 돌던 돌기는 기억했다가 다시 출발할 때 바로 같은 쪽으로
+                self.saved_turn = {"name": t["name"], "dir": t["dir"], "want_br": t["want_br"]}
             self._halt("idle")
             self.hold = "wait"
             self.marker_idle = self.marker_idle or pending
@@ -769,8 +843,14 @@ class Agent:
         self.dock_moved = 0.0   # 도크 출입 시간 상한은 출발(다시 출발)할 때마다 새로
         self.status, self.target, self.resume_to = status, target, None
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
+        saved, self.saved_turn = self.saved_turn, None
         self._move(force=True)
-        if self.marker_idle:   # 마커 위에 서 있다가 출발: 걸으며 읽은 게 아니라서 그 마커의 방향을 아직 안 정함
+        if saved is not None:   # K2
+            now = self.clock()
+            self.turn = dict(saved, t0=now, at=now, yaw0=None)
+            self.marker_idle = False
+            log.info("wait 전에 돌던 %s 돌기를 이어서 함", saved["name"])
+        elif self.marker_idle:   # 마커 위에 서 있다가 출발: 걸으며 읽은 게 아니라서 그 마커의 방향을 아직 안 정함
             self.marker_idle = False
             self._decide_turn(_marker_id(self.prev_marker), _marker_id(self.marker))
 

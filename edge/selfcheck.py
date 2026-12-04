@@ -1009,10 +1009,100 @@ def check_turn(spool):
     assert ag4.status == "patrol" and ag4.turn["name"] == "right", ag4.turn
     ag4.turn = None
     # B 동선에 없는 마커(10, 5에서 못 꺾고 내려감 등): 안전 정지 hold route
+    # K5: 한 번은 잘못 읽은 것으로 보고 계속, 마커 기억은 되돌림. 다시 읽으면(2번 연속) 멈춤
+    dog4.inject("E", 1, "color", 10)
+    run(ag4, clock4, 0.3)
+    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 2, (ag4.status, ag4.marker)
     dog4.inject("E", 1, "color", 10)
     run(ag4, clock4, 0.3)
     assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None
 
+
+
+def check_k(spool):
+    """실험 K (12/04): K1 도는 중 마커 · K2 돌기 중 wait · K3 M 답 없음 · K4 빠짐 2번 연속 · K6 보드가 먼저 돎 · E7b 15 yaw"""
+    saved = (config.TURN_MIN_DEG, config.DOCK_OUT_YAW_DEG, config.PATROL_FROM_DOCK)
+    config.TURN_MIN_DEG, config.PATROL_FROM_DOCK = 0.0, 1
+    try:
+        M = lambda d: ("M", config.TURN_STRIDE, d * config.TURN_ANGLE, config.TURN_MS)  # noqa: E731
+        Ms = lambda dog: [x for x in dog.sent if x[0] == "M"]  # noqa: E731
+        ag, dog, clock, _, _ = make(spool / "k1")
+        run(ag, clock, 0.5)
+        ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag, clock, 0.5)
+        for m in (15, 12, 7):
+            dog.inject("E", 1, "color", m)
+            run(ag, clock, 0.3)
+        run(ag, clock, config.TURN_APPROACH_S + 0.3)
+        assert Ms(dog) == [M(1)] and ag.turn["yaw0"] is not None
+        # K1: 도는 중 마커 6 → 기록만, 돌기 유지
+        dog.inject("E", 1, "color", 6)
+        run(ag, clock, 0.3)
+        assert ag.turn is not None and ag.turn["name"] == "left" and float(ag.marker) == 6
+        # K3: M에 ok가 없으면 다시 보냄, M_RETRY 넘으면 안전 정지
+        n0 = len(Ms(dog))
+        ag.m_wait = {"at": clock.t - 1, "n": 0}
+        run(ag, clock, 0.1)
+        assert len(Ms(dog)) == n0 + 1 and ag.m_wait["n"] == 1
+        run(ag, clock, 0.2)
+        ag.m_wait = {"at": clock.t - 1, "n": config.M_RETRY}
+        ag._m_ack_tick(clock.t)
+        assert ag.hold == "no_ack" and ag.status == "idle"
+        # K2: 돌던 중 wait → resume하면 같은 쪽으로 바로 다시 돎
+        ag2, dog2, clock2, _, _ = make(spool / "k2")
+        run(ag2, clock2, 0.5)
+        ag2.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag2, clock2, 0.5)
+        for m in (15, 12, 7):
+            dog2.inject("E", 1, "color", m)
+            run(ag2, clock2, 0.3)
+        run(ag2, clock2, config.TURN_APPROACH_S + 0.3)
+        assert ag2.turn["yaw0"] is not None
+        ag2.reporter.inbox.put(("cmd", {"cmd": "wait"}))
+        run(ag2, clock2, 0.3)
+        assert ag2.turn is None and ag2.saved_turn["name"] == "left"
+        dog2.sent.clear()
+        ag2.reporter.inbox.put(("cmd", {"cmd": "resume"}))
+        run(ag2, clock2, 0.3)
+        assert Ms(dog2) == [M(1)] and ag2.saved_turn is None, dog2.sent
+        # K4: 한 장만 -1이면 빠짐 아님, 2장 연속이면 빠짐
+        t = ag2.turn
+        t["gone"], t["gc"] = False, 0
+        dog2.line = -1.0
+        run(ag2, clock2, 0.1)
+        dog2.line = 80.0
+        run(ag2, clock2, 0.1)
+        assert not ag2.turn["gone"]
+        dog2.line = -1.0
+        run(ag2, clock2, 0.3)
+        assert ag2.turn["gone"]
+        # K6: 아직 시작 안 한 돌기는 보드 corner 이벤트로 취소
+        ag3, dog3, clock3, _, _ = make(spool / "k6")
+        run(ag3, clock3, 0.5)
+        ag3.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag3, clock3, 0.5)
+        for m in (15, 12, 7):
+            dog3.inject("E", 1, "color", m)
+            run(ag3, clock3, 0.1)
+        assert ag3.turn is not None and ag3.turn["yaw0"] is None
+        dog3.inject("E", 1, "corner", 1)
+        run(ag3, clock3, 0.1)
+        assert ag3.turn is None
+        # E7b: 15 도크 나감은 DOCK_OUT_YAW_DEG만큼 돌면 F
+        config.DOCK_OUT_YAW_DEG = 40.0
+        ag4, dog4, clock4, _, _ = make(spool / "e7")
+        run(ag4, clock4, 0.5)
+        ag4.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "A"}))
+        run(ag4, clock4, 0.5)
+        dog4.inject("E", 1, "color", 15)
+        run(ag4, clock4, config.DOCK_APPROACH_S + 0.5)
+        assert ag4.dock_phase == "out" and ag4.turn is not None and ag4.turn["yaw0"] is not None, ag4.turn
+        dog4.yaw = (dog4.yaw or 0.0) + ag4.turn["dir"] * 41
+        dog4.sent.clear()
+        run(ag4, clock4, 0.3)
+        assert ag4.turn is None and any(x[0] == "F" for x in dog4.sent)
+    finally:
+        config.TURN_MIN_DEG, config.DOCK_OUT_YAW_DEG, config.PATROL_FROM_DOCK = saved
 
 def check_logs(d):
     """기록 설정: 루트 WARNING · edge INFO, 남의 INFO는 안 남음, 파일에 날짜 · 밀리초 · 파일:줄, 크기 차면 돌려 씀"""
@@ -1352,6 +1442,7 @@ if __name__ == "__main__":
         check_led_id(Path(d) / "led")
         check_patrol(Path(d) / "p")
         check_turn(Path(d) / "t")
+        check_k(Path(d) / "k")
         check_server(Path(d) / "s")
         check_health(Path(d) / "h")
         check_web(Path(d) / "w")
