@@ -359,11 +359,19 @@ class Agent:
             self.turn = None
             return
         yaw = self.board.values.get("yaw")
+        if t["yaw0"] is None and t.get("gm") and not t.get("gone_at") and config.MARKER_TURN_Y > 0:   # E19 (2안)
+            y = self.board.values.get("mky")
+            if isinstance(y, (int, float)) and y >= 0:
+                t["ymax"] = max(t.get("ymax", -1), y)
+                if y >= config.MARKER_TURN_Y:
+                    t["gone_at"], t["at"] = now, min(t["at"], now + config.MARKER_GONE_WAIT_S)
+                    log.info("마커 가까움 (y=%.0f, 처음 본 뒤 %.1f초) → %.1f초 뒤 %s 돌기", y, now - t["t0"],
+                             config.MARKER_GONE_WAIT_S, t["name"])
         if t["yaw0"] is None and t.get("gm") and not t.get("gone_at"):   # E18b
             if now - t.get("seen", t["t0"]) >= config.MARKER_GONE_GAP_S:
                 t["gone_at"], t["at"] = now, min(t["at"], now + config.MARKER_GONE_WAIT_S)
-                log.info("마커 지나감 (처음 본 뒤 %.1f초, 마지막으로 본 뒤 %.1f초, 사라짐 %d번) → %.1f초 뒤 %s 돌기",
-                         now - t["t0"], now - t.get("seen", t["t0"]), t.get("dash", 0), config.MARKER_GONE_WAIT_S, t["name"])
+                log.info("마커 지나감 (처음 본 뒤 %.1f초, 마지막으로 본 뒤 %.1f초, 가장 가까운 y %s) → %.1f초 뒤 %s 돌기",
+                         now - t["t0"], now - t.get("seen", t["t0"]), t.get("ymax", -1), config.MARKER_GONE_WAIT_S, t["name"])
         if t["yaw0"] is None:
             br = self.board.values.get("br")
             bd = self.board.values.get("bd")

@@ -1112,6 +1112,9 @@ def check_k(spool):
                 run(ag9, clock9, 0.1)
             run(ag9, clock9, 0.3)
             assert ag9.turn is not None and ag9.turn["yaw0"] is None, "사라지기 전에는 안 돎"
+            ag9.board.values["mky"] = 30.0   # E19: 아직 멀다
+            run(ag9, clock9, 0.1)
+            assert ag9.turn["yaw0"] is None
             dog9.inject("E", 1, "color", "-")   # 한 장 놓침: 이것만으로는 안 돎
             run(ag9, clock9, 0.1)
             assert ag9.turn["yaw0"] is None
@@ -1120,6 +1123,18 @@ def check_k(spool):
             assert ag9.turn["yaw0"] is None
             run(ag9, clock9, config.MARKER_GONE_GAP_S + config.MARKER_GONE_WAIT_S + 0.3)
             assert ag9.turn["yaw0"] is not None and ag9.turn.get("gone_at")
+            # E19: mky가 MARKER_TURN_Y 이상이면 바로 돎
+            ag10, dog10, clock10, _, _ = make(spool / "e19")
+            run(ag10, clock10, 0.5)
+            ag10.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+            run(ag10, clock10, 0.5)
+            for m in (15, 12, 7):
+                dog10.inject("E", 1, "color", m)
+                run(ag10, clock10, 0.1)
+            assert ag10.turn["yaw0"] is None
+            ag10.board.values["mky"] = float(config.MARKER_TURN_Y)
+            run(ag10, clock10, config.MARKER_GONE_WAIT_S + 0.3)
+            assert ag10.turn["yaw0"] is not None and ag10.turn.get("ymax") == config.MARKER_TURN_Y
         finally:
             config.MARKER_GONE_TURN = 0
         # E16: 위 구역에만 보인 선이 가운데에 TURN_FAR_HOLD_S 넘게 있으면 받음 (짧으면 안 받음)
