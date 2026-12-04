@@ -365,7 +365,17 @@ function labelAt(marker, gap) {
 }
 
 // 작은 지도(경보 팝업)의 경보 자리 표시: 빨간 원과 "경보" 글자. 글자는 지도 폭에 맞춰 커진다 (css .map-label)
-export function alertSpot(marker) {
+// 불꽃 경보 자리가 두 마커 사이 길 [a, b]면 그 길을 빨간 띠로 칠하고 "경보" 글자는 길 가운데 (fireLayer의 불난 길과 같은 자리)
+export function alertSpot(where) {
+  if (Array.isArray(where)) {
+    const seg = corridorPoints(where[0], where[1]);
+    if (!seg) return alertSpot(where[0]);
+    const [x, y] = midPoint(seg);
+    const upright = Math.abs(seg.at(-1)[1] - seg[0][1]) > Math.abs(seg.at(-1)[0] - seg[0][0]);
+    return `<polyline class="alert-path" points="${points(seg)}" fill="none" stroke="#ff4d4d" stroke-width="34" stroke-opacity="0.55" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<text class="map-label map-label-alert" ${upright ? `x="${x + 50}" y="${y}" text-anchor="start" dominant-baseline="central"` : `x="${x}" y="${y + 50}" text-anchor="middle" dominant-baseline="hanging"`} font-size="40" font-weight="700" fill="#ff4d4d" ${HALO}>경보</text>`;
+  }
+  const marker = where;
   const p = MARKER_POS[marker];
   if (!p) return "";
   const [x, y] = p;

@@ -7,10 +7,10 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { MARKERS, ROUTES, DOCK_MARKER, BATTERY_RETURN, RETURN_POINT, EXITS } from "./js/mapdata.js";
+import { MARKERS, ROUTES, DOCK_MARKER, BATTERY_RETURN, RETURN_POINT, EXITS, flameWhere } from "./js/mapdata.js";
 import { FakeServer, EVENT_TYPES, evacPlan, dangerZone, fireItem } from "./js/fake.js";
-import { createStore, apply, setServer, robotOnline, connectionSummary, safetySummary, openAlerts, robotPlace, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, helmetLog, ONLINE_SEC } from "./js/store.js";
-import { robotLayer, fireLayer, guideLayer, corridorPoints, MARKER_POS } from "./js/map.js";
+import { createStore, apply, setServer, robotOnline, connectionSummary, safetySummary, openAlerts, robotPlace, robotLabel, evacView, loadHistory, alarmStats, robotStop, robotWaiting, helmetLog, ONLINE_SEC, alertWhere } from "./js/store.js";
+import { robotLayer, fireLayer, guideLayer, corridorPoints, MARKER_POS, alertSpot } from "./js/map.js";
 import { checkAdmin, withPassword, ADMIN_HEADER } from "./js/auth.js";
 
 // 화면에 오류를 띄우는 catch는 console.error(설명, …, err)로 스택도 남긴다 (공통 로그 규칙 R8).
@@ -1857,6 +1857,30 @@ class FakeAudioContext {
   app2.stop();
 }
 
+// ---------- 불꽃 경보 자리: 로봇이 가던 방향으로 [마커, 다음 마커] 길 (server/api.py flame_at과 같음) ----------
+{
+  assert.deepEqual(flameWhere(11, "W"), [11, 10], "11에서 서쪽으로 가면 11-10 사이");
+  assert.deepEqual(flameWhere(7, "S"), [7, 12]);
+  assert.equal(flameWhere(11, null), 11, "방향을 모르면 마커 하나");
+  assert.equal(flameWhere(10, "W"), 10, "그 방향에 길이 없으면 마커 하나");
+  assert.equal(flameWhere(99, "W"), null);
+  const st = createStore();
+  apply(st, { kind: "state", robot: "A", marker: 12 });
+  apply(st, { kind: "event", id: 1, type: "flame", robot: "A", marker: 12 });
+  assert.equal(alertWhere(st, { id: 1, marker: 12 }), 12, "처음 마커만 봤으면 방향 모름");
+  apply(st, { kind: "state", robot: "A", marker: 11 });
+  assert.equal(st.heading.A, "W");
+  apply(st, { kind: "event", id: 2, type: "flame", robot: "A", marker: 11 });
+  apply(st, { kind: "event", id: 3, type: "obstacle", robot: "A", marker: 11 });
+  assert.deepEqual(alertWhere(st, { id: 2, marker: 11 }), [11, 10]);
+  assert.equal(alertWhere(st, { id: 3, marker: 11 }), 11, "불꽃 감지만 길로 봄");
+  apply(st, { kind: "state", robot: "A", marker: 10 });
+  apply(st, { kind: "event", id: 2, type: "flame", robot: "A", marker: 11, photo: "x" });
+  assert.deepEqual(alertWhere(st, { id: 2, marker: 11 }), [11, 10], "사진이 뒤에 붙어 와도 처음 자리 그대로");
+  assert.match(alertSpot([11, 10]), /alert-path/, "작은 지도는 길을 칠함");
+  assert.match(alertSpot(11), /<circle/);
+}
+
 // ---------- 불꽃 감지 팝업에서 화재 확정 → 대피 모드, 불난 곳은 그 경보의 마커 ----------
 {
   globalThis.AudioContext = FakeAudioContext;
@@ -1875,6 +1899,20 @@ class FakeAudioContext {
   assert.match(el("popup").innerHTML, /data-evac-view="1"/, "화재 확정 뒤 팝업은 대피 경로 확인으로 바뀜");
   assert.ok(!el("popup").innerHTML.includes("data-fire="), "대피 중에는 화재 확정 버튼 없음");
   assert.match(el("evacuate-actions").innerHTML, /data-evac-mute="1"/, "경보음을 안 켰어도 대피 소리는 나므로 멈춤 버튼");
+  // 로봇이 가던 방향을 알면 두 마커 사이 길: 12 → 11로 서쪽으로 가다 11에서 불꽃 → 11-10 사이 길을 [[11, 10]]으로 보냄
+  await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });
+  await fake.fetch(`/events/${fl.id}/check`, { method: "POST" });
+  fake._push({ ...fake.robots.A.state?.() ?? {}, kind: "state", robot: "A", marker: 12 });
+  fake._push({ ...fake.robots.A.state?.() ?? {}, kind: "state", robot: "A", marker: 11 });
+  fake.robots.A.marker = 11;
+  const flSeg = fake.emit("flame", "A");
+  await tickWait();
+  await app.click({ alert: String(flSeg.id) });
+  assert.match(el("popup").innerHTML, /마커 11-10 사이/, "팝업 위치 글은 두 마커 사이");
+  await app.click({ fire: String(flSeg.id), sure: "1" });
+  await tickWait();
+  assert.deepEqual(fake.evac.fires, [[10, 11]], "11-10 사이 길이 불");
+  await fake.fetch(`/events/${flSeg.id}/check`, { method: "POST" });
   // 마커가 지도에 없는 값이면(보드가 두 마커를 같이 읽은 "12+15" 등) fire 없이 대피
   // (서버 #89는 fire 없이 대피하면 열린 불꽃 감지 자리를 불로 보므로, 앞의 6번 경보는 닫아 둔다)
   await fake.fetch("/mode", { method: "POST", body: JSON.stringify({ mode: "normal" }) });

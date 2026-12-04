@@ -30,36 +30,11 @@
 //
 // 메시지 필드는 server/fake_robots.py, common/protocol.py와 같다.
 
-import { MARKERS, DOCK_MARKER, ROUTES, RETURN_POINT, EXITS, BATTERY_RETURN } from "./mapdata.js";
+import { MARKERS, DOCK_MARKER, ROUTES, RETURN_POINT, EXITS, BATTERY_RETURN, evacEdges, compass } from "./mapdata.js";
 
 // ---------- 대피 경로 (server/dispatch.py를 옮긴 것) ----------
 
-// 마커 → 이웃 마커. ROUTES의 entry → loop 첫 마커, loop 한 바퀴, 복귀 지점 → back (양방향)
-function evacEdges() {
-  const nb = {};
-  for (const m of Object.keys(MARKERS)) nb[m] = new Set();
-  const link = (seq) => {
-    for (let i = 0; i + 1 < seq.length; i++) {
-      if (seq[i] === seq[i + 1]) continue;
-      nb[seq[i]].add(seq[i + 1]);
-      nb[seq[i + 1]].add(seq[i]);
-    }
-  };
-  for (const [role, r] of Object.entries(ROUTES)) {
-    link([...r.entry, r.loop[0]]);
-    link([...r.loop, r.loop[0]]);
-    link([RETURN_POINT[role], ...r.back]);
-  }
-  return nb;
-}
-
-// 마커 a에서 b로 가는 지도 방향 (위쪽이 N)
-function compass(a, b) {
-  const [x1, y1] = MARKERS[a], [x2, y2] = MARKERS[b];
-  const dx = x2 - x1, dy = y2 - y1;
-  if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? "E" : "W";
-  return dy > 0 ? "S" : "N";
-}
+// 이웃 마커(evacEdges) · 지도 방향(compass)은 mapdata.js에 있다 (화면 store.js도 불꽃 경보 자리를 셀 때 같이 씀)
 
 // 대피에서 불 주변을 피하는 값. server/map_config.py의 FIRE_DANGER_HOPS · FIRE_DANGER_PENALTY · FIRE_EXIT_PENALTY와 같게
 const FIRE_DANGER_HOPS = 1, FIRE_DANGER_PENALTY = 2000, FIRE_EXIT_PENALTY = 1000;
