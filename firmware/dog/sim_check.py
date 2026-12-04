@@ -762,5 +762,12 @@ assert dt.st["search"] == s1 and not dt.st["search2"], (dt.st["search"], s1)    
 dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 1)
 rfollow(seen=False, fit=False, n=0, bx=255)
 assert dt.st["search2"] and dt.st["side"] == -side1                              # 첫 쪽 다 봄 → 반대쪽
+# 반대쪽을 찾다가 선이 잠깐 보이면(그 장에서 side가 선 위치로 바뀌어도) 다시 놓쳤을 때 반대쪽으로 이어 찾고 바로 lost가 아님 (12회차 B 2)
+dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 2)
+rfollow(); dt.st["side"] = side1                                                 # 선 잡은 장에서 side가 첫 쪽으로 바뀐 경우
+sent.clear()
+for _ in range(3):
+    rfollow(seen=False, fit=False, n=0, bx=255)
+assert dt.st["search2"] and dt.st["side"] == -side1 and not any("|lost|" in x for x in sent), (dt.st["side"], sent)
 cmd("S")
 print("sim_check ok")

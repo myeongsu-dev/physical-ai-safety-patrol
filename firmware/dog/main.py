@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.0"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -47,7 +47,7 @@ st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "even
       "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None,
       "search2": False, "slow": False, "rs_ok": False, "rs_fail": 0,
       "corner": None, "cs": 0, "cn": 0, "cseq": -1,
-      "last_t": {}, "mk": "-", "mk_t": None, "mk_y": -1, "mk_s": -1, "search_last": None, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
+      "last_t": {}, "mk": "-", "mk_t": None, "mk_y": -1, "mk_s": -1, "search_last": None, "sside": 1, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
 # pivot: 제자리 돌기 중. near_t · mid_x: 아래 구역을 마지막으로 본 시각 · 그때 가운데 구역 x (aim)
 # lt · loop: 동작 반복을 마지막으로 시작한 시각 · 지난번 loop_ms를 읽은 뒤 가장 긴 한 바퀴(ms). sonar: 걷는 중 마지막 초음파(cm, 모르면 -1)
@@ -868,13 +868,15 @@ def tick_follow(stride, amax):
         last = st["search_last"]
         if st["search"] is None and last is not None and time.ticks_diff(t, last[0]) <= SEARCH_RESUME_MS:
             st["search"], st["search2"] = last[1], last[2]  # 이어서 찾기 (돈 각도 · 첫 쪽/반대쪽 그대로)
-            if st["corner"] is None:
+            if st["corner"] is None or st["search2"]:
                 st["side"] = last[3]
+            st["sside"] = st["side"]
             st["search_last"] = None
             send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         if st["search"] is None:
             st["search"] = (t, gyro["yaw"])
             st["search2"] = False
+            st["sside"] = st["side"]  # 찾는 쪽 (선을 잠깐 잡을 때 side가 바뀌어도 이어 찾을 쪽은 이것)
             st["win"] = []
             st["mid_x"] = -1
             st["corner"] = None
@@ -885,6 +887,7 @@ def tick_follow(stride, amax):
         if not st["search2"] and (turned * st["side"] > SEARCH_FIRST_DEG or (no_yaw and lost_ms > SEARCH_FIRST_MS)):
             st["search2"] = True  # 첫 쪽에 없음: 반대쪽으로 (찾는 쪽 · 다시 잡는 선 기준도 반대로)
             st["side"] = -st["side"]
+            st["sside"] = st["side"]
             send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         if (st["search2"] and turned * st["side"] > SEARCH_BACK_DEG) or lost_ms > SEARCH_MS:
             stop()
@@ -895,7 +898,7 @@ def tick_follow(stride, amax):
             dog.move(SEARCH_STRIDE, st["steer"])
         return
     if st["search"] is not None:  # 찾던 중 선을 잡음: 곧 다시 놓치면 이어 찾게 남겨 둠
-        st["search_last"] = (t, st["search"], st["search2"], st["side"])
+        st["search_last"] = (t, st["search"], st["search2"], st["sside"])  # side는 이 장에서 선 위치로 바뀌었을 수 있음
     st["search"] = None
     w = st["win"]
     w.append((t, r))
