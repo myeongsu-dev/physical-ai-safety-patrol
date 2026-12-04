@@ -136,7 +136,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 .main { min-width: 0; }
 
 /* ---------- 탭 (관리자 화면): 왼쪽 세로 탭, 좁은 화면에서는 위 가로 탭 ---------- */
-.shell.has-tabs { display: grid; grid-template-columns: 168px minmax(0, 1fr); align-items: start; }
+/* 폭 252px: 옆 팝업(376px)이 뜰 때 지도가 덜 줄어들게 넓혀 둠 */
+.shell.has-tabs { display: grid; grid-template-columns: 252px minmax(0, 1fr); align-items: start; }
 .tabs {
   position: sticky;
   top: var(--evac-h, 0px);
@@ -210,35 +211,6 @@ ul { list-style: none; margin: 0; padding: 0; }
 .kpi-btn { font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .kpi-btn:hover { box-shadow: inset 0 0 0 2px var(--text); }
 .kpi-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-/* 여러 건일 때 고르는 목록 (누른 칸 바로 아래) */
-.kpi-pick {
-  position: absolute;
-  z-index: 9;
-  width: 290px;
-  padding: var(--gap);
-  background: var(--panel);
-  border: 1px solid var(--text);
-  border-radius: var(--radius);
-}
-.kpi-pick[hidden] { display: none; }
-.kpi-pick-title { margin: 0 0 6px; color: var(--muted); font-size: 13px; }
-.kpi-pick ul { margin: 0; padding: 0; list-style: none; }
-.kpi-pick button {
-  display: grid;
-  grid-template-columns: 80px 1fr auto;
-  gap: var(--gap);
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--radius);
-  background: none;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-.kpi-pick button:hover { background: var(--bg); }
-.kpi-pick button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 
 .panel {
   background: var(--panel);
@@ -820,3 +792,95 @@ ul { list-style: none; margin: 0; padding: 0; }
 /* 대피 지도 보기로 초점을 받는 지도 제목: 마우스로는 테두리 없이, 키보드일 때만 */
 #map-title:focus { outline: none; }
 #map-title:focus-visible { outline: 2px solid var(--accent, #0f62fe); outline-offset: -2px; }
+
+/* ---------- 옆 팝업 (관리자 화면, 실시간 관제 탭, 넓은 화면. app.js popupDocked) ---------- */
+/* 왼쪽 탭 칸 위에 뜨는 카드. 뒤 화면을 어둡게 덮지 않고 막지도 않는다.
+   떠 있는 동안 탭 칸이 376px로 넓어져 지도가 그만큼 줄고(가리지 않음), 경보 위치는 큰 지도에 표시.
+   다크 모드 · 밝은 화면 덮어쓰기(theme.css)보다 앞서게 #popup으로 시작 */
+body.popup-docked #shell.has-tabs { grid-template-columns: 376px minmax(0, 1fr); }
+body.popup-docked #tabs { visibility: hidden; }
+#popup.docked {
+  inset: auto;
+  top: max(var(--evac-h, 0px), var(--bar-bottom, 0px));
+  left: 0;
+  bottom: 0;
+  width: 376px;
+  box-sizing: border-box;
+  padding: 20px 0 20px 20px;
+  background: none;
+  align-items: flex-start;
+  justify-content: stretch;
+  pointer-events: none; /* 카드 바깥 빈자리는 뒤 화면으로 */
+}
+#popup.docked .popup {
+  pointer-events: auto;
+  width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--warn-line, var(--warn));
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+  animation: dock-in 0.18s ease-out;
+}
+#popup.docked .popup.fire { border-top-color: var(--bad); }
+/* 머리 줄을 끌어 옮긴 만큼 (app.js movePopup). transform은 나타나는 움직임이 써서 translate로 */
+#popup.docked .popup { translate: var(--dx, 0px) var(--dy, 0px); }
+#popup.docked .popup-head { cursor: move; user-select: none; touch-action: none; }
+#popup.docked .popup-head button { cursor: pointer; }
+@keyframes dock-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { #popup.docked .popup { animation: none; } }
+/* 머리: 제목 · 대기 건수 · 시각 · X */
+#popup.docked .popup-head {
+  flex-wrap: nowrap; /* 제목 · 대기 · 시각 · - · X를 한 줄에 */
+  gap: 6px;
+  margin: 0;
+  padding: 12px 10px 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+#popup.docked .popup-head h2 { font-size: 19px; font-weight: 700; white-space: nowrap; color: var(--text); }
+#popup.docked .popup.fire .popup-head h2 { color: var(--bad); }
+/* 팝업이 뜨면 초점이 제목으로 가는데(app.js), 옆 팝업은 그 테두리를 그리지 않는다 (시안 B) */
+#popup.docked .popup-head h2:focus-visible { outline: none; }
+#popup.docked .queue-count { border-color: var(--line); }
+#popup.docked .popup-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+#popup.docked .popup-x:hover { background: var(--bg); color: var(--text); }
+/* - (모두 닫기)는 X 바로 왼쪽. 시각 뒤 빈 자리는 - 앞에서 밀어 준다 */
+#popup.docked .popup-min { margin-left: auto; }
+#popup.docked .popup-min + .popup-x { margin-left: 0; }
+/* 몸통: 사진, 위치 글, 버튼 */
+#popup.docked .popup-body { grid-template-columns: 1fr; gap: 10px; margin: 0; padding: 14px 16px 0; }
+#popup.docked .photo img,
+#popup.docked .photo.none { border-radius: 6px; }
+#popup.docked .popup-where { margin: 0; }
+#popup.docked .popup-where .where-main { font-size: 16px; }
+#popup.docked .popup-actions { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 0; }
+#popup.docked .popup-actions > * { margin: 0; }
+#popup.docked .check { min-height: 48px; border-radius: 6px; }
+#popup.docked .fire-cancel { border-radius: 6px; }
+#popup.docked .popup-close {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 10px 16px 14px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+#popup.docked .popup-close:hover { color: var(--text); text-decoration: underline; }

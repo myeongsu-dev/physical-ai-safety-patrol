@@ -7,7 +7,7 @@ import {
 import { connect, request } from "./conn.js";
 import { FakeServer } from "./fake.js";
 import { checkAdmin, withPassword, loadPassword, savePassword } from "./auth.js";
-import { VIEWBOX, baseMap, legendHtml, robotLayer, fireLayer, guideLayer, markerPlaceText, alertSpot } from "./map.js";
+import { VIEWBOX, baseMap, legendHtml, robotLayer, fireLayer, guideLayer, alertSpot } from "./map.js";
 import { createAlarm } from "./sound.js";
 import { robotHealth } from "./store.js";
 import { DOCK_MARKER, MARKERS } from "./mapdata.js";
@@ -146,7 +146,7 @@ function renderSafety(serverOpen, now) {
 // 관리자 화면: 로봇 3칸(순찰 중 · 충전 스테이션 · 확인 필요) + 경보 4칸. 기본 화면: 경보 4칸.
 // 로봇 3칸은 4대를 나눠 담는다: 충전 스테이션에서 대기, 확인 필요(길 중간에 멈춤 · 연결 끊김), 나머지는 순찰 중
 // (순찰 · 출동 · 복귀 · 막힘 정지 · 대피 안내). 충전 중인지는 서버가 알려 주지 않아 "충전 스테이션"으로 센다.
-// 경보 칸은 해제 안 된 경보 수. 1건 이상이면 색이 바뀌고, 누르면 팝업(여러 건이면 목록에서 고름)
+// 경보 칸은 해제 안 된 경보 수. 1건 이상이면 색이 바뀌고, 누르면 그 종류를 모두 팝업으로
 const KPI_ALERTS = [
   ["obstacle", "warn"],
   ["floor_object", "warn"],
@@ -186,30 +186,15 @@ function renderKpis(s, serverOpen, now) {
   }).join("");
 }
 
-// 경보 칸을 눌렀을 때: 1건이면 바로 팝업, 여러 건이면 칸 아래 목록에서 고른다
-function pickKpi(type, btn) {
-  const list = openAlerts(store, Infinity).filter((e) => e.type === type);
-  if (!list.length) return;
-  if (list.length === 1) {
-    openPopup(list[0].id);
-    return;
-  }
-  const el = document.getElementById("kpi-pick");
-  el.innerHTML = `<p class="kpi-pick-title">${esc(ALERT_TEXT[type][0])} ${list.length}건, 볼 경보를 고르세요</p>
-    <ul>${list.map((e) => `<li><button type="button" data-pick="${esc(e.id)}">
-      <span>${e.ts ? clock(e.ts * 1000) : "-"}</span><span>${e.marker != null ? `마커 ${esc(e.marker)}` : "-"}</span>
-      <span class="muted">${esc(robotLabel(e.robot))}</span></button></li>`).join("")}</ul>`;
-  // 누른 칸 바로 아래. 화면 오른쪽 끝을 넘지 않게
-  const r = btn.getBoundingClientRect?.();
-  if (r) {
-    el.style.left = `${Math.max(8, Math.min(r.left, globalThis.innerWidth - 300))}px`;
-    el.style.top = `${r.bottom + (globalThis.scrollY ?? 0) + 6}px`;
-  }
-  el.hidden = false;
-}
-
-function closePick() {
-  document.getElementById("kpi-pick").hidden = true;
+// 경보 칸을 눌렀을 때: 그 종류의 열린 경보를 모두 팝업으로 (먼저 온 것부터, 나머지는 대기).
+// X로 하나씩 넘기고 -로 모두 닫는다. 하나만 보려면 최근 경보에서 누른다
+function openKpiPopups(type) {
+  const ids = openAlerts(store, Infinity).filter((e) => e.type === type).map((e) => e.id).reverse();
+  if (!ids.length) return;
+  alertState.view = null;
+  alertState.mapPeek = false;
+  alertState.queue = [...ids, ...alertState.queue.filter((id) => !ids.includes(id))];
+  render();
 }
 
 // ---------- 탭 (관리자 화면) ----------
@@ -233,6 +218,9 @@ function setTab(name) {
   }
   // 기록 탭에서는 지도가 숨겨져 폭이 0이라 글자 크기를 못 쟀다. 지도가 다시 보이면 바로 잰다
   scaleMapLabels(document.getElementById("map"));
+  // 떠 있는 팝업은 탭에 따라 옆 팝업 ↔ 가운데 팝업 (popupDocked)
+  renderPopup();
+  syncModal();
 }
 
 // 실시간 관제 탭 옆 숫자: 해제 안 된 경보 수 (기록 탭을 보는 동안에도 보이게)
@@ -771,15 +759,16 @@ function showEvacMap() {
 // ---------- 팝업 · 사진 보기가 떠 있는 동안 ----------
 // 뒤 화면(위 막대, 탭, 본문, 경보 칸 목록)은 inert로 키보드 · 마우스에서 뺀다. 대피 띠는 그대로 쓸 수 있다.
 // 사진 보기가 떠 있으면 그 아래 경보 팝업도 뺀다
+// 옆 팝업(아래 popupDocked)은 뒤 화면을 막지 않는다. 지도 · 로봇 현황 · 정지 버튼을 보면서 처리하게
 function modalEl() {
   const viewer = document.getElementById("viewer");
   if (!viewer.hidden) return viewer;
   const popup = document.getElementById("popup");
-  return popup.hidden ? null : popup;
+  return popup.hidden || popup.className.includes("docked") ? null : popup;
 }
 function syncModal() {
   const m = modalEl();
-  for (const id of ["shell", "kpi-pick"]) setInert(document.getElementById(id), !!m);
+  setInert(document.getElementById("shell"), !!m);
   setInert(document.querySelector?.(".bar"), !!m);
   setInert(document.getElementById("popup"), m?.id === "viewer");
 }
@@ -811,6 +800,11 @@ function syncEvacHeight() {
   const el = document.getElementById("evacuate");
   const h = el.hidden ? 0 : Math.round(el.getBoundingClientRect?.().height ?? 0);
   document.documentElement?.style?.setProperty?.("--evac-h", `${h}px`);
+}
+// 위 막대 아래 끝. 옆 팝업은 여기서 시작한다 (css --bar-bottom). 스크롤해서 막대가 올라가면 0
+function syncBarBottom() {
+  const b = document.querySelector?.(".bar")?.getBoundingClientRect?.().bottom ?? 0;
+  document.documentElement?.style?.setProperty?.("--bar-bottom", `${Math.max(0, Math.round(b))}px`);
 }
 
 async function releaseEvac(sure) {
@@ -1065,7 +1059,6 @@ function currentPopup() {
 function openPopup(id) {
   alertState.view = id;
   alertState.mapPeek = false;
-  closePick();
   render();
 }
 
@@ -1095,17 +1088,37 @@ function popupFields(e) {
   return `<dl class="fields">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
 }
 
+// 옆 팝업: 관리자 화면의 실시간 관제 탭, 넓은 화면. 왼쪽 탭 칸 위에 떠서 지도를 가리지 않는다.
+// 사진 · 위치 글 · 버튼만 두고 경보 위치는 큰 지도에 표시한다.
+// 기록 탭(큰 지도가 안 보임) · 좁은 화면 · 기본 화면은 가운데 팝업 (작은 지도 · 값 포함)
+const WIDE = "(min-width: 901px)"; // css의 @media (max-width: 900px)와 짝
+function popupDocked() {
+  return admin && tab === "live" && !!globalThis.matchMedia?.(WIDE)?.matches;
+}
+const MIN_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+const X_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+
 // 관리자 화면: 사진, 위치 지도, 값, 경보 해제 · 오탐 (해제된 경보는 "경보 해제" / "오탐으로 해제"만)
+// 옆 팝업이면 위치 지도와 값은 빼고 위치 글만
 // 기본 화면: 위치 지도와 위치 글만 (사진 · 버튼 없음)
 function renderPopup() {
   const e = currentPopup();
   const wrap = document.getElementById("popup");
   if (store.mode !== "evacuate") alertState.mapPeek = false;
+  const docked = !!e && popupDocked();
   // 사진은 경보 뒤에 같은 id로 붙어 올 수 있어서(server #85) photo도 넣는다. 떠 있는 팝업에 바로 보이게
-  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.photo, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking, alertState.mapPeek]);
+  const key = JSON.stringify([fireConfirm, store.mode, e?.id, e?.photo, e?.checked, e?.false_alarm, alertState.view, alertState.queue.length, release.pending, release.error, release.asking, alertState.mapPeek, docked]);
   syncEvacRepeat();
   if (key === popupKey) return;
   popupKey = key;
+  // 옆 팝업이 떠 있는 동안: 탭 칸을 넓히고(css body.popup-docked) 큰 지도에 경보 위치.
+  // 팝업을 끌어 옮겼으면 탭 칸은 원래 폭 (syncDockLayout)
+  const showDock = docked && !alertState.mapPeek;
+  dockShown = showDock;
+  syncDockLayout();
+  const spot = document.getElementById("map").querySelector(".alert-spot");
+  if (spot) spot.innerHTML = showDock ? alertSpot(e.marker) : "";
+  wrap.className = docked ? "popup-wrap docked" : "popup-wrap";
   if (e && alertState.mapPeek) {
     wrap.hidden = true;
     return;
@@ -1113,15 +1126,16 @@ function renderPopup() {
   if (!e) {
     wrap.hidden = true;
     wrap.innerHTML = "";
+    movePopup(0, 0); // 다 닫히면 옮긴 자리도 잊는다
     return;
   }
   const [label, cls] = ALERT_TEXT[e.type] ?? [e.type, ""];
   const more = alertState.view == null ? alertState.queue.length - 1 : 0;
-  // 위치 글: "마커 7 · 가운데 갈림길 (위)"를 크게, 감지한 로봇은 작게. 지도보다 먼저 읽히게 지도 위에 둔다
-  const place = markerPlaceText(e.marker);
-  const whereMain = e.marker != null ? `마커 ${esc(e.marker)}${place ? ` · ${esc(place)}` : ""}` : "위치 모름";
+  // 위치 글: "마커 7"을 크게, 감지한 로봇은 작게. 지도보다 먼저 읽히게 지도 위에 둔다
+  const whereMain = e.marker != null ? `마커 ${esc(e.marker)}` : "위치 모름";
   const where = [whereMain, esc(robotLabel(e.robot))].filter(Boolean).join(" · ");
-  const mapSide = `<p class="popup-where"><span class="where-main">${whereMain}</span> <span class="where-robot">${esc(robotLabel(e.robot))}</span></p>
+  const whereLine = `<p class="popup-where"><span class="where-main">${whereMain}</span> <span class="where-robot">${esc(robotLabel(e.robot))}</span></p>`;
+  const miniMap = `
         <svg class="mini-map" viewBox="${VIEWBOX}" role="img" aria-label="경보 위치: ${where}">${baseMap()}${alertSpot(e.marker)}</svg>`;
 
   let body, actions = "";
@@ -1130,21 +1144,26 @@ function renderPopup() {
       ? `<a class="photo" href="${esc(e.photo)}" data-photo="${esc(e.photo)}" title="누르면 크게 봅니다">
         <img src="${esc(e.photo)}" alt="${esc(label)} 경보 사진"></a>`
       : `<div class="photo none">사진 없음</div>`;
-    // 값은 사진 · 지도 아래 한 줄로 (오른쪽 좁은 칸에 넣으면 지도가 작아짐)
-    body = `<div class="popup-body">${photo}<div class="popup-side">${mapSide}</div></div>${popupFields(e)}`;
+    // 값은 사진 · 지도 아래 한 줄로 (오른쪽 좁은 칸에 넣으면 지도가 작아짐). 옆 팝업은 사진과 위치 글만
+    body = docked
+      ? `<div class="popup-body">${photo}${whereLine}</div>`
+      : `<div class="popup-body">${photo}<div class="popup-side">${whereLine}${miniMap}</div></div>${popupFields(e)}`;
     if (e.type === "helmet") actions = `<p class="done-text">현장에서 음성으로 안내함 (경보 해제 없음)</p>`;
     else actions = fireHtml(e) + (e.checked ? `<p class="done-text">${closedText(e)}</p>` : actionHtml(e) + errorHtml(e));
+    if (docked) actions = `<div class="popup-actions">${actions}</div>`;
   } else {
-    body = `<div class="popup-body where-only"><div class="popup-side">${mapSide}</div></div>`;
+    body = `<div class="popup-body where-only"><div class="popup-side">${whereLine}${miniMap}</div></div>`;
   }
 
   // 대기 건수는 제목 바로 옆에. 닫기는 제목 줄 오른쪽 (첫 초점은 제목, 처리 버튼은 내용을 본 뒤에)
-  wrap.innerHTML = `<div class="popup ${cls}" role="alertdialog" aria-modal="true" aria-labelledby="popup-title">
+  // 옆 팝업은 뒤 화면을 막지 않아서 aria-modal false, 닫기는 X 아이콘. 그 옆 -는 대기 중인 팝업까지 모두 닫기
+  wrap.innerHTML = `<div class="popup ${cls}" role="alertdialog" aria-modal="${!docked}" aria-labelledby="popup-title">
     <div class="popup-head">
       <h2 id="popup-title" tabindex="-1">${esc(label)} 경보</h2>
-      ${more > 0 ? `<span class="queue-count">대기 중인 팝업 ${more}건</span>` : ""}
+      ${more > 0 ? `<span class="queue-count">${docked ? "대기" : "대기 중인 팝업"} ${more}건</span>` : ""}
       <span class="muted popup-time">${e.ts ? clock(e.ts * 1000) : ""}</span>
-      <button type="button" class="popup-x" data-popup-close="1" aria-label="닫기">닫기</button>
+      ${docked ? `<button type="button" class="popup-x popup-min" data-popup-min="1" aria-label="팝업 모두 닫기" title="팝업 모두 닫기">${MIN_ICON}</button>` : ""}
+      <button type="button" class="popup-x" data-popup-close="1" aria-label="닫기">${docked ? X_ICON : "닫기"}</button>
     </div>
     ${body}
     ${actions}
@@ -1213,6 +1232,57 @@ function closePopup() {
   release.asking = null;
   render();
   if (opened) restoreFocus();
+}
+
+// 옆 팝업의 - 버튼: 지금 팝업과 대기 중인 팝업을 모두 닫고 메인 화면을 보인다.
+// 경보는 그대로 열려 있어서 위 요약 칸이나 최근 경보를 누르면 다시 볼 수 있다. 그 뒤 새 경보는 다시 뜬다
+function closeAllPopups() {
+  fireConfirm.asking = null;
+  fireConfirm.error = null;
+  alertState.view = null;
+  alertState.queue = [];
+  release.asking = null;
+  render();
+  restoreFocus();
+}
+
+// 옆 팝업은 머리 줄을 끌어서 옮길 수 있다. 옮긴 자리는 팝업이 모두 닫힐 때까지 그대로 (다음 경보도 그 자리에).
+// 머리 줄을 두 번 누르면 원래 자리로. 카드 머리는 창 밖으로 나가지 않게 막는다
+const popupDrag = { x: 0, y: 0, start: null };
+let dockShown = false; // 옆 팝업이 떠 있음 (renderPopup)
+// 옆 팝업이 제자리에 있을 때만 탭 칸을 넓힌다. 옮기면 기본 메인 화면 (탭 칸 252px, 탭 보임)
+function syncDockLayout() {
+  document.body?.classList?.toggle?.("popup-docked", dockShown && !popupDrag.x && !popupDrag.y);
+}
+const HEAD_KEEP = 56; // 창 아래쪽으로 끌어도 머리 줄은 이만큼 보이게 (px)
+function movePopup(x, y) {
+  popupDrag.x = x;
+  popupDrag.y = y;
+  const st = document.getElementById("popup").style;
+  st?.setProperty?.("--dx", `${x}px`);
+  st?.setProperty?.("--dy", `${y}px`);
+  syncDockLayout();
+}
+function dockedHead(ev) {
+  const t = ev?.target;
+  if (!t?.closest || t.closest("button")) return null;
+  return t.closest("#popup.docked .popup-head");
+}
+function startPopupDrag(ev) {
+  const head = dockedHead(ev);
+  if (!head || ev.button !== 0) return;
+  const r = head.parentElement.getBoundingClientRect();
+  // 끌기 시작할 때 카드의 원래 자리(옮기기 전)와 크기
+  popupDrag.start = { px: ev.clientX, py: ev.clientY, x: popupDrag.x, y: popupDrag.y, left: r.left - popupDrag.x, top: r.top - popupDrag.y, w: r.width };
+  ev.preventDefault(); // 끄는 동안 글자가 선택되지 않게
+}
+function dragPopup(ev) {
+  const s = popupDrag.start;
+  if (!s) return;
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+  const x = clamp(s.x + ev.clientX - s.px, -s.left, innerWidth - s.w - s.left);
+  const y = clamp(s.y + ev.clientY - s.py, -s.top, innerHeight - HEAD_KEEP - s.top);
+  movePopup(x, y);
 }
 
 // 경보음 버튼: 스피커 아이콘. 꺼져 있으면 사선. 글(켜기 · 끄기)은 화면 읽기와 마우스를 올렸을 때
@@ -1357,16 +1427,13 @@ function closeViewer(returnFocus = true) {
 
 function onClick(ev) {
   const t = ev.target.closest?.(
-    "[data-alert], [data-check], [data-popup-close], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-pick], [data-tab], [data-resume], [data-stop], [data-fleet-stop], [data-fleet-stop-cancel], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
+    "[data-alert], [data-check], [data-popup-close], [data-popup-min], [data-sound], [data-evac], [data-evac-cancel], [data-evac-mute], [data-photo], [data-viewer-close], [data-more], [data-past-retry], [data-hpage], [data-htype], [data-mpage], [data-kpi], [data-tab], [data-resume], [data-stop], [data-fleet-stop], [data-fleet-stop-cancel], [data-fire], [data-fire-cancel], [data-theme-toggle], [data-evac-view], [data-check-cancel], [data-evac-map], [data-diag]",
   );
   // 경보 칸 목록 밖을 누르면 목록을 닫는다
-  if (!t?.dataset.kpi && !ev.target.closest?.("#kpi-pick")) closePick();
   if (!t) return;
   if (t.dataset.kpi || t.dataset.alert) rememberOrigin(t);
   if (t.dataset.kpi) {
-    pickKpi(t.dataset.kpi, t);
-  } else if (t.dataset.pick) {
-    openPopup(Number(t.dataset.pick));
+    openKpiPopups(t.dataset.kpi);
   } else if (t.dataset.tab) {
     setTab(t.dataset.tab);
   } else if (t.dataset.fire) {
@@ -1408,6 +1475,8 @@ function onClick(ev) {
     loadPast(past.more && all.length ? Math.min(...all.map((h) => h.event.id)) : null);
   } else if (t.dataset.alert) {
     openPopup(Number(t.dataset.alert));
+  } else if (t.dataset.popupMin) {
+    closeAllPopups();
   } else if (t.dataset.popupClose) {
     if (t.dataset.evacView) {
       // 불꽃 감지 경보가 대기 팝업으로 남아 지도를 다시 가리지 않게 뺀다.
@@ -1565,15 +1634,22 @@ async function askPassword(message) {
 // 지도 바탕은 한 번만 그린다
 const mapEl = document.getElementById("map");
 mapEl.setAttribute("viewBox", VIEWBOX);
-mapEl.innerHTML = baseMap('<g class="fire"></g><g class="guides"></g>') + '<g class="robots"></g>';
+// alert-spot: 옆 팝업이 떠 있는 동안 경보 위치 (로봇 점 아래)
+mapEl.innerHTML = baseMap('<g class="fire"></g><g class="guides"></g>') + '<g class="alert-spot"></g><g class="robots"></g>';
 document.getElementById("legend").innerHTML = legendHtml({ robots: admin });
 // 지도 글자 크기와 대피 띠 높이는 화면 폭이 바뀌면 다시 잰다
+// 폭이 900px을 넘나들면 옆 팝업 ↔ 가운데 팝업이 바뀌므로 팝업도 다시 (renderPopup은 바뀐 게 있을 때만 그림)
 function onResize() {
   scaleMapLabels(mapEl);
   scaleMapLabels(document.querySelector?.("#popup .mini-map"));
   syncEvacHeight();
+  syncBarBottom();
+  renderPopup();
+  syncModal();
 }
 globalThis.addEventListener?.("resize", onResize);
+globalThis.addEventListener?.("scroll", syncBarBottom, { passive: true });
+syncBarBottom();
 // 위 막대의 화면 바꾸기 버튼: 기본 화면이면 "관리자모드", 관리자 화면이면 "기본모드".
 // 주소의 다른 값(?fake 등)은 그대로 둔다. 관리자 화면에서 나가면 비밀번호도 지워 다음에 다시 묻는다
 {
@@ -1604,6 +1680,9 @@ onResize();
 // 누르기 · Esc는 두 화면 모두 (기본 화면에는 경보 해제 · 대피 해제 버튼이 없어서 누를 수 있는 것은 경보 보기뿐)
 document.addEventListener("click", onClick);
 // 불꽃 감지 · 대피 소리는 경보음을 꺼 둬도 나야 하므로, 화면을 누르거나 키를 칠 때마다 소리 장치를 깨워 둔다
+document.addEventListener("pointerdown", startPopupDrag);
+document.addEventListener("pointermove", dragPopup);
+document.addEventListener("dblclick", (ev) => { if (dockedHead(ev)) movePopup(0, 0); });
 document.addEventListener("pointerdown", (ev) => {
   alarm.unlock();
   if (ev?.target?.closest?.("#robot-list")) {
@@ -1614,6 +1693,7 @@ document.addEventListener("pointerdown", (ev) => {
 // 손을 떼면(click보다 먼저) 미뤄 둔 카드를 그린다. click은 그 뒤 같은 버튼 자리에서 나므로, 바로 그리지 않고 한 번 미룬다
 for (const type of ["pointerup", "pointercancel"]) {
   document.addEventListener(type, () => {
+    popupDrag.start = null;
     if (!press.robots) return;
     setTimeout(() => {
       press.robots = false;
@@ -1625,7 +1705,6 @@ document.addEventListener("keydown", () => alarm.unlock());
 document.addEventListener("keydown", trapTab);
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
-  closePick();
   // 사진 보기가 떠 있으면 그것부터 닫는다
   if (!document.getElementById("viewer").hidden) closeViewer();
   else if (!document.getElementById("popup").hidden) closePopup();

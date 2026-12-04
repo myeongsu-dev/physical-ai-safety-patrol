@@ -271,8 +271,8 @@ assert.equal(robotPlace({ marker: DOCK_MARKER, status: "idle", dock_phase: "queu
 assert.equal(robotPlace({ marker: null, status: "patrol", dock_phase: "out" }), "충전 스테이션에서 나가는 중");
 assert.equal(robotPlace({ marker: DOCK_MARKER, status: "dock", dock_phase: "in" }), "충전 스테이션으로 들어가는 중");
 assert.equal(robotPlace(undefined), "-");
-// 화면 이름: A~D → MD-1~MD-4, 모르는 이름은 그대로
-assert.deepEqual(["A", "B", "C", "D", "E"].map(robotLabel), ["MD-1", "MD-2", "MD-3", "MD-4", "E"]);
+// 화면 이름: A~D → MD-A~MD-D, 모르는 이름은 그대로
+assert.deepEqual(["A", "B", "C", "D", "E"].map(robotLabel), ["MD-A", "MD-B", "MD-C", "MD-D", "E"]);
 assert.deepEqual(Object.keys(MARKER_POS).map(Number), Object.keys(MARKERS).map(Number)); // 지도 마커 번호 = map_config 번호
 {
   const svg = robotLayer([
@@ -579,11 +579,10 @@ async function bootApp(search, tag, { login } = {}) {
   assert.match(el("popup").innerHTML, />닫기<\/button>/);
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
-  // 요약 칸: 불꽃 감지가 여러 건이라 목록에서 골라 팝업 (기본 화면도 같음)
+  // 요약 칸: 불꽃 감지가 여러 건이면 모두 팝업으로 한 번에 (기본 화면도 같음)
   await app.click({ kpi: "flame" });
-  assert.equal(el("kpi-pick").hidden, false);
-  await app.click({ pick: el("kpi-pick").innerHTML.match(/data-pick="(\d+)"/)[1] });
   assert.match(el("popup").innerHTML, /불꽃 감지 경보/);
+  assert.match(el("popup").innerHTML, /대기 중인 팝업 \d+건/);
   assert.ok(!el("popup").innerHTML.includes("data-check"));
   await app.click({ popupClose: "1" });
   app.stop();
@@ -597,7 +596,7 @@ async function bootApp(search, tag, { login } = {}) {
   // 로봇 현황 카드 4대
   assert.equal(el("robot-panel").hidden, false);
   assert.equal((el("robot-list").innerHTML.match(/<li /g) || []).length, 4);
-  for (const n of ["MD-1", "MD-2", "MD-3", "MD-4"]) assert.ok(el("robot-list").innerHTML.includes(`>${n}</span>`));
+  for (const n of ["MD-A", "MD-B", "MD-C", "MD-D"]) assert.ok(el("robot-list").innerHTML.includes(`>${n}</span>`));
   // 로봇 카드 맨 아래 프로그램 버전 (가짜 로봇은 "fake")
   assert.equal((el("robot-list").innerHTML.match(/<div class="version">버전 fake<\/div>/g) || []).length, 4);
 
@@ -632,7 +631,7 @@ async function bootApp(search, tag, { login } = {}) {
   assert.match(d, /사진 없음/); // 가짜 로봇은 사진이 없다
   assert.match(d, new RegExp(`data-check="${ob.id}"`));
   assert.match(d, /<dt>사람<\/dt>/);
-  assert.match(d, /<dt>로봇<\/dt><dd>MD-1<\/dd>/);
+  assert.match(d, /<dt>로봇<\/dt><dd>MD-A<\/dd>/);
   assert.match(d, /닫기 \(위 요약 칸이나 최근 경보를 누르면 다시 볼 수 있음\)/);
   await app.click({ popupClose: "1" });
   assert.equal(el("popup").hidden, true);
@@ -651,16 +650,14 @@ async function bootApp(search, tag, { login } = {}) {
   assert.equal(el("popup").hidden, true);
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${floor.id}"`));
 
-  // 같은 종류가 여러 건이면 칸 아래 목록에서 골라 팝업. 오탐으로 해제해도 닫힘
+  // 같은 종류가 여러 건이면 모두 팝업으로 한 번에 (먼저 온 것부터). X로 다음 것, 오탐으로 해제해도 닫힘
   const ob2 = fake.emit("obstacle", "B");
   await tickWait();
   await app.click({ kpi: "obstacle" });
-  assert.equal(el("popup").hidden, true);
-  assert.equal(el("kpi-pick").hidden, false);
-  assert.match(el("kpi-pick").innerHTML, /통로 차단 2건/);
-  assert.match(el("kpi-pick").innerHTML, new RegExp(`data-pick="${ob.id}"`));
-  await app.click({ pick: String(ob2.id) });
-  assert.equal(el("kpi-pick").hidden, true);
+  assert.equal(el("popup").hidden, false);
+  assert.match(el("popup").innerHTML, new RegExp(`data-check="${ob.id}"`));
+  assert.match(el("popup").innerHTML, /대기 중인 팝업 1건/);
+  await app.click({ popupClose: "1" });
   assert.match(el("popup").innerHTML, new RegExp(`data-check="${ob2.id}"`));
   await app.click({ check: String(ob2.id), falseAlarm: "1" });
   await tickWait();
@@ -690,7 +687,7 @@ async function bootApp(search, tag, { login } = {}) {
   // 대기 로봇 C, D는 충전 고리 줄 자리에 (가짜 서버도 dock_phase queue · dock_pos를 보냄)
   assert.equal((el("map .robots").innerHTML.match(/class="robot( robot-dock)?"/g) || []).length, 4);
   assert.equal((el("map .robots").innerHTML.match(/robot-dock/g) || []).length, 2);
-  assert.ok(el("map .robots").innerHTML.includes(">MD-1</text>"));
+  assert.ok(el("map .robots").innerHTML.includes(">MD-A</text>"));
   app.stop();
 }
 
@@ -849,6 +846,88 @@ class FakeAudioContext {
   delete globalThis.AudioContext;
 }
 
+// ---------- 옆 팝업 (넓은 화면 · 실시간 관제 탭) ----------
+// 사진 · 위치 글 · 버튼만 (작은 지도 · 값 없음), 큰 지도에 경보 위치, 뒤 화면을 막지 않음.
+// 기록 탭으로 가면 가운데 팝업 (작은 지도 · 값, 뒤 화면 막음). 위 시험들은 matchMedia가 없어 가운데 팝업
+{
+  globalThis.matchMedia = (q) => ({ matches: q === "(min-width: 901px)" });
+  const app = await bootApp("?fake&admin", "dock");
+  const { el, fake } = app;
+  const bodyClass = new Set();
+  globalThis.document.body = { classList: { toggle: (c, on) => (on ? bodyClass.add(c) : bodyClass.delete(c)) } };
+  el("shell").inert = false; // setInert는 inert가 있는 칸만 바꾼다
+  el("viewer").hidden = true; // index.html처럼 사진 보기는 닫힌 채로 시작
+  await tickWait(550);
+
+  const ob = fake.emit("obstacle", "A");
+  await tickWait();
+  let html = el("popup").innerHTML;
+  assert.equal(el("popup").hidden, false);
+  assert.equal(el("popup").className, "popup-wrap docked");
+  assert.ok(bodyClass.has("popup-docked"), "탭 칸을 넓힘");
+  assert.ok(!/mini-map|<dl class="fields"/.test(html), "옆 팝업은 작은 지도 · 값 없음");
+  assert.match(html, /class="popup-where"/);
+  assert.match(html, /class="popup-actions"/);
+  assert.match(html, new RegExp(`data-check="${ob.id}"`));
+  assert.match(html, /aria-modal="false"/);
+  assert.match(html, /class="popup-x"[^>]*aria-label="닫기"><svg/, "닫기는 X 아이콘");
+  assert.match(el("map .alert-spot").innerHTML, /stroke="#ff4d4d"/, "큰 지도에 경보 위치");
+  assert.equal(el("shell").inert, false, "뒤 화면을 막지 않음");
+
+  // 기록 탭: 가운데 팝업, 큰 지도 표시는 지움
+  await app.click({ tab: "records" });
+  html = el("popup").innerHTML;
+  assert.equal(el("popup").className, "popup-wrap");
+  assert.ok(!bodyClass.has("popup-docked"));
+  assert.match(html, /mini-map/);
+  assert.match(html, /<dl class="fields"/);
+  assert.match(html, /aria-modal="true"/);
+  assert.equal(el("map .alert-spot").innerHTML, "");
+  assert.equal(el("shell").inert, true, "가운데 팝업은 뒤 화면을 막음");
+
+  // 실시간 관제로 돌아오면 다시 옆 팝업. 닫으면 표시도 같이 지움
+  await app.click({ tab: "live" });
+  assert.equal(el("popup").className, "popup-wrap docked");
+  assert.equal(el("shell").inert, false);
+  await app.click({ popupClose: "1" });
+  assert.equal(el("popup").hidden, true);
+  assert.equal(el("popup").className, "popup-wrap");
+  assert.ok(!bodyClass.has("popup-docked"));
+  assert.equal(el("map .alert-spot").innerHTML, "");
+
+  // 위치 글은 마커 번호와 로봇만 (구역 · 자리 이름 없음)
+  fake.emit("obstacle", "B");
+  await tickWait();
+  html = el("popup").innerHTML;
+  assert.match(html, /<span class="where-main">마커 \d+<\/span> <span class="where-robot">MD-B<\/span>/);
+  assert.ok(!/ 앞<| 옆<|갈림길|출입구/.test(html), "자리 이름 없음");
+
+  // -: 대기 중인 팝업까지 모두 닫는다. 경보는 열린 채, 새 경보는 다시 뜸
+  fake.emit("floor_object", "C");
+  await tickWait();
+  assert.ok(el("popup").innerHTML.includes('<span class="queue-count">대기 1건</span>'), "옆 팝업은 짧게");
+  assert.match(el("popup").innerHTML, /class="popup-x popup-min" data-popup-min="1" aria-label="팝업 모두 닫기"/);
+  await app.click({ popupMin: "1" });
+  assert.equal(el("popup").hidden, true);
+  assert.ok(!bodyClass.has("popup-docked"));
+  assert.equal(el("map .alert-spot").innerHTML, "");
+  fake.emit("obstacle", "D");
+  await tickWait();
+  assert.equal(el("popup").hidden, false, "새 경보는 다시 뜸");
+  await app.click({ popupMin: "1" });
+
+  // 좁은 화면이면 실시간 관제 탭이어도 가운데 팝업
+  globalThis.matchMedia = () => ({ matches: false });
+  fake.emit("floor_object", "B");
+  await tickWait();
+  assert.equal(el("popup").hidden, false);
+  assert.equal(el("popup").className, "popup-wrap");
+  assert.match(el("popup").innerHTML, /mini-map/);
+
+  app.stop();
+  delete globalThis.matchMedia;
+}
+
 // ---------- 9) 관리자 화면: 대피 해제, 경보 이력 ----------
 {
   const app = await bootApp("?fake&admin", "evac");
@@ -1000,7 +1079,7 @@ class FakeAudioContext {
   // 카드 진단 정보에 응답 시간, 느리면 주황 줄과 문구
   fake.healthBad("A", "slow");
   await tickWait();
-  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-A<"));
   assert.match(card, /health-bad/);
   assert.match(card, /서버 응답 느림 \(왕복 650ms\)/);
   assert.match(card, /<span class="over">서버 왕복 650ms<\/span>/);
@@ -1305,13 +1384,13 @@ class FakeAudioContext {
   assert.match(robotStop({ status: "idle", marker: 1, hold: "battery" }).reason, /^배터리 부족으로 정지/);
 
   // 지도: 멈춘 로봇은 주황 테두리
-  assert.ok(robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: true }]).includes("#ff9f1a"));
+  assert.ok(robotLayer([{ name: "MD-A", marker: 7, online: true, stopped: true }]).includes("#ff9f1a"));
   // 도크 줄에 선 로봇은 충전 고리 위에 줄 순서대로 (1번째가 남동쪽 모서리)
-  const dockSvg = robotLayer([{ name: "MD-2", marker: 15, online: true, dock: "queue", dockPos: 2 },
-    { name: "MD-1", marker: 15, online: true, dock: "queue", dockPos: 1 }]);
+  const dockSvg = robotLayer([{ name: "MD-B", marker: 15, online: true, dock: "queue", dockPos: 2 },
+    { name: "MD-A", marker: 15, online: true, dock: "queue", dockPos: 1 }]);
   assert.equal((dockSvg.match(/robot-dock/g) ?? []).length, 2);
-  assert.ok(dockSvg.indexOf("MD-1") < dockSvg.indexOf("MD-2") && dockSvg.includes('x="1290" y="1499"'));
-  assert.ok(!robotLayer([{ name: "MD-1", marker: 7, online: true, stopped: false }]).includes("#ff9f1a"));
+  assert.ok(dockSvg.indexOf("MD-A") < dockSvg.indexOf("MD-B") && dockSvg.includes('x="1290" y="1499"'));
+  assert.ok(!robotLayer([{ name: "MD-A", marker: 7, online: true, stopped: false }]).includes("#ff9f1a"));
 
   // 화면: 로봇 카드 "멈춤" + 현장 확인 필요, hold가 오면 이유. 안전 현황은 그대로
   const app = await bootApp("?fake&admin", "halt");
@@ -1321,7 +1400,7 @@ class FakeAudioContext {
   fake.robots.A.marker = 7;
   fake.halt("A");
   await tickWait();
-  const card = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  const card = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-A<"));
   assert.match(card(), /class="ok stopped"/);
   assert.match(card(), /<span class="state">멈춤<\/span>/);
   assert.match(card(), /현장 확인 필요/);
@@ -1337,7 +1416,7 @@ class FakeAudioContext {
 
   // 충전 스테이션에 있어도 hold가 있으면 멈춤 (서버가 자동 출발시키지 않음), 요약 줄은 "확인 필요"로
   const kpiN = (label) => Number(el("kpis").innerHTML.match(new RegExp(`<span class="kpi-label">${label}</span><b>(\\d+)</b>`))[1]);
-  const cardD = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-4<"));
+  const cardD = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-D<"));
   const dockBefore = kpiN("충전 스테이션");
   const checkBefore = kpiN("확인 필요");
   fake.halt("D", "stop");
@@ -1368,7 +1447,7 @@ class FakeAudioContext {
   fake.robots.B.marker = 7;
   fake.halt("B", "wait");
   await tickWait();
-  const cardB = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-2<"));
+  const cardB = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-B<"));
   assert.match(cardB, /class="state">서버 대기</);
   assert.match(cardB, /길이 비면 서버가 다시 출발시킴/);
   assert.ok(!cardB.includes("data-resume") && !cardB.includes("stopped") && !cardB.includes("멈춤"));
@@ -1448,7 +1527,7 @@ class FakeAudioContext {
 
   const app = await bootApp("?fake&admin", "marker-alert");
   const { el, fake } = app;
-  const card = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-1<"));
+  const card = () => el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-A<"));
   fake.robots.A.marker = 6;
   fake.noMarker("A", 21);
   await tickWait();
@@ -1534,25 +1613,25 @@ class FakeAudioContext {
   const app = await bootApp("?fake&admin", "dock-v5");
   const { el, fake } = app;
   const card = (n) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>MD-${n}<`));
-  assert.match(card(3), /충전 스테이션 1번째/);
-  assert.match(card(4), /충전 스테이션 2번째/);
+  assert.match(card("C"), /충전 스테이션 1번째/);
+  assert.match(card("D"), /충전 스테이션 2번째/);
   fake.dock("A", "out");
   fake.dock("B", "in");
   await tickWait();
-  assert.match(card(1), /충전 스테이션에서 나가는 중/);
-  assert.match(card(2), /충전 스테이션으로 들어가는 중/);
+  assert.match(card("A"), /충전 스테이션에서 나가는 중/);
+  assert.match(card("B"), /충전 스테이션으로 들어가는 중/);
   // 들어온 B는 줄 맨 뒤 (3번째). 지도에서는 줄 자리 3번 (990, 1539)
   fake.dock("B", "queue");
   await tickWait();
-  assert.match(card(2), /충전 스테이션 3번째/);
+  assert.match(card("B"), /충전 스테이션 3번째/);
   const svg = el("map .robots").innerHTML;
   assert.equal((svg.match(/robot-dock/g) || []).length, 3);
-  assert.ok(svg.includes('x="990" y="1548"') && svg.indexOf(">MD-2<") > svg.indexOf(">MD-4<"), "줄 순서대로 자리");
+  assert.ok(svg.includes('x="990" y="1548"') && svg.indexOf(">MD-B<") > svg.indexOf(">MD-D<"), "줄 순서대로 자리");
   // 맨 앞 C가 나가면 D가 1번째, B가 2번째
   fake.dock("C", "out");
   await tickWait();
-  assert.match(card(4), /충전 스테이션 1번째/);
-  assert.match(card(2), /충전 스테이션 2번째/);
+  assert.match(card("D"), /충전 스테이션 1번째/);
+  assert.match(card("B"), /충전 스테이션 2번째/);
   app.stop();
 }
 
@@ -1577,9 +1656,9 @@ class FakeAudioContext {
   assert.equal(fake.halted, true);
   assert.equal(el("halt-banner").hidden, false);
   assert.match(el("fleet-stop").innerHTML, /전체 정지 중.*data-fleet-stop="off">전체 정지 풀기/s);
-  for (const n of [1, 2, 3, 4]) assert.match(card(n), /관리자 정지/);
-  assert.match(card(1), /전체 정지 중이라 다시 출발할 수 없음/);
-  assert.ok(!card(1).includes("data-resume"), "켜져 있는 동안은 다시 출발 버튼 없음 (서버가 409)");
+  for (const n of ["A", "B", "C", "D"]) assert.match(card(n), /관리자 정지/);
+  assert.match(card("A"), /전체 정지 중이라 다시 출발할 수 없음/);
+  assert.ok(!card("A").includes("data-resume"), "켜져 있는 동안은 다시 출발 버튼 없음 (서버가 409)");
   // 다시 붙어도 서버 첫 묶음의 halt로 그대로
   fake.drop();
   await tickWait(2100);
@@ -1596,7 +1675,7 @@ class FakeAudioContext {
   await tickWait();
   assert.equal(fake.halted, false);
   assert.equal(el("halt-banner").hidden, true);
-  assert.match(card(1), /data-resume="A">다시 출발/);
+  assert.match(card("A"), /data-resume="A">다시 출발/);
   // 못 보내면 까닭 (가짜 서버 잠금: 비밀번호가 틀린 것처럼 401)
   fake.adminPassword = "nope";
   await app.click({ fleetStop: "on" });
@@ -1651,7 +1730,7 @@ class FakeAudioContext {
   await tickWait();
   assert.match(el("helmet").innerHTML, /<b>오늘 1건<\/b>/);
   assert.match(el("helmet").innerHTML, /마커 7 1건/);
-  assert.match(el("helmet").innerHTML, />MD-1</);
+  assert.match(el("helmet").innerHTML, />MD-A</);
   assert.match(el("helmet").innerHTML, new RegExp(`data-alert="${hm.id}"`));
   assert.match(el("helmet").innerHTML, /<span class="helmet-photo">사진<\/span>/);
   assert.ok(!el("alerts").innerHTML.includes(`data-alert="${hm.id}"`));
@@ -1754,22 +1833,22 @@ class FakeAudioContext {
   await tickWait(550);
   await app.click({ sound: "1" });
   const card = (label) => el("robot-list").innerHTML.split("<li").find((x) => x.includes(`>${label}<`));
-  assert.match(card("MD-1"), /Pi <span>46\.9°C<\/span> · <span>CPU 23%<\/span> · <span>메모리 41%<\/span>/);
-  assert.match(card("MD-1"), /아직 없음:<\/span> <span>AI 모델<\/span><\/div>/);
-  assert.match(card("MD-1"), /<a href="http:\/\/127\.0\.0\.1:8080" target="_blank" rel="noopener noreferrer">디버그 화면<\/a>/);
-  assert.ok(!card("MD-1").includes("바닥 비전 화면"));
-  assert.ok(!card("MD-1").includes("health-bad"));
+  assert.match(card("MD-A"), /Pi <span>46\.9°C<\/span> · <span>CPU 23%<\/span> · <span>메모리 41%<\/span>/);
+  assert.match(card("MD-A"), /아직 없음:<\/span> <span>AI 모델<\/span><\/div>/);
+  assert.match(card("MD-A"), /<a href="http:\/\/127\.0\.0\.1:8080" target="_blank" rel="noopener noreferrer">디버그 화면<\/a>/);
+  assert.ok(!card("MD-A").includes("바닥 비전 화면"));
+  assert.ok(!card("MD-A").includes("health-bad"));
   beeps = 0;
   fake.healthBad("A", "cam");
   await tickWait();
-  assert.match(card("MD-1"), /class="ok health-bad"/);
-  assert.match(card("MD-1"), /<div class="place">[^<]*<\/div><div class="health-problem">카메라 영상 끊김<\/div>/, "문제 문구는 위치 바로 아래");
+  assert.match(card("MD-A"), /class="ok health-bad"/);
+  assert.match(card("MD-A"), /<div class="place">[^<]*<\/div><div class="health-problem">카메라 영상 끊김<\/div>/, "문제 문구는 위치 바로 아래");
   assert.equal(beeps, 0, "로봇 상태 문제는 소리 없음");
   assert.equal(el("popup").hidden, true, "팝업 없음");
   fake.healthOk("A");
   await tickWait();
-  assert.ok(!card("MD-1").includes("health-bad"));
-  assert.ok(!card("MD-1").includes("카메라 영상 끊김"));
+  assert.ok(!card("MD-A").includes("health-bad"));
+  assert.ok(!card("MD-A").includes("카메라 영상 끊김"));
   app.stop();
 
   // 기본 화면에는 로봇 카드가 없으니 상태도 없음
@@ -1848,7 +1927,7 @@ class FakeAudioContext {
   // 해제한(오탐) 불꽃 감지를 경보 이력에서 열면 화재 확정 버튼 없음
   await app.click({ check: String(fl3.id), falseAlarm: "1" });
   await tickWait();
-  await app.click({ pick: String(fl3.id) });
+  await app.click({ alert: String(fl3.id) });
   assert.match(el("popup").innerHTML, /불꽃 감지/);
   assert.ok(!el("popup").innerHTML.includes("data-fire="), "해제한 경보에는 화재 확정 버튼 없음");
   app.stop();
@@ -1861,8 +1940,8 @@ class FakeAudioContext {
   apply(st, { kind: "link_alert", robot: "B", marker: 3, stop_marker: 1, online: false, active: true }, 1000);
   apply(st, { kind: "link_alert", robot: "A", marker: 9, stop_marker: null, online: false, active: true }, 2000);
   assert.deepEqual(linkAlertList(st).map((a) => a.robot), ["B", "A"], "먼저 온 것부터");
-  assert.equal(linkAlertText(linkAlertList(st)[0]), "MD-2 연결 끊김, 마커 1로 가 주세요");
-  assert.equal(linkAlertText(linkAlertList(st)[1]), "MD-1 연결 끊김, 마커 9로 가 주세요", "멈출 마커를 모르면 마지막 마커");
+  assert.equal(linkAlertText(linkAlertList(st)[0]), "MD-B 연결 끊김, 마커 1로 가 주세요");
+  assert.equal(linkAlertText(linkAlertList(st)[1]), "MD-A 연결 끊김, 마커 9로 가 주세요", "멈출 마커를 모르면 마지막 마커");
   apply(st, { kind: "link_alert", robot: "B", marker: 3, stop_marker: 1, online: true, active: false }, 3000);
   assert.deepEqual(linkAlertList(st).map((a) => a.robot), ["A"], "active false면 내림");
   apply(st, { kind: "state", robot: "A", status: "idle", marker: 9, hold: "server" }, 3500);
@@ -1891,14 +1970,14 @@ class FakeAudioContext {
   fake.linkLost("B", 1);
   await tickWait();
   assert.equal(el("link-alerts").hidden, false);
-  assert.match(el("link-alerts").innerHTML, /사람 호출<\/b> MD-2 연결 끊김, 마커 1로 가 주세요/);
+  assert.match(el("link-alerts").innerHTML, /사람 호출<\/b> MD-B 연결 끊김, 마커 1로 가 주세요/);
   assert.match(el("link-alerts").innerHTML, /마지막으로 본 마커 3/);
   assert.equal(beeps, 2, "사람 호출 경보음 2번");
   fake._push(fake.linkAlerts.B);
   await tickWait();
   assert.equal(beeps, 2, "같은 사람 호출이 다시 와도 안 울림");
   // 서버는 사람 호출 때 state를 다시 보내지 않으므로(call_human은 끊기기 전 값 false) 카드는 link_alert로 판단
-  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-2<"));
+  const card = el("robot-list").innerHTML.split("<li").find((x) => x.includes(">MD-B<"));
   assert.match(card, /사람 호출 중/);
   assert.match(card, /서버 연결 끊김으로 정지/);
   fake.linkBack("B");
@@ -1927,7 +2006,7 @@ class FakeAudioContext {
   const app2 = await bootApp("?fake", "link-basic");
   app2.fake.linkLost("C", 12);
   await tickWait();
-  assert.match(app2.el("link-alerts").innerHTML, /MD-3 연결 끊김, 마커 12로 가 주세요/);
+  assert.match(app2.el("link-alerts").innerHTML, /MD-C 연결 끊김, 마커 12로 가 주세요/);
   app2.stop();
 }
 
