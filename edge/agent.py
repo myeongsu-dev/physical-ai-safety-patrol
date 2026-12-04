@@ -380,7 +380,9 @@ class Agent:
             t["gone"] = True
             log.info("갈림길 %s 돌기: 원래 선 빠짐 (x=%.0f%s, %s°)", t["name"], x, " 갈아탐" if jump else "", deg)
         # 도크에서 나가는 15의 꺾기: 덜 돈 채 가운데 온 선은 도크 사각형 선이라 안 받음 (yaw 없으면 안 봄)
-        early = self.dock_phase == "out" and turned is not None and turned < config.DOCK_OUT_MIN_DEG
+        min_deg = (config.DOCK_OUT_MIN_DEG if self.dock_phase == "out"
+                   else 0.0 if _marker_id(self.marker) in config.TURN_MIN_SKIP else config.TURN_MIN_DEG)   # E4
+        early = turned is not None and turned < min_deg
         if t["gone"] and x >= 0 and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF and not early and not far_only:
             if t["cs"] is None:
                 t["cs"] = now
@@ -665,6 +667,9 @@ class Agent:
                 self.role = role
             self.laps_done = 0
             self.wait_start = bool(self.start_marker)
+            if config.PATROL_FROM_DOCK:   # E5: 새 출발은 늘 도크에서. 예전 마커 · 할 일 기억을 버림
+                self.dock_phase, self.dock_until, self.resume_to, self.target = "queue", None, None, None
+                log.info("새 출발: 도크에서 나감 (지난 마커 %s 잊음)", self.marker)
             self._start("patrol", target=None)
         elif cmd == "stop":
             if self.status in MOVING:

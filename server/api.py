@@ -357,6 +357,7 @@ class Server:
         """사람이 출발시킬 때(/fleet/start · /robots/…/patrol · /cmd resume)와 대피 해제 뒤.
         자동 출발과 같은 규칙: 도크의 로봇은 줄 맨 앞이고 도크 길이 비었을 때만, 현장 로봇은 다음 마커를 예약할 수
         있을 때만 보낸다. 안 되면 아무것도 안 보내고 ValueError(이유). 보낸 [(토픽, 메시지)]를 돌려준다"""
+        explicit_role = role is not None   # E5: 사람이 역할을 정해 출발시킴 (대피 해제 · resume은 아님)
         if self.halted:
             raise ValueError("전체 정지 중 (POST /fleet/stop {\"on\": false}로 풀어야 출발)")
         if self.mode != "normal":
@@ -364,9 +365,10 @@ class Server:
         if not self.fleet.online(robot):
             raise ValueError(f"{robot} 로봇이 연결돼 있지 않음")
         role = role or self.fleet.role_of(robot) or self.fleet.robots[robot].get("role")
-        if not self.fleet.in_field(robot):                     # 도크에서 나감
+        from_dock = explicit_role and os.getenv("DEPART_FROM_DOCK", "1") != "0"   # E5: 사람 출발은 늘 도크에서 (예전 마커 기억 무시)
+        if from_dock or not self.fleet.in_field(robot):        # 도크에서 나감
             line = self.fleet.dock_line()
-            if line and line[0] != robot:
+            if line and line[0] != robot and (robot in line or not from_dock):
                 raise ValueError(f"도크 줄 맨 앞({line[0]})만 나갈 수 있음")
             lane = self.traffic.lanes.get(traffic_mod.DOCK_LANE)
             in_way = [r for r in self.fleet.robots if r != robot and self.traffic.in_dock_way(r)]

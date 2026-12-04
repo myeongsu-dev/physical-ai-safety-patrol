@@ -7,6 +7,7 @@ from common import protocol
 from edge import config
 from edge.agent import Agent
 from edge.camera import SOI, EOI, Frame, split_jpegs
+config.PATROL_FROM_DOCK = 0   # E5: 기존 시험은 현장에서 patrol을 받는 경우도 다루므로 예전 동작으로
 from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_order_problems, filter_conf,
                          find_model, has_person, no_helmet)
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
@@ -807,6 +808,7 @@ def check_web(spool):
 def check_turn(spool):
     """갈림길: 역할 · 지난 마커 · 지금 마커로 방향을 정하고, left · right면 조금 더 걷고 M으로 돈 뒤
     원래 선이 빠지고 새 선이 가운데에 머물면 F (line을 받을 때). 모서리 · 같은 방향 M 다시 · 최대 각도 · 서서 읽은 마커"""
+    config.TURN_MIN_DEG = 0.0   # E4: 아래 시험은 yaw를 돌리지 않으므로 최소 각도를 끔
     ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
