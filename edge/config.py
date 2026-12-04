@@ -93,6 +93,7 @@ TURN_JUMP = _get("TURN_JUMP", 40, float)            # 돌기 중 선 x가 이만
 TURN_JUMP_DEG = _get("TURN_JUMP_DEG", 8, float)      # 이만큼 돈 뒤에만 TURN_JUMP를 봄 (yaw 없으면 바로)
 TURN_MIN_DEG = _get("TURN_MIN_DEG", 0.0, float)   # 5회차: 45면 모서리 진짜 선(12~42도)을 버림, 기본 끔   # E4: 갈림길 돌기에서 이만큼 돌기 전에는 새 선을 안 받음 (0이면 끔)
 TURN_MIN_SKIP = {int(m) for m in str(_get("TURN_MIN_SKIP", "6")).replace(" ", "").split(",") if m}   # E4: 새 선이 일찍 보이는 갈림길 (B 6은 10~36°)
+TURN_FAR_HOLD_S = _get("TURN_FAR_HOLD_S", 1.0, float)   # E16: 위 구역에만 보인 선도 가운데에 이만큼 머물면 받음
 TURN_GONE_DEG = _get("TURN_GONE_DEG", 10.0, float)   # K4: 원래 선 빠짐은 2번 연속이거나 이만큼 돈 뒤에만
 M_ACK_S = _get("M_ACK_S", 0.5, float)   # K3: M(돌기)에 보드 ok가 이 안에 없으면 다시 보냄
 M_RETRY = _get("M_RETRY", 2, int)       # K3: 다시 보내는 최대 횟수, 넘으면 안전 정지

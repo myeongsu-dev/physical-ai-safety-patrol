@@ -1099,6 +1099,23 @@ def check_k(spool):
         ag5.board.values["brl"] = 10.0
         run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
         assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
+        # E16: 위 구역에만 보인 선이 가운데에 TURN_FAR_HOLD_S 넘게 있으면 받음 (짧으면 안 받음)
+        ag8, dog8, clock8, _, _ = make(spool / "e16")
+        run(ag8, clock8, 0.5)
+        ag8.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag8, clock8, 0.5)
+        for m in (15, 12, 7):
+            dog8.inject("E", 1, "color", m)
+            run(ag8, clock8, 0.1)
+        run(ag8, clock8, config.TURN_APPROACH_S + 0.3)
+        assert ag8.turn is not None and ag8.turn["yaw0"] is not None
+        dog8.line, dog8.near, dog8.mid, dog8.far = -1.0, -1.0, -1.0, -1.0
+        run(ag8, clock8, 0.5)
+        dog8.line, dog8.far = 79.0, 79.0
+        run(ag8, clock8, config.TURN_FAR_HOLD_S * 0.5)
+        assert ag8.turn is not None
+        run(ag8, clock8, config.TURN_FAR_HOLD_S + config.TURN_LINE_HOLD_S + 0.2)
+        assert ag8.turn is None
         # E13: 켜진 뒤 출발 명령을 안 받은 로봇은 보이는 마커를 위치로 안 받음
         ag7, dog7, clock7, _, _ = make(spool / "e13")
         run(ag7, clock7, 0.5)

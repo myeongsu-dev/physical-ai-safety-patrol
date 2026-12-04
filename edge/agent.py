@@ -430,6 +430,12 @@ class Agent:
         # 가운데 구역도 비었는지 봐야 함: 세로로 곧은 새 선은 가운데 · 위 x가 같아 x == far만으로는 버려짐. mid 없는 보드(1.30 전)는 -1이라 예전 판정
         far_only = (isinstance(near, float) and near < 0 and x >= 0 and x == far
                     and not (isinstance(mid, float) and mid >= 0))
+        if far_only and abs(x - LINE_CENTER) <= config.TURN_LINE_HALF:   # E16: 먼 선이 오래 가운데면 진짜 선
+            t["fs"] = t.get("fs") or now
+            if now - t["fs"] >= config.TURN_FAR_HOLD_S:
+                far_only = False
+        else:
+            t["fs"] = None
         if now - t["tl"] >= 0.2:
             t["tl"] = now
             log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
