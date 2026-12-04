@@ -303,6 +303,11 @@ class Agent:
             log.warning("마커 15 (전 %s): 12가 아닌 곳에서 읽음 → 잘못 읽은 것으로 보고 무시", prev)
             self.marker, self.prev_marker = self.prev_marker, self.pp_marker
             return
+        if (cur == route.map_config.DOCK_MARKER and prev is None and config.START_ON15_S > 0
+                and self.clock() - getattr(self, "started_at", -1e9) <= config.START_ON15_S):   # E28
+            log.info("마커 15: 출발 직후라 이미 15 위에 서 있는 것으로 봄 → 꺾지 않고 줄기로")
+            self.dock_phase = None
+            return
         if cur is not None and cur == route.map_config.DOCK_MARKER:
             # 도크 출입구: 역할과 상관없이 사각형 ↔ 줄기로 꺾음 (.env DOCK_TURN이 있으면 그 값)
             way = config.DOCK_TURN if config.DOCK_TURN in ("left", "right") else route.turn_at(role, prev, cur)
@@ -893,6 +898,7 @@ class Agent:
         self.solo, self.turn = None, None
         self.dock_moved = 0.0   # 도크 출입 시간 상한은 출발(다시 출발)할 때마다 새로
         self.status, self.target, self.resume_to = status, target, None
+        self.started_at = self.clock()   # E28
         self.blocked, self.hold, self.near, self.line_lost_since = None, None, 0, None
         saved, self.saved_turn = self.saved_turn, None
         self._move(force=True)

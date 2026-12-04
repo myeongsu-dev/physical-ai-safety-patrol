@@ -8,6 +8,7 @@ from edge import config
 from edge.agent import Agent
 from edge.camera import SOI, EOI, Frame, split_jpegs
 config.PATROL_FROM_DOCK = 0   # E5: 기존 시험은 현장에서 patrol을 받는 경우도 다루므로 예전 동작으로
+config.START_ON15_S = 0.0   # E28: 기존 시험은 출발 직후 15를 읽는 경우가 많음
 config.MARKER_GONE_TURN = 0   # E18: 기존 시험은 '처음 본 뒤 TURN_APPROACH_S' 기준
 from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_order_problems, filter_conf,
                          find_model, has_person, no_helmet)

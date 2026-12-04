@@ -103,6 +103,7 @@ TURN_GONE_DEG = _get("TURN_GONE_DEG", 10.0, float)   # K4: 원래 선 빠짐은 
 M_ACK_S = _get("M_ACK_S", 0.5, float)   # K3: M(돌기)에 보드 ok가 이 안에 없으면 다시 보냄
 M_RETRY = _get("M_RETRY", 2, int)       # K3: 다시 보내는 최대 횟수, 넘으면 안전 정지
 OFF_ROUTE_CONFIRM = _get("OFF_ROUTE_CONFIRM", 2, int)   # K5: 동선에 없는 마커는 이만큼 연속일 때만 멈춤
+START_ON15_S = _get("START_ON15_S", 1.5, float)   # E28: 출발 뒤 이 안에 읽은 15는 이미 그 위에 서 있는 것 (꺾지 않음)
 DOCK_STRAIGHT_MS = _get("DOCK_STRAIGHT_MS", 1200, int)   # E24: 15 넘김 뒤 정면으로 곧장 걷는 시간 (0이면 바로 F)
 DOCK_OUT_YAW_MAX = _get("DOCK_OUT_YAW_MAX", 70.0, float)   # E21: 먼 줄기가 가운데에 안 와도 이만큼 돌면 넘김
 DOCK_FAR_HALF = _get("DOCK_FAR_HALF", 25.0, float)   # E21: 먼 곳 줄기 선이 가운데 ± 이 안이면 정면
