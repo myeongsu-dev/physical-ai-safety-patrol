@@ -354,6 +354,7 @@ def check_agent(spool):
 
     # 안전모: 맨머리 5장 중 3장 → helmet 보고 1번 (쿨다운)
     ag, dog, clock, events, _ = make(spool, model=Det1([Det("person", 0.9, ()), Det("head", 0.8, ())]))
+    ag.dispatched = True   # E23: 감지 시험은 출발한 로봇으로
     run(ag, clock, 2.0)
     assert [e[0] for e in events] == ["helmet"] and events[0][2]["conf"] == 0.8
     assert ("A", config.VOICE_HELMET, config.VOICE_VOLUME) in dog.sent
@@ -372,6 +373,7 @@ def check_agent(spool):
 
     # 불꽃: 5장 중 3장 fire → flame 보고 1번 (쿨다운), 같은 장으로 안전모 판정도 함
     ag, dog, clock, events, _ = make(spool, model=Det1([Det("fire", 0.77, ()), Det("head", 0.9, ())]))
+    ag.dispatched = True   # E23: 감지 시험은 출발한 로봇으로
     run(ag, clock, 2.0)
     assert sorted(e[0] for e in events) == ["flame", "helmet"], events
     assert [e[2]["conf"] for e in events if e[0] == "flame"] == [0.77]
@@ -782,6 +784,7 @@ def check_web(spool):
     from edge.webview import WebView, collect, SysStats
 
     ag, dog, clock, events, states = make(spool, model=Det1([Det("head", 0.8, (1, 2, 30, 40))]))
+    ag.dispatched = True   # E23
     run(ag, clock, 0.3)
     assert ag.last_dets["dets"] == [{"cls": "head", "conf": 0.8, "box": [1, 2, 30, 40]}]
     s = collect(ag, SysStats(), None)
@@ -1237,6 +1240,7 @@ def check_latency(spool):
     from edge.dog_link import DGap
 
     ag, dog, clock, events, states = make(spool, model=Det1([]))
+    ag.dispatched = True   # E23
     ag.model.ms = 41.27
     st = ag.state()
     assert st["alive_ts_ms"] is None and st["alive_hold_ms"] is None and st["health"]["board"]["ack_ms"] is None

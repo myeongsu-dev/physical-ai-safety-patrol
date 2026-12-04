@@ -1028,6 +1028,8 @@ class Agent:
             return
         if self.status == "guide":
             return
+        if not getattr(self, "dispatched", True) and self.status not in MOVING:   # E23: 도크 대기 중엔 감지 안 함
+            return
         dets = self.model(frame.image)   # 통합 모델: 한 장에 한 번 추론하고 결과를 나눠 씀
         self._keep_dets(frame, dets)
         hit, c = fire(dets)
