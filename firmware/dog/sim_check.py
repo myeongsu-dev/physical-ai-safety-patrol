@@ -232,11 +232,37 @@ fresh(); run(60, 60)
 dt.gyro["yaw"] = 0.0
 for _ in range(40):
     follow(-1, -1)
-dt.gyro["yaw"] = dt.SEARCH_MAX_DEG + 5.0; sent.clear(); follow(-1, -1)  # SEARCH_MAX_DEG 넘게 돌아도 못 찾으면 멈추고 E lost
+# 양쪽 찾기 (리뷰 F13): 찾는 쪽(왼쪽)으로 SEARCH_FIRST_DEG 돌아도 없으면 반대로 돌며 search를 다시 알리고,
+# 출발 방향 오른쪽 SEARCH_BACK_DEG까지 봐도 없으면 멈추고 E lost
+dt.gyro["yaw"] = 60.0; sent.clear(); m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE) and dt.st["mode"] == "follow" and not any("|lost|" in x for x in sent), (m, sent)
+dt.gyro["yaw"] = dt.SEARCH_FIRST_DEG + 5.0; sent.clear(); m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE) and any("|search|-1|" in x for x in sent) and dt.st["mode"] == "follow", (m, sent)
+dt.gyro["yaw"] = 0.0; assert follow(-1, -1) == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE)          # 출발 방향을 지나 오른쪽으로
+dt.gyro["yaw"] = -40.0; follow(-1, 150, 150); assert dt.st["search"] is None    # 오른쪽에 보이는 선은 이제 받음
+fresh(); run(60, 60)
+for _ in range(15):
+    follow(-1, -1)
+dt.gyro["yaw"] = dt.SEARCH_FIRST_DEG + 5.0; follow(-1, -1)
+dt.gyro["yaw"] = -dt.SEARCH_BACK_DEG + 5.0; sent.clear(); follow(-1, -1); assert dt.st["mode"] == "follow"
+dt.gyro["yaw"] = -dt.SEARCH_BACK_DEG - 5.0; sent.clear(); follow(-1, -1)
 assert dt.st["mode"] is None and moves[-1] == (0, 0) and any("|lost|" in x for x in sent), sent
+fresh(); run(60, 60); dt.gyro["yaw"] = 0.0                                                    # 자이로가 있으면 시간으로는 안 바꿈
+for _ in range(dt.SEARCH_FIRST_MS // 20 + 5):
+    m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
+bias, dt.gyro["bias"] = dt.gyro["bias"], None                                                 # 자이로가 없으면 시간으로 반대쪽 · 끝
+fresh(); run(60, 60)
+for _ in range(dt.SEARCH_FIRST_MS // 20 + 5):
+    m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m
+for _ in range((dt.SEARCH_MS - dt.SEARCH_FIRST_MS) // 20):
+    follow(-1, -1)
+assert dt.st["mode"] is None and moves[-1] == (0, 0)
+dt.gyro["bias"] = bias
 # 앞 HIDDEN_CM 안에 무엇이 있어 선이 가려지면 돌며 찾지 않고 서서 기다림, 비키면 그때 찾음 (출발 때 앞 로봇)
 old_sonar = sonar_cm[0]
-fresh(); run(60, 60); sonar_cm[0] = 20.0
+fresh(); run(60, 60); sonar_cm[0] = 12.0
 for _ in range(15):
     m = follow(-1, -1)
 assert m == (0, 0) and dt.st["search"] is None and dt.st["mode"] == "follow", m
@@ -277,6 +303,48 @@ fresh(); assert rrun() == (50, 0)                                               
 fresh(); assert rrun(phi=20)[1] < 0 and rrun(a=1.5)[1] < 0                            # 선이 오른쪽으로 감 · 오른쪽에 있음: 오른쪽
 fresh(); assert rrun(phi=-20)[1] > 0
 fresh(40); assert rrun(phi=45) == (30, -40)                                           # 너무 급함: 보폭 30 · 조향 40으로 오른쪽
+# 제자리 돌기에서 나오는 것은 짧은 평균(PIVOT_WIN_MS)으로 (리뷰 F12): 급한 곡선(70°)이 끝나면 0.25초 안에 나오고,
+# 나올 때 한 걸음 기록을 지워 지난 곡선 값으로 꺾지 않음 (예전 0.7초 평균이면 약 0.5초 더 돌았음)
+fresh(40); assert rrun(phi=70) == (30, -40) and dt.st["pivot"]
+k = 0
+while rfollow() == (30, -40):
+    k += 1
+    assert k < 50
+assert k * 20 <= 250, k * 20
+assert not dt.st["pivot"] and moves[-1][1] == 0 and len(dt.st["win"]) == 1, (moves[-1], dt.st["win"])
+assert rfollow() == (50, 0)                                                           # 곧으면 보폭도 그대로
+fresh(40); rrun(phi=-15, n=20); k = 0                                                 # 들어가는 것도 짧은 평균: 0.2초 안
+while rfollow(phi=-70) != (30, 40):
+    k += 1
+    assert k < 50
+assert k * 20 <= 200, k * 20
+# 보폭 줄이기에 히스테리시스 (리뷰 F15): 최대의 0.5를 넘으면 30, 0.35 밑으로 내려가야 50
+fresh(40)
+assert rrun(phi=-15)[0] == 50 and rrun(phi=-23)[0] == 50                              # 사이 값: 들어가지 않음
+assert rrun(phi=-30)[0] == dt.SLOW_STRIDE and rrun(phi=-23)[0] == dt.SLOW_STRIDE       # 사이 값: 나오지 않음
+assert rrun(phi=-15)[0] == 50
+# 0xB2 읽기가 실패한 반복은 건너뜀 (리뷰 F18): 예전 방식(0xB0) 값을 섞지 않고 조향 · 한 걸음 기록 그대로,
+# ROWS_FAIL_SKIP번 넘게 이어지면 선 놓침으로 찾기
+fresh(40); m0 = rrun(phi=20, n=20); w0 = list(dt.st["win"]); n0 = len(moves)
+real_rf = Cam.iic.readfrom
+def fail_b2(addr, n):
+    Cam.reads.append(Cam.iic.reg[1][0])
+    if Cam.iic.reg[1][0] == 0xB2:
+        raise OSError("i2c")
+    return real_rf(addr, n)
+Cam.iic.readfrom = staticmethod(fail_b2); Cam.reads.clear()
+clock[0] += 20; dt.tick_motion()
+assert len(moves) == n0 and dt.st["win"] == w0 and 0xB0 not in Cam.reads and dt.st["search"] is None, (moves[n0:], Cam.reads)
+Cam.iic.readfrom = staticmethod(lambda addr, n: bytes(16) if Cam.iic.reg[1][0] == 0xB2 else real_rf(addr, n))   # 첫 바이트가 안 맞아도 실패
+clock[0] += 20; dt.tick_motion(); assert len(moves) == n0 and dt.st["rs_fail"] == 2
+Cam.iic.readfrom = staticmethod(fail_b2)
+for _ in range(dt.ROWS_FAIL_SKIP - 2):
+    clock[0] += 20; dt.tick_motion()
+assert len(moves) == n0 and dt.st["search"] is None
+clock[0] += 20; sent.clear(); dt.tick_motion()
+assert dt.st["search"] is not None and any("|search|" in x for x in sent) and 0xB0 not in Cam.reads, sent
+Cam.iic.readfrom = real_rf
+assert rfollow()[0] in (50, dt.SLOW_STRIDE) and dt.st["search"] is None and dt.st["rs_fail"] == 0   # 다시 읽히면 그대로 따라감
 # 놓치면 선이 가던 쪽으로 찾음: 오른쪽 곡선을 따라가다 놓치면 오른쪽 (전에는 평균 조향 부호 · 새 F 기본값 왼쪽)
 fresh(40); rrun(phi=25, a=0.5, n=20)
 for _ in range(25):
@@ -297,7 +365,7 @@ for _ in range(40):
     m1 = rfollow(phi=-5, a=0.5)                                                       # 0.8초
 for _ in range(110):
     m2 = rfollow(phi=-5, a=0.5)                                                       # 3초
-assert m2[1] < m1[1] < m0[1] + 1 and m2[1] <= -10, (m0, m1, m2)
+assert m2[1] < m1[1] < m0[1] + 1 and m2[1] <= -4, (m0, m1, m2)   # KI 1 · I_MAX 2 (리뷰 F16, 예전 3 · 6이면 -18)
 assert abs(dt.st["ia"]) <= dt.ROWS_I_MAX / dt.ROWS_KI + 1e-9
 for _ in range(10):
     rfollow(seen=False, fit=False, n=0, bx=255)                                       # 놓치면 지움
@@ -375,10 +443,14 @@ for _ in range(25):
     rfollow(seen=False, fit=False, n=0, bx=255)
 assert rfollow(flat=True, n=20)[1] == dt.SEARCH_ANGLE                                # 가로지르는 선만: 계속 찾음
 # 앞이 막혀 선이 가려지면(매 줄도) 서서 기다림
-fresh(); rrun(n=10); sonar_cm[0] = 20.0
+fresh(); rrun(n=10); sonar_cm[0] = 12.0
 for _ in range(15):
     m = rfollow(seen=False, fit=False, n=0, bx=255)
 assert m == (0, 0) and dt.st["search"] is None, m
+fresh(); rrun(n=10); sonar_cm[0] = 20.0                                              # 15 cm 밖(예전 30 cm 안)이면 돌며 찾음 (리뷰 F17)
+for _ in range(30):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m[0] == dt.SEARCH_STRIDE and dt.st["search"] is not None, m
 sonar_cm[0] = old_sonar
 # 갈림길 돌기 R: 40° 전에는 선이 보여도 계속 돌고, 넘은 뒤 선 방향이 20° 안이거나 선이 옆으로 2.5 cm 넘게 밀리면 바로 따라가기
 # (2026-12-02 T자 오른쪽: 방향만 기다리면 선을 지나쳐 놓침)

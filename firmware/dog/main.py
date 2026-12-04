@@ -45,6 +45,7 @@ st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "even
       "rx": 0, "alarm": False, "led": None, "steer": 0,
       "win": [], "search": None, "side": 1, "pivot": False, "near_t": 0, "mid_x": -1, "bt": 0, "block": 0, "lt": 0, "loop": 0, "sonar": -1,
       "rs": None, "rs_t": None, "geo": False, "ia": 0.0, "it": None, "turn": None, "marker_t": None,
+      "search2": False, "slow": False, "rs_ok": False, "rs_fail": 0,
       "corner": None, "cs": 0, "cn": 0, "cseq": -1,
       "last_t": {}, "mk": "-", "mk_t": None, "mk_poll": None, "mk_ev": None, "xs": None, "r3": None, "r3_t": None}
 # win: 선 따라가기의 한 걸음 기록. search: 선을 찾는 중이면 (시작 시각, 시작 yaw). side: 마지막으로 꺾던 쪽(+ 왼쪽).
@@ -54,6 +55,8 @@ st = {"until": None, "mode": None, "args": None, "period": 0, "chans": [], "even
 # ia · it: 곧은 길에서 쌓은 비켜남(cm·s)과 마지막으로 쌓은 시각 (rows_integral). turn: 갈림길 돌기(R) 뒤 따라갈 (보폭, 최대 각도)
 # last_t: 이벤트마다 마지막으로 보낸 시각. mk · mk_t · mk_poll: 마지막으로 본 마커 id · 본 시각 · 0xB1을 마지막으로 읽은 시각 (poll_marker)
 # xs: 스트림 D 한 줄 안에서 0xB0을 한 번만 읽으려고 남긴 값 (xs_cached). r3 · r3_t: 마지막으로 읽은 0xB3과 그 시각
+# search2: 찾기에서 첫 쪽을 다 보고 반대쪽을 보는 중. slow: 곡선이라 보폭을 줄인 중 (SLOW_IN · SLOW_OUT)
+# rs_ok: 0xB2를 한 번이라도 제대로 읽음(새 비전 펌웨어). rs_fail: 그 뒤로 이어서 못 읽은 횟수 (ROWS_FAIL_SKIP)
 
 
 def now():
@@ -406,7 +409,7 @@ def c_follow(stride, angle, ms):
         gyro["yaw"] = 0.0  # 출발 방향 = 0
         # marker_t는 그대로: M(마커에서 돌기) 뒤 첫 F에서 지우면 마커 통과 직진 · 모서리 무시가 풀렸음 (리뷰 F10). 시각이라 저절로 지남
         st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
-                  corner=None, cs=0, cn=0, cseq=-1)
+                  corner=None, cs=0, cn=0, cseq=-1, search2=False, slow=False, rs_fail=0)
     run_for(ms, "follow", (int(stride), int(angle)))
 
 
@@ -614,7 +617,13 @@ TURN_TABLE = ((0, 0.0), (10, 1.9), (20, 6.2), (30, 12.7), (40, 17.3))
 # 들어갈 때는 최대의 100%, 나올 때는 70% 밑 (경계에서 왔다 갔다 하지 않게)
 PIVOT = (30, 40)
 PIVOT_OUT = 0.7
-SLOW_FRAC = 0.5    # 필요한 도는 속도가 최대 조향의 이 비율을 넘으면(곡선) 보폭을 SLOW_STRIDE로 줄임 (12/03 실기: 보폭 50 그대로 모서리를 지나쳐 선을 놓침)
+# 제자리 돌기에 들어가고 나오는 것은 짧은 평균(PIVOT_WIN_MS)으로 정함: 한 걸음 평균(FOLLOW_WIN_MS 0.7초)으로 보면 곡선이 끝나고도
+# 0.5초 넘게 돌기를 이어 선을 지나쳤음 (리뷰 F12). 들어가고 나올 때 한 걸음 기록을 지워 지난 곡선 값이 조향에 남지 않게
+PIVOT_WIN_MS = 200
+# 필요한 도는 속도가 최대 조향의 SLOW_IN을 넘으면(곡선) 보폭을 SLOW_STRIDE로 줄이고, SLOW_OUT 밑으로 내려가야 되돌림
+# (12/03 실기: 보폭 50 그대로 모서리를 지나쳐 선을 놓침. 한 값이면 경계에서 50 · 30을 오갔음, 리뷰 F15)
+SLOW_IN = 0.5
+SLOW_OUT = 0.35
 SLOW_STRIDE = 30
 # 위 구역 띠가 화면 옆 끝에 닿을 때 제자리로 돌던 것(1.18.0)은 뺌: 아래 칸이 회전 중심보다 약 17 cm 앞이라 제자리 10°에 시야가
 # 옆으로 약 3 cm 쓸려(아래 칸 시야 ±2.5 cm) 오히려 선을 밀어내 첫 U자에서 놓침(2026-11-27 D2). 1.17 동작으로 되돌림
@@ -626,18 +635,23 @@ FOLLOW_WIN_MS = 700
 NEAR_KEEP_MS = 500
 MID_KEEP_PX = 20
 # 선을 놓치면 SEARCH_DELAY_MS만 하던 대로 두고(한두 장 놓친 것) 바로 돌며 찾음. 찾는 중에는 가운데 · 아래 구역에, 찾는 쪽 반대로
-# REACQ_PX 넘게 비켜나지 않은 선만 다시 잡음(반대쪽은 이미 지나친 줄). 90° 돌거나 SEARCH_MS 지나도 못 찾으면 멈추고 E lost.
+# REACQ_PX 넘게 비켜나지 않은 선만 다시 잡음(반대쪽은 이미 지나친 줄). 찾는 쪽으로 SEARCH_FIRST_DEG 돌아도 없으면 반대로 돌아
+# 출발 방향 반대쪽 SEARCH_BACK_DEG까지 보고(한쪽만 120° 보면 반대쪽 선을 못 찾음, 리뷰 F13), 그래도 없거나 SEARCH_MS 지나면 멈추고 E lost.
+# 방향을 바꿀 때 E search를 새 쪽으로 다시 보냄. 자이로가 없으면 SEARCH_FIRST_MS 뒤 반대로.
+# Pi의 LINE_LOST_S(15초)가 이보다 짧으면 Pi가 먼저 멈춤 (edge/config.py에서 함께 늘려야 함)
 # 2026-12-01 미션맵(걸음 GAIT 100/300/20): 보폭 0으로 제자리에서 찾으면 뒤로 밀리고(출발 직후 A), 회전 반경이 작아 길을 못 잡음
 # → 보폭을 조금 줘 앞으로 나가며 크게 돌고, 찾는 범위를 90°에서 120°로. 시간은 초당 약 10°(보폭 30 · 조향 40 실측) 기준
 SEARCH_DELAY_MS = 250
 REACQ_PX = 30
 SEARCH_STRIDE = 20
 SEARCH_ANGLE = 40
-SEARCH_MAX_DEG = 120
-SEARCH_MS = 12000
+SEARCH_FIRST_DEG = 65.0
+SEARCH_BACK_DEG = 65.0
+SEARCH_FIRST_MS = 8000
+SEARCH_MS = 24000  # 65° + 130° 약 195°, 초당 약 10°
 # 선이 안 보일 때 앞 HIDDEN_CM 안에 무엇이 있으면 가려진 것으로 보고 돌지 않고 서서 기다림 (2026-12-01 출발 때 바로 앞 로봇에 가려
-# 선을 찾느라 헤맴). 비키면 그 자리에서 다시 따라감
-HIDDEN_CM = 30.0
+# 선을 찾느라 헤맴). 비키면 그 자리에서 다시 따라감. 30 cm면 벽 · 물건 앞 모서리에서 선을 놓쳤을 때 찾지 않고 서 버려 15 cm로 (리뷰 F17)
+HIDDEN_CM = 15.0
 # 마커가 선 위에 붙어 있어 마커를 읽은 직후 선이 가려질 때는 회전 탐색(search) 대신 직진으로 마커를 통과함
 MARKER_PASS_MS = 2000
 # 매 줄 찾기(0xB2)가 있으면: 맞춘 선 방향 phi · 비켜남 a로 도는 속도를 구하고(need_rate와 같은 식, 기울기 = tan phi),
@@ -656,14 +670,18 @@ ROWS_A_MAX = 5.0
 # 맞아떨어져, 테이프 한쪽을 0.3~0.8 cm 밟고 5° 틀어진 채 굳었음 (2026-12-02 집 바닥 완주 기록). 선 방향이 ROWS_I_DEG 안일 때만
 # 비켜남 × 시간을 쌓아 ROWS_KI(°/s · cm·s)만큼 더 돌고, 곡선에서는 ROWS_I_DECAY씩 줄임. 더하는 양은 ROWS_I_MAX(°/s)까지.
 # 새 F · 선 놓침 · 제자리 돌기에서 지움
-ROWS_KI = 3.0
+# 3 · 6(°/s)은 곡선 들머리에서 쌓인 값이 반대로 꺾게 할 만큼 커서 1 · 2로 줄임 (리뷰 F16)
+ROWS_KI = 1.0
 ROWS_I_DEG = 15.0
 ROWS_I_DECAY = 0.9
-ROWS_I_MAX = 6.0
+ROWS_I_MAX = 2.0
 # 곡선은 미리 돎: 모듈이 2차로 맞춘 곡률 kappa(1/cm, 아래 구역 거리에서 접선 기준)만큼 걷는 속도 × kappa를 더 돎. 선 방향은 곡선에
 # 들어선 뒤에야 커져 늦었음: 집 바닥 왼쪽 급곡선(반지름 약 14 cm)에서 곡률은 선 방향보다 약 2초 먼저 커졌는데(11.6초 -0.018 → 13.2초
 # -0.06) 보드는 선 방향만 보고 조향 12~26에 머물다 놓침 (2026-12-02 r_R 녹화). 곧은 길에서는 95%가 0.015 안. 튀는 값은 ROWS_KAPPA_MAX로 자름
 ROWS_KAPPA_MAX = 0.1
+# 새 비전 펌웨어(0xB2를 한 번이라도 읽음)에서 0xB2 읽기가 실패하면 그 반복은 건너뛰고 하던 대로 둠: 예전 방식(세 구역) 값을 한 걸음
+# 평균에 섞으면 다른 기준의 도는 속도가 들어갔음 (리뷰 F18). ROWS_FAIL_SKIP번(약 0.2초) 넘게 이어지면 선 놓침으로 봄
+ROWS_FAIL_SKIP = 10
 # 갈림길 돌기(R): TURN_MIN_DEG 넘게 돌았고 매 줄로 따라갈 선이 잡히면, 선 방향이 TURN_PHI_OK 안이면서 옆으로 TURN_OFF_OUT 안이거나,
 # 선이 도는 반대쪽으로 TURN_OFF_OUT 넘게 밀렸을 때 바로 선 따라가기로 넘김. 도는 쪽 앞에 멀리 있는 선은 더 돌아야 함 (같은 날 R 첫 시험:
 # 오른쪽으로 55° 돌았을 때 선이 몸과 나란하지만 오른쪽 6 cm라 그대로 넘겼다가 옆으로 메우며 놓침). 보폭 30 · 조향 40 돌기는 앞으로도 걸어 선을 지나치므로 방향이 다 맞기를 기다리면 선이 화면 밖으로
@@ -799,15 +817,23 @@ def tick_follow(stride, amax):
     v = interp(SPEED_TABLE, stride)
     try:
         rs = locked(row_scan)
-        st["rs"], st["rs_t"] = rs, t
+        failed = rs is None and st["rs_ok"]  # 새 펌웨어인데 첫 바이트가 안 맞음 = 읽기 실패
     except Exception as e:
         report("rows", e)
-        rs = None
+        rs, failed = None, True
+    if rs is not None:
+        st["rs"], st["rs_t"], st["rs_ok"], st["rs_fail"] = rs, t, True, 0
+    elif failed and st["rs_ok"]:
+        st["rs_fail"] += 1
+        if st["rs_fail"] <= ROWS_FAIL_SKIP:
+            return  # 이번 반복은 건너뜀 (조향 · 한 걸음 기록 그대로)
     corner_watch(rs, t)
     if rs is not None:
         r = rows_rate(rs, v)
         if st["corner"] is not None:
             st["side"] = st["corner"][0]
+    elif st["rs_ok"]:
+        r = None  # 0xB2를 오래 못 읽음: 선 놓침으로
     else:
         try:
             xs = locked(line_xs)
@@ -830,13 +856,19 @@ def tick_follow(stride, amax):
             return
         if st["search"] is None:
             st["search"] = (t, gyro["yaw"])
+            st["search2"] = False
             st["win"] = []
             st["mid_x"] = -1
             st["corner"] = None
             send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
         t0, y0 = st["search"]
         turned, lost_ms = gyro["yaw"] - y0, time.ticks_diff(t, t0)
-        if abs(turned) > SEARCH_MAX_DEG or lost_ms > SEARCH_MS:
+        no_yaw = gyro["bias"] is None  # 자이로 없음: 시간으로
+        if not st["search2"] and (turned * st["side"] > SEARCH_FIRST_DEG or (no_yaw and lost_ms > SEARCH_FIRST_MS)):
+            st["search2"] = True  # 첫 쪽에 없음: 반대쪽으로 (찾는 쪽 · 다시 잡는 선 기준도 반대로)
+            st["side"] = -st["side"]
+            send("E", time.ticks_diff(t, st["t0"]), "search", st["side"])
+        if (st["search2"] and turned * st["side"] > SEARCH_BACK_DEG) or lost_ms > SEARCH_MS:
             stop()
             send("E", time.ticks_diff(t, st["t0"]), "lost", r1(turned))
             return
@@ -850,24 +882,39 @@ def tick_follow(stride, amax):
     while time.ticks_diff(t, w[0][0]) > FOLLOW_WIN_MS:
         w.pop(0)
     rate = sum(x[1] for x in w) / len(w)  # 한 걸음 평균
+    near = [x[1] for x in w if time.ticks_diff(t, x[0]) <= PIVOT_WIN_MS]
+    fast = sum(near) / len(near)  # 제자리 돌기 판단용 짧은 평균
+    extra = 0.0
     if rs is not None:  # 매 줄: 곧은 길에서 남는 비켜남을 쌓아서 더 돎 (한 걸음 평균 뒤에 더해 늦지 않게)
         dt = time.ticks_diff(t, st["it"]) / 1000 if st["it"] is not None else 0.0
-        rate += rows_integral(rs, min(dt, 0.2))
+        extra = rows_integral(rs, min(dt, 0.2))
+    rate += extra
+    fast += extra
     st["it"] = t
     if rate and rs is None:  # 예전 펌웨어: 마지막으로 꺾던 쪽 (매 줄이면 rows_rate가 정함)
         st["side"] = 1 if rate > 0 else -1
     top = interp(TURN_TABLE, amax)
-    if abs(rate) > top:
-        st["pivot"] = True
-    elif abs(rate) < PIVOT_OUT * top:
-        st["pivot"] = False
-    if st["pivot"]:
+    pivot = st["pivot"]
+    if abs(fast) > top:
+        pivot = True
+    elif abs(fast) < PIVOT_OUT * top:
+        pivot = False
+    if pivot != st["pivot"]:  # 들어가고 나올 때 한 걸음 기록을 지움
+        st["pivot"] = pivot
+        st["win"] = [(t, r)]
+        rate = r + extra
+    if pivot:
         st["ia"] = 0.0
-        st["steer"] = a = (1 if rate > 0 else -1) * PIVOT[1]  # 필요한 도는 쪽 (예전 펌웨어는 side와 같음)
+        st["slow"] = True  # 돌기에서 나오면 줄인 보폭부터
+        st["steer"] = a = (1 if fast > 0 else -1) * PIVOT[1]  # 필요한 도는 쪽 (예전 펌웨어는 side와 같음)
         dog.move(PIVOT[0], a)
         return
+    if abs(rate) > SLOW_IN * top:
+        st["slow"] = True
+    elif abs(rate) < SLOW_OUT * top:
+        st["slow"] = False
     st["steer"] = a = int(round(clamp(steer_for(rate), amax)))
-    dog.move(stride if abs(rate) < SLOW_FRAC * top else min(stride, SLOW_STRIDE), a)
+    dog.move(min(stride, SLOW_STRIDE) if st["slow"] else stride, a)
 
 
 def rows_ok(rs):
