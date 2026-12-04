@@ -1012,8 +1012,8 @@ def check_turn(spool):
     # K5: 한 번은 방향 모름으로 두고 계속, 다음 마커도 동선에 안 맞으면 멈춤
     dog4.inject("E", 1, "color", 10)
     run(ag4, clock4, 0.3)
-    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 10 and ag4.prev_marker is None
-    dog4.inject("E", 1, "color", 11)   # 10 → 11도 B 동선이 아님 → 2번째라 멈춤
+    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 2, ag4.marker   # E15: 되돌림
+    dog4.inject("E", 1, "color", 10)   # 다시 10 → 2번 연속이라 멈춤
     run(ag4, clock4, 0.3)
     assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None, (ag4.status, ag4.hold)
 

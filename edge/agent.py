@@ -323,9 +323,9 @@ class Agent:
                     if self.off_route < config.OFF_ROUTE_CONFIRM:
                         # 5회차: 되돌리면(무시) 위치가 한 마커 늦어짐 → 마커는 받아들이고 진행 방향만 모름으로.
                         # 다음 마커도 동선에 안 맞으면(거꾸로 도는 중 등) 그때 멈춤
-                        log.warning("마커 %s (전 %s, 역할 %s): 동선에 없음 → 방향 모름으로 두고 계속 (%d/%d)",
+                        log.warning("마커 %s (전 %s, 역할 %s): 동선에 없음 → 잘못 읽은 것으로 보고 무시 (%d/%d)",
                                     cur, prev, role, self.off_route, config.OFF_ROUTE_CONFIRM)
-                        self.prev_marker = None
+                        self.marker, self.prev_marker = self.prev_marker, self.pp_marker   # E15: 잘못 읽음으로 보고 되돌림
                         return
                     log.warning("마커 %s (전 %s, 역할 %s): 동선에 없는 길 → 멈춤", cur, prev, role)
                     self._safe_halt("route")
