@@ -143,7 +143,7 @@ def dock_phase(prev, cur, going="patrol"):
     지난 마커가 있으면(줄기 12에서 내려옴) 또는 복귀(dock) 중이면 들어옴, 지난 마커 없이 읽으면 줄에서 나옴"""
     if cur != map_config.DOCK_MARKER:
         return None
-    return "in" if going == "dock" or prev in map_config.MARKERS else "out"
+    return "in" if going == "dock" or prev == map_config.DOCK_LANE[0] else "out"   # E4: 줄기(12)에서 내려올 때만
 
 
 def next_marker(role, prev, cur, going="patrol", zone=None):
