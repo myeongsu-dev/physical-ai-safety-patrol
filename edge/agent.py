@@ -428,7 +428,7 @@ class Agent:
             t["tl"] = now
             log.debug("  돌기 %s %.1fs: %s°, 선 x=%s (아래 %s, 위 %s), 빠짐=%s", t["name"], now - t["ts"], deg, x, near, far, t["gone"])
         if (config.DOCK_OUT_YAW_DEG > 0 and self.dock_phase == "out" and turned is not None
-                and turned >= config.DOCK_OUT_YAW_DEG):   # E7b: 15 도크 나감은 각도로 끝내고 보드 선 따라가기에 맡김
+                and turned >= config.DOCK_OUT_YAW_DEG and x is not None and x >= 0):   # E9: 선이 보일 때만 넘김   # E7b: 15 도크 나감은 각도로 끝내고 보드 선 따라가기에 맡김
             log.info("갈림길 %s 돌기 끝: 도크 나감 %s° (DOCK_OUT_YAW_DEG) → 선 따라가기", t["name"], deg)
             self.turn = None
             self._move(force=True)
