@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.1"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.2"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -416,9 +416,13 @@ def c_follow(stride, angle, ms):
     if not cam:
         raise ValueError("비전 모듈 없음")
     if st["mode"] != "follow":  # 걷는 중에 다시 오면(Pi가 시간을 늘림) 쌓인 보정 · 방향 기준을 그대로 둠
+        # Pi의 갈림길 돌기(M, 조향 있음) 바로 뒤면 그 방향으로 이어 찾음: 덜 돈 채 넘겨받아 선이 비스듬하면 찾기에 들어가는데,
+        # 기본값(왼쪽)으로 찾으면 오른쪽 모서리에서 반대로 돌아 놓쳤음 (12/04 13회차 C 10, 이벤트 2회차 C 15)
+        prev = st["args"] if st["mode"] == "move" and st["args"] and len(st["args"]) >= 2 else None
+        side0 = (1 if prev[1] > 0 else -1) if prev and prev[1] else 1
         gyro["yaw"] = 0.0  # 출발 방향 = 0
         # marker_t는 그대로: M(마커에서 돌기) 뒤 첫 F에서 지우면 마커 통과 직진 · 모서리 무시가 풀렸음 (리뷰 F10). 시각이라 저절로 지남
-        st.update(win=[], search=None, side=1, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
+        st.update(win=[], search=None, side=side0, pivot=False, near_t=now(), mid_x=-1, geo=False, ia=0.0, it=None,
                   corner=None, cs=0, cn=0, cseq=-1, search2=False, slow=False, rs_fail=0, search_last=None)
     run_for(ms, "follow", (int(stride), int(angle)))
 
@@ -867,7 +871,7 @@ def tick_follow(stride, amax):
             return
         last = st["search_last"]
         if st["search"] is None and last is not None and time.ticks_diff(t, last[0]) <= SEARCH_RESUME_MS:
-            st["search"], st["search2"] = last[1], last[2]  # 이어서 찾기 (돈 각도 · 첫 쪽/반대쪽 그대로)
+            st["search"], st["search2"] = (t, last[1][1]), last[2]  # 이어서 찾기 (시작 각 · 첫 쪽/반대쪽 그대로, 시간은 다시 잼)
             if st["corner"] is None or st["search2"]:
                 st["side"] = last[3]
             st["sside"] = st["side"]

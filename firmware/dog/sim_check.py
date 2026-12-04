@@ -758,7 +758,7 @@ rfollow(); rfollow()                                                            
 assert dt.st["search"] is None and dt.st["search_last"] is not None
 for _ in range(3):
     rfollow(seen=False, fit=False, n=0, bx=255)                                  # 바로 다시 놓침
-assert dt.st["search"] == s1 and not dt.st["search2"], (dt.st["search"], s1)     # 처음부터가 아니라 이어서
+assert dt.st["search"][1] == s1[1] and not dt.st["search2"], (dt.st["search"], s1)   # 처음부터가 아니라 이어서 (시작 각 그대로)
 dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 1)
 rfollow(seen=False, fit=False, n=0, bx=255)
 assert dt.st["search2"] and dt.st["side"] == -side1                              # 첫 쪽 다 봄 → 반대쪽
@@ -769,5 +769,12 @@ sent.clear()
 for _ in range(3):
     rfollow(seen=False, fit=False, n=0, bx=255)
 assert dt.st["search2"] and dt.st["side"] == -side1 and not any("|lost|" in x for x in sent), (dt.st["side"], sent)
+cmd("S")
+# Pi 돌기(M, 오른쪽 조향) 바로 뒤 F: 찾는 쪽은 오른쪽(-1)부터 (기본값 왼쪽이면 오른쪽 모서리에서 반대로 돎, 13회차)
+cmd("S"); cmd("M", 15, -40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == 1
+cmd("S"); cmd("F", 50, 25, 5000); assert dt.st["side"] == 1                     # 서 있다가 F: 예전대로
 cmd("S")
 print("sim_check ok")
