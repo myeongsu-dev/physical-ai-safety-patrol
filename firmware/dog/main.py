@@ -10,7 +10,7 @@ import time
 import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-VERSION = "dog-1.35.6"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
+VERSION = "dog-1.35.7"  # 올리는 규칙은 README "버전". upload.py가 올릴 때 뒤에 +해시를 붙임
 MAX_MS = 15000   # 이동 명령 한 번의 최대 시간
 QUIET_MS = 2000  # Pi가 이만큼 조용하면 정지 + LED 오류
 STREAM_MIN_MS = 20  # 측정값 읽기가 주기보다 길어도 이만큼은 쉼 (동작 스레드가 I2C를 잡을 틈)
@@ -37,7 +37,7 @@ cam = optional(lambda: Hiwonder_IIC.ESP32S3Cam(Hiwonder_IIC.IIC(2)))
 tube = optional(Hiwonder.Digitaltube)
 # MP3 모듈: Hiwonder_IIC.MP3(주소 0x7B). 함수는 play · volume · next · prev · pause · loop_on · loop_off (2026-12-02 보드에서 dir로 확인).
 # 포트 2는 비전 모듈과 같이 씀. 없으면 A 명령이 "MP3 없음"으로 답한다
-MP3_PORT = 1  # MP3 모듈을 꽂은 I2C 포트 (12/04: D는 1번 포트에 꽂음. 2번이면 비전 모듈과 같은 줄)
+MP3_PORT = 2  # MP3 모듈을 꽂은 I2C 포트 (12/04: D는 1번 포트에 꽂음. 2번이면 비전 모듈과 같은 줄)
 mp3 = optional(lambda: Hiwonder_IIC.MP3(iic1 if MP3_PORT == 1 else Hiwonder_IIC.IIC(2)))
 # 미션맵 선은 검은 테이프. 비전 모듈에 firmware/vision/patrol_cam을 구워야 검정을 찾는다 (README)
 line_color = getattr(cam, "BLACK", 0) if cam else 0
@@ -564,7 +564,7 @@ def c_voice(track, volume=20):
     if not mp3:
         raise ValueError("MP3 없음")
     v, n = max(0, min(30, int(volume))), int(track)
-    locked(lambda: (mp3.volume(v), mp3.play(n)))  # MP3는 비전 모듈과 같은 I2C 포트 2라 stream 스레드와 겹치지 않게
+    locked(lambda: (mp3.volume(v), time.sleep_ms(150), mp3.play(n)))  # 볼륨과 재생 사이 쉬기 (붙여 보내면 재생을 놓침, 12/04)  # MP3는 비전 모듈과 같은 I2C 포트 2라 stream 스레드와 겹치지 않게
 
 
 def c_info():
