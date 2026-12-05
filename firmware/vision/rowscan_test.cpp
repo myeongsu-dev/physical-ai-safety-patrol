@@ -106,6 +106,31 @@ static void selftest() {
   {
     Result r = run(g, render(g, [&](double, double y) { return fabs(y) < TAPE; }));
     CHECK(r.corner == 0, "곧은 선 → corner %d", r.corner);
+    CHECK(!r.brL && !r.brR, "곧은 선 → brL %d brR %d", r.brL, r.brR);
+  }
+  // 왼쪽 · 오른쪽 가지 따로 (0xB3): T자 · 십자 막대는 화면 양 끝에 다 닿아 branch에는 안 잡히지만 brL · brR에는 둘 다
+  for (bool through : {true, false}) {
+    Result r = run(g, render(g, [&](double d, double y) {
+      return (fabs(y) < TAPE && (through || d < 24 + TAPE)) || fabs(d - 24) < TAPE;
+    }));
+    CHECK(r.brL && r.brR && fabs(r.brLD - (24 - TAPE)) < 2.0 && fabs(r.brRD - (24 - TAPE)) < 2.0,
+          "%s 가지 → brL %d %.1f (%d줄) brR %d %.1f (%d줄) branch %d", through ? "십자" : "T자",
+          r.brL, r.brLD, r.brLRows, r.brR, r.brRD, r.brRRows, r.branch);
+    uint8_t b[LEN3];
+    pack3(r, 7, b);
+    CHECK(b[0] == MAGIC3 && b[1] == 3 && b[2] == clip8(r.brLD * 4) && b[3] == clip8(r.brRD * 4) && b[6] == 7,
+          "0xB3 묶기 %d %d %d %d", b[0], b[1], b[2], b[3]);
+  }
+  // 한쪽 가지(ㅓ자 · ㅏ자 · 옆 가지)는 그쪽만, branch와 같은 쪽
+  for (int side : {1, -1}) {
+    Result r = run(g, render(g, [&](double d, double y) { return fabs(y) < TAPE || (fabs(d - 24) < TAPE && y * side > 0); }));
+    CHECK((side < 0 ? r.brL && !r.brR : r.brR && !r.brL) && r.branch == side,
+          "한쪽 가지 %d → brL %d brR %d branch %d", side, r.brL, r.brR, r.branch);
+  }
+  // 가로지르는 선만 보이면(아래로 따라온 선 없음) 가지 아님
+  {
+    Result r = run(g, render(g, [&](double d, double) { return fabs(d - 20) < TAPE; }));
+    CHECK(!r.brL && !r.brR, "가로지르는 선만 → brL %d brR %d", r.brL, r.brR);
   }
   // 가로지르는 선만 (앞 20 cm): flat
   {
@@ -130,6 +155,20 @@ static void selftest() {
     run(g, render(g, [&](double, double y) { return fabs(y) < TAPE; }), &s);
     Result r = run(g, render(g, [&](double, double y) { return fabs(y - 6) < TAPE; }), &s);
     CHECK(!r.seen, "옆 줄 → seen %d bottomX %d", r.seen, r.bottomX);
+  }
+  // 돌고 난 뒤 다시 잡기: 선을 KEEP_FRAMES장 넘게 놓치면 옛 자리 기억을 버리고 화면 다른 자리의 선을 바로 잡음 (예전 15장이면 0.5초 못 잡음)
+  {
+    State s;
+    std::vector<uint8_t> empty = render(g, [&](double, double) { return false; });
+    run(g, render(g, [&](double, double y) { return fabs(y) < TAPE; }), &s);
+    for (int i = 0; i < 4; i++) run(g, empty, &s);   // 약 0.13초
+    Result r = run(g, render(g, [&](double, double y) { return fabs(y - 1.5) < TAPE; }), &s);   // 맨 아래 줄에서 약 55칸 오른쪽 (JUMP_MAX 밖)
+    CHECK(r.seen && r.bottomX > 115, "돈 뒤 다시 잡기 → seen %d bottomX %d", r.seen, r.bottomX);
+    State s2;   // 한두 장 깜빡임은 옛 자리를 지킴
+    run(g, render(g, [&](double, double y) { return fabs(y) < TAPE; }), &s2);
+    run(g, empty, &s2);
+    Result q = run(g, render(g, [&](double, double y) { return fabs(y - 1.5) < TAPE; }), &s2);
+    CHECK(!q.seen, "한 장 깜빡임 뒤 옆 줄 → seen %d", q.seen);
   }
   // 묶기: 첫 바이트, 부호 있는 값
   {

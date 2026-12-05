@@ -40,12 +40,17 @@ class Cam:
     line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]  # 위 · 가운데 · 아래 구역 (patrol_cam 0xB0)
     marker = bytes([1, 7, 80, 60, 20, 0, 0])  # ArUco 7번 (patrol_cam 0xB1)
     rows = bytes(16)  # 매 줄 찾기 (patrol_cam 0xB2). 0이면 예전 펌웨어 (첫 바이트가 0xB2가 아님)
+    rows3 = bytes(8)  # 왼쪽 · 오른쪽 가지 (patrol_cam 0xB3). 0이면 예전 펌웨어
+    reads = []        # 읽은 레지스터 번호 (몇 번 읽는지 셈)
     class iic:  # 레지스터 번호를 쓰고 따로 읽음
         reg = None
         @staticmethod
         def writeto(addr, buf): Cam.iic.reg = (addr, bytes(buf))
         @staticmethod
         def readfrom(addr, n):
+            Cam.reads.append(Cam.iic.reg[1][0])
+            if Cam.iic.reg == (0x53, bytes([0xB3])) and n == 8:
+                return Cam.rows3
             if Cam.iic.reg == (0x53, bytes([0xB1])) and n == 7:
                 return Cam.marker
             if Cam.iic.reg == (0x53, bytes([0xB2])) and n == 16:
@@ -116,7 +121,7 @@ def cmd(*parts):
 
 
 # 정보: 명령·숫자 채널·이벤트 채널
-assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,steer,loop_ms|color|$" % dt.VERSION, sent
+assert cmd("V") == "CMD|V|%s|M,F,R,U,G,S,P,L,A,C,T,V,6|bat,sonar,roll,pitch,yaw,line,far,mid,near,rows,phi,off,br,bd,brl,brr,mky,mks,steer,loop_ms|color|$" % dt.VERSION, sent
 # upload.py: 올릴 때 VERSION 뒤에 +해시, 줄바꿈이 달라도 같은 해시
 spec = importlib.util.spec_from_file_location("upload", Path(__file__).with_name("upload.py"))
 upload = importlib.util.module_from_spec(spec)
@@ -160,6 +165,7 @@ for _ in range(4):
     clock[0] += 100; dt.tick_motion()
 assert moves[-1] == (-50, 0)
 cmd("S"); sonar_cm[0] = 100.0  # 앞이 빔 (HIDDEN_CM 안이면 선이 가려진 것으로 봄)
+dt.st["msteer"] = None         # 위 M 시험의 조향이 아래 F 시험의 찾는 쪽에 들어가지 않게
 # 선 따라가기: 선 x=80(가운데)이면 직진
 Cam.line = [bytes(7), bytes([5, 80, 60, 0, 0, 0, 0]), bytes([5, 80, 100, 0, 0, 0, 0])]
 cmd("F", 50, 25, 10000); dt.tick_motion(); assert moves[-1] == (50, 0)
@@ -227,11 +233,37 @@ fresh(); run(60, 60)
 dt.gyro["yaw"] = 0.0
 for _ in range(40):
     follow(-1, -1)
-dt.gyro["yaw"] = dt.SEARCH_MAX_DEG + 5.0; sent.clear(); follow(-1, -1)  # SEARCH_MAX_DEG 넘게 돌아도 못 찾으면 멈추고 E lost
+# 양쪽 찾기 (리뷰 F13): 찾는 쪽(왼쪽)으로 SEARCH_FIRST_DEG 돌아도 없으면 반대로 돌며 search를 다시 알리고,
+# 출발 방향 오른쪽 SEARCH_BACK_DEG까지 봐도 없으면 멈추고 E lost
+dt.gyro["yaw"] = 60.0; sent.clear(); m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE) and dt.st["mode"] == "follow" and not any("|lost|" in x for x in sent), (m, sent)
+dt.gyro["yaw"] = dt.SEARCH_FIRST_DEG + 5.0; sent.clear(); m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE) and any("|search|-1|" in x for x in sent) and dt.st["mode"] == "follow", (m, sent)
+dt.gyro["yaw"] = 0.0; assert follow(-1, -1) == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE)          # 출발 방향을 지나 오른쪽으로
+dt.gyro["yaw"] = -40.0; follow(-1, 150, 150); assert dt.st["search"] is None    # 오른쪽에 보이는 선은 이제 받음
+fresh(); run(60, 60)
+for _ in range(15):
+    follow(-1, -1)
+dt.gyro["yaw"] = dt.SEARCH_FIRST_DEG + 5.0; follow(-1, -1)
+dt.gyro["yaw"] = -dt.SEARCH_BACK_DEG + 5.0; sent.clear(); follow(-1, -1); assert dt.st["mode"] == "follow"
+dt.gyro["yaw"] = -dt.SEARCH_BACK_DEG - 5.0; sent.clear(); follow(-1, -1)
 assert dt.st["mode"] is None and moves[-1] == (0, 0) and any("|lost|" in x for x in sent), sent
+fresh(); run(60, 60); dt.gyro["yaw"] = 0.0                                                    # 자이로가 있으면 시간으로는 안 바꿈
+for _ in range(dt.SEARCH_FIRST_MS // 20 + 5):
+    m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, dt.SEARCH_ANGLE), m
+bias, dt.gyro["bias"] = dt.gyro["bias"], None                                                 # 자이로가 없으면 시간으로 반대쪽 · 끝
+fresh(); run(60, 60)
+for _ in range(dt.SEARCH_FIRST_MS // 20 + 5):
+    m = follow(-1, -1)
+assert m == (dt.SEARCH_STRIDE, -dt.SEARCH_ANGLE), m
+for _ in range((dt.SEARCH_MS - dt.SEARCH_FIRST_MS) // 20):
+    follow(-1, -1)
+assert dt.st["mode"] is None and moves[-1] == (0, 0)
+dt.gyro["bias"] = bias
 # 앞 HIDDEN_CM 안에 무엇이 있어 선이 가려지면 돌며 찾지 않고 서서 기다림, 비키면 그때 찾음 (출발 때 앞 로봇)
 old_sonar = sonar_cm[0]
-fresh(); run(60, 60); sonar_cm[0] = 20.0
+fresh(); run(60, 60); sonar_cm[0] = 12.0
 for _ in range(15):
     m = follow(-1, -1)
 assert m == (0, 0) and dt.st["search"] is None and dt.st["mode"] == "follow", m
@@ -272,6 +304,48 @@ fresh(); assert rrun() == (50, 0)                                               
 fresh(); assert rrun(phi=20)[1] < 0 and rrun(a=1.5)[1] < 0                            # 선이 오른쪽으로 감 · 오른쪽에 있음: 오른쪽
 fresh(); assert rrun(phi=-20)[1] > 0
 fresh(40); assert rrun(phi=45) == (30, -40)                                           # 너무 급함: 보폭 30 · 조향 40으로 오른쪽
+# 제자리 돌기에서 나오는 것은 짧은 평균(PIVOT_WIN_MS)으로 (리뷰 F12): 급한 곡선(70°)이 끝나면 0.25초 안에 나오고,
+# 나올 때 한 걸음 기록을 지워 지난 곡선 값으로 꺾지 않음 (예전 0.7초 평균이면 약 0.5초 더 돌았음)
+fresh(40); assert rrun(phi=70) == (30, -40) and dt.st["pivot"]
+k = 0
+while rfollow() == (30, -40):
+    k += 1
+    assert k < 50
+assert k * 20 <= 250, k * 20
+assert not dt.st["pivot"] and moves[-1][1] == 0 and len(dt.st["win"]) == 1, (moves[-1], dt.st["win"])
+assert rfollow() == (50, 0)                                                           # 곧으면 보폭도 그대로
+fresh(40); rrun(phi=-15, n=20); k = 0                                                 # 들어가는 것도 짧은 평균: 0.2초 안
+while rfollow(phi=-70) != (30, 40):
+    k += 1
+    assert k < 50
+assert k * 20 <= 200, k * 20
+# 보폭 줄이기에 히스테리시스 (리뷰 F15): 최대의 0.5를 넘으면 30, 0.35 밑으로 내려가야 50
+fresh(40)
+assert rrun(phi=-15)[0] == 50 and rrun(phi=-23)[0] == 50                              # 사이 값: 들어가지 않음
+assert rrun(phi=-30)[0] == dt.SLOW_STRIDE and rrun(phi=-23)[0] == dt.SLOW_STRIDE       # 사이 값: 나오지 않음
+assert rrun(phi=-15)[0] == 50
+# 0xB2 읽기가 실패한 반복은 건너뜀 (리뷰 F18): 예전 방식(0xB0) 값을 섞지 않고 조향 · 한 걸음 기록 그대로,
+# ROWS_FAIL_SKIP번 넘게 이어지면 선 놓침으로 찾기
+fresh(40); m0 = rrun(phi=20, n=20); w0 = list(dt.st["win"]); n0 = len(moves)
+real_rf = Cam.iic.readfrom
+def fail_b2(addr, n):
+    Cam.reads.append(Cam.iic.reg[1][0])
+    if Cam.iic.reg[1][0] == 0xB2:
+        raise OSError("i2c")
+    return real_rf(addr, n)
+Cam.iic.readfrom = staticmethod(fail_b2); Cam.reads.clear()
+clock[0] += 20; dt.tick_motion()
+assert len(moves) == n0 and dt.st["win"] == w0 and 0xB0 not in Cam.reads and dt.st["search"] is None, (moves[n0:], Cam.reads)
+Cam.iic.readfrom = staticmethod(lambda addr, n: bytes(16) if Cam.iic.reg[1][0] == 0xB2 else real_rf(addr, n))   # 첫 바이트가 안 맞아도 실패
+clock[0] += 20; dt.tick_motion(); assert len(moves) == n0 and dt.st["rs_fail"] == 2
+Cam.iic.readfrom = staticmethod(fail_b2)
+for _ in range(dt.ROWS_FAIL_SKIP - 2):
+    clock[0] += 20; dt.tick_motion()
+assert len(moves) == n0 and dt.st["search"] is None
+clock[0] += 20; sent.clear(); dt.tick_motion()
+assert dt.st["search"] is not None and any("|search|" in x for x in sent) and 0xB0 not in Cam.reads, sent
+Cam.iic.readfrom = real_rf
+assert rfollow()[0] in (50, dt.SLOW_STRIDE) and dt.st["search"] is None and dt.st["rs_fail"] == 0   # 다시 읽히면 그대로 따라감
 # 놓치면 선이 가던 쪽으로 찾음: 오른쪽 곡선을 따라가다 놓치면 오른쪽 (전에는 평균 조향 부호 · 새 F 기본값 왼쪽)
 fresh(40); rrun(phi=25, a=0.5, n=20)
 for _ in range(25):
@@ -292,7 +366,7 @@ for _ in range(40):
     m1 = rfollow(phi=-5, a=0.5)                                                       # 0.8초
 for _ in range(110):
     m2 = rfollow(phi=-5, a=0.5)                                                       # 3초
-assert m2[1] < m1[1] < m0[1] + 1 and m2[1] <= -10, (m0, m1, m2)
+assert m2[1] < m1[1] < m0[1] + 1 and m2[1] <= -4, (m0, m1, m2)   # KI 1 · I_MAX 2 (리뷰 F16, 예전 3 · 6이면 -18)
 assert abs(dt.st["ia"]) <= dt.ROWS_I_MAX / dt.ROWS_KI + 1e-9
 for _ in range(10):
     rfollow(seen=False, fit=False, n=0, bx=255)                                       # 놓치면 지움
@@ -370,10 +444,14 @@ for _ in range(25):
     rfollow(seen=False, fit=False, n=0, bx=255)
 assert rfollow(flat=True, n=20)[1] == dt.SEARCH_ANGLE                                # 가로지르는 선만: 계속 찾음
 # 앞이 막혀 선이 가려지면(매 줄도) 서서 기다림
-fresh(); rrun(n=10); sonar_cm[0] = 20.0
+fresh(); rrun(n=10); sonar_cm[0] = 12.0
 for _ in range(15):
     m = rfollow(seen=False, fit=False, n=0, bx=255)
 assert m == (0, 0) and dt.st["search"] is None, m
+fresh(); rrun(n=10); sonar_cm[0] = 20.0                                              # 15 cm 밖(예전 30 cm 안)이면 돌며 찾음 (리뷰 F17)
+for _ in range(30):
+    m = rfollow(seen=False, fit=False, n=0, bx=255)
+assert m[0] == dt.SEARCH_STRIDE and dt.st["search"] is not None, m
 sonar_cm[0] = old_sonar
 # 갈림길 돌기 R: 40° 전에는 선이 보여도 계속 돌고, 넘은 뒤 선 방향이 20° 안이거나 선이 옆으로 2.5 cm 넘게 밀리면 바로 따라가기
 # (2026-12-02 T자 오른쪽: 방향만 기다리면 선을 지나쳐 놓침)
@@ -524,6 +602,76 @@ assert len([x for x in sent if x.startswith("CMD|!|read|")]) == 2, sent
 cmd("T", 0)
 del dt.CHANNELS["boom"]
 Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+# 마커 (리뷰 F1): 동작 반복이 40 ms마다 0xB1을 읽어 두어, 스트림(0.2초) 사이에 한 번만 보인 마커도 보냄
+def marker_ticks(n, step=20):
+    for _ in range(n):
+        clock[0] += step; dt.tick_marker()
+cmd("T", 200, "color"); clock[0] += 1000; one_loop(dt.stream)                   # 처음: 지금 보이는 7
+Cam.marker = bytes(7); clock[0] += 200; one_loop(dt.stream)                    # 안 보임: "-"
+sent.clear(); Cam.reads.clear()
+marker_ticks(3)                                                                  # 60 ms: 40 ms마다 읽음
+assert Cam.reads.count(0xB1) == 1, Cam.reads                                    # (스트림 직후라 첫 읽기는 40 ms 뒤)
+Cam.marker = bytes([1, 9, 80, 60, 20, 0, 0]); marker_ticks(2)                   # 9가 잠깐(한 번 읽을 동안) 보였다가
+Cam.marker = bytes(7); marker_ticks(4)                                           # 사라진 뒤 스트림 차례
+assert dt.st["marker_t"] is not None
+sent.clear(); one_loop(dt.stream); assert sent == ["CMD|E|%d|color|9|$" % dt.time.ticks_diff(clock[0], dt.st["t0"])], sent
+clock[0] += 200; sent.clear(); one_loop(dt.stream); assert sent and sent[-1].endswith("|color|-|$"), sent   # 다음 주기에는 "-"
+# 스트림을 안 받으면(T 0 · color 없음) 동작 반복은 0xB1을 안 읽음
+cmd("T", 0); Cam.reads.clear(); marker_ticks(5); assert 0xB1 not in Cam.reads
+cmd("T", 200, "bat"); Cam.reads.clear(); marker_ticks(5); assert 0xB1 not in Cam.reads
+# 같은 마커가 계속 보이면 MARKER_RESEND_MS마다 다시 보냄 (리뷰 F4), "-"는 바뀔 때만
+cmd("T", 200, "color"); Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+got = []
+for _ in range(10):                                                              # 2초
+    sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]; clock[0] += 200
+assert len(got) == 3 and all(x.endswith("|color|7|$") for x in got), got        # 0 · 0.8 · 1.6초
+Cam.marker = bytes(7); got = []
+for _ in range(10):
+    sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]; clock[0] += 200
+assert len(got) == 1 and got[0].endswith("|color|-|$"), got
+# 깜빡임 없음 (12/04 11회차): 보이는 동안 스트림 주기(50 ms)와 읽기 주기(40 ms)가 어긋나도 "-"가 끼지 않음
+cmd("T", 50, "color"); Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0]); clock[0] += 1000
+got = []
+for _ in range(20):                                                              # 1초
+    marker_ticks(2, step=25); sent.clear(); one_loop(dt.stream); got += [x for x in sent if "|color|" in x]
+assert got and not any(x.endswith("|color|-|$") for x in got), got
+cmd("T", 0)
+# 2안 채널 mky · mks: 보이는 마커의 가운데 y · 한 변, 안 보인 지 MARKER_SEEN_MS 넘으면 -1
+Cam.marker = bytes([1, 7, 80, 47, 22, 0, 0]); dt.poll_marker()
+assert dt.CHANNELS["mky"]() == 47 and dt.CHANNELS["mks"]() == 22
+clock[0] += dt.MARKER_SEEN_MS + 10; assert dt.CHANNELS["mky"]() == -1 and dt.CHANNELS["mks"]() == -1
+cmd("T", 0)
+Cam.marker = bytes([1, 7, 80, 60, 20, 0, 0])
+# M(마커에서 돌기) 뒤 첫 F에서도 마커 본 시각을 지우지 않음 (리뷰 F10): 마커 통과 직진 · 모서리 무시가 이어짐
+cmd("S"); dt.ev_color(); mt = dt.st["marker_t"]; assert mt is not None
+cmd("M", 30, 40, 1000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["marker_t"] == mt and dt.st["mode"] == "follow"
+cmd("S")
+# 스트림 D 한 줄에서 0xB0은 한 번만 읽음 (line · far · mid · near, 리뷰 F11)
+Cam.line = [bytes([5, 30, 20, 20, 10, 40, 30]), bytes([5, 80, 60, 70, 50, 90, 70]), bytes([5, 81, 100, 71, 90, 91, 110])]
+cmd("T", 200, "line,far,mid,near"); Cam.reads.clear(); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB0) == 1 and sent == ["CMD|D|0|81|30|80|81|$"], (Cam.reads, sent)
+real = Cam.iic.readfrom                                                          # 0xB0 읽기 오류: 네 채널 모두 -1, 읽기는 한 번
+Cam.iic.readfrom = staticmethod(lambda addr, n: Cam.reads.append(Cam.iic.reg[1][0]) or bytes([167, 9] + [0] * 19))
+Cam.reads.clear(); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB0) == 1 and "CMD|D|0|-1|-1|-1|-1|$" in sent, (Cam.reads, sent)
+Cam.iic.readfrom = real
+assert dt.ch_line() == 81 and dt.st["xs"] is None                                # D 밖에서는 그때 읽음
+Cam.line[2] = bytes(7); assert dt.ch_line() == 80
+cmd("T", 0)
+# 왼쪽 · 오른쪽 가지 brl · brr (0xB3, T자 · 십자도): 거리 cm, 없으면 0, 예전 비전 펌웨어면 -1. br · bd는 그대로
+Cam.rows3 = bytes([0xB3, 3, 92, 94, 11, 10, 5, 0]); dt.st["r3_t"] = None
+assert dt.read("brl") == 23.0 and dt.read("brr") == 23.5
+Cam.rows3 = bytes([0xB3, 2, 0, 94, 0, 10, 6, 0]); clock[0] += 100
+assert dt.read("brl") == 0 and dt.read("brr") == 23.5
+Cam.iic.readfrom = staticmethod(lambda addr, n: bytes([167, 0xB3, 1, 80, 0, 9, 0, 7]))   # 한 칸 밀림 (#40)
+clock[0] += 100; assert dt.read("brl") == 20.0 and dt.read("brr") == 0
+Cam.iic.readfrom = real
+Cam.rows3 = bytes(8); clock[0] += 100; assert dt.read("brl") == -1 and dt.read("brr") == -1
+clock[0] += 100; Cam.reads.clear(); cmd("T", 200, "brl,brr"); sent.clear(); one_loop(dt.stream)
+assert Cam.reads.count(0xB3) == 1 and sent == ["CMD|D|0|-1|-1|$"], (Cam.reads, sent)
+cmd("T", 0)
+Cam.line = [bytes(7), bytes([5, 80, 60, 70, 50, 90, 70]), bytes(7)]
 # loop_ms: 지난번 읽은 뒤 동작 반복 한 바퀴 간격의 최대, 읽으면 0부터 다시
 dt.st["lt"], dt.st["loop"] = clock[0], 0
 for gap in (20, 65, 20):
@@ -600,4 +748,50 @@ assert abs(dt.gyro["yaw"]) < 1e-6, dt.gyro
 # 걷는 중에 F가 다시 오면(Pi가 시간을 늘림) 한 걸음 기록 · 꺾던 쪽을 지우지 않음
 fresh(); run(100, 100); w0 = list(dt.st["win"]); cmd("F", 50, 25, 10000); assert dt.st["win"] == w0 != [] and dt.st["side"] == -1
 cmd("S")
+# 좌우 찾기 이어 하기 (12/04 11회차): 찾다가 선이 잠깐 보였다 다시 놓치면 처음부터가 아니라 이어서 → 첫 쪽 65° 뒤 반대쪽으로
+fresh(40); rrun(n=10); sent.clear()
+for _ in range(25):
+    rfollow(seen=False, fit=False, n=0, bx=255)
+s1 = dt.st["search"]; side1 = dt.st["side"]
+assert s1 is not None and any("|search|" in x for x in sent), sent
+dt.gyro["yaw"] = s1[1] + side1 * 40.0                                            # 첫 쪽으로 40° 돎
+rfollow(); rfollow()                                                             # 선이 잠깐 보임
+assert dt.st["search"] is None and dt.st["search_last"] is not None
+for _ in range(3):
+    rfollow(seen=False, fit=False, n=0, bx=255)                                  # 바로 다시 놓침
+assert dt.st["search"][1] == s1[1] and not dt.st["search2"], (dt.st["search"], s1)   # 처음부터가 아니라 이어서 (시작 각 그대로)
+dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 1)
+rfollow(seen=False, fit=False, n=0, bx=255)
+assert dt.st["search2"] and dt.st["side"] == -side1                              # 첫 쪽 다 봄 → 반대쪽
+# 반대쪽을 찾다가 선이 잠깐 보이면(그 장에서 side가 선 위치로 바뀌어도) 다시 놓쳤을 때 반대쪽으로 이어 찾고 바로 lost가 아님 (12회차 B 2)
+dt.gyro["yaw"] = s1[1] + side1 * (dt.SEARCH_FIRST_DEG + 2)
+rfollow(); dt.st["side"] = side1                                                 # 선 잡은 장에서 side가 첫 쪽으로 바뀐 경우
+sent.clear()
+for _ in range(3):
+    rfollow(seen=False, fit=False, n=0, bx=255)
+assert dt.st["search2"] and dt.st["side"] == -side1 and not any("|lost|" in x for x in sent), (dt.st["side"], sent)
+cmd("S")
+# Pi 돌기(M, 오른쪽 조향) 바로 뒤 F: 찾는 쪽은 오른쪽(-1)부터 (기본값 왼쪽이면 오른쪽 모서리에서 반대로 돎, 13회차)
+cmd("S"); cmd("M", 15, -40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == 1
+# M이 다 끝나 멈춘(done) 뒤에 F가 와도 3초 안이면 그 쪽부터 (14회차: 15 정면 걷기 M이 끝난 뒤 F → 왼쪽부터 찾음)
+cmd("S"); cmd("M", 50, -1, 1200); clock[0] += 1300; dt.tick_motion()
+assert dt.st["mode"] != "move", dt.st["mode"]
+clock[0] += 300; cmd("F", 50, 25, 5000); assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); clock[0] += dt.MSTEER_MS + 100
+cmd("F", 50, 25, 5000); assert dt.st["side"] == 1                                # 오래 전 돌기는 안 씀: 서 있다가 F는 예전대로
+cmd("S")
+# Pi가 왼쪽으로 돌린 직후 F에서 오른쪽 가지(branch -1 → side 오른쪽)가 보여도 찾는 쪽은 왼쪽 유지 (15회차 D 7: T자에서 오른쪽으로 돎)
+cmd("S"); cmd("M", 15, 40, 3000); clock[0] += 100; cmd("F", 50, 25, 5000)
+rfollow(branch=1, bd=20.0); rfollow(branch=1, bd=20.0)
+assert dt.st["side"] == 1, dt.st["side"]
+cmd("S"); dt.st["msteer"] = None
+# Pi가 오른쪽으로 돌린 직후 F에서 선 맞춤이 안 되고 맨 아래 띠가 왼쪽이어도(15 위 고리 선 조각) 찾는 쪽은 오른쪽 유지 (이벤트 6회차 C)
+cmd("S"); cmd("M", 50, -1, 1200); clock[0] += 1300; dt.tick_motion(); clock[0] += 100; cmd("F", 50, 25, 5000)
+assert dt.st["side"] == -1
+rfollow(fit=False, bx=20); rfollow(fit=False, bx=20)
+assert dt.st["side"] == -1, dt.st["side"]
+cmd("S"); dt.st["msteer"] = None
 print("sim_check ok")

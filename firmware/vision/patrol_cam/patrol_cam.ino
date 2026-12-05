@@ -4,11 +4,13 @@
 //      검정은 0xA8(화면 위 구역)·0xA9(가운데 구역, 못 찾으면 아래 구역), 7바이트. 0xB0은 세 구역 21바이트 [ID 5, 중심x, 중심y, 좌상x, 좌상y, 우하x, 우하y].
 //      좌표는 160x120 기준(가운데 x=80). 다른 레지스터는 0.
 //      매 줄 찾기 (rowscan.h): 줄마다 이어진 띠를 바닥 좌표로 바꿔 맞춘 선 방향 · 비켜남 · 곡률, 가지(옆으로 뻗은 선), 가로지르는 선을
-//      0xB2 16바이트로 (형식은 rowscan.h pack). 영상에는 따라간 줄 가운데를 빨간 점으로 그림.
+//      0xB2 16바이트로 (형식은 rowscan.h pack). 왼쪽 · 오른쪽 가지를 따로 본 값은 0xB3 8바이트 (pack3).
+//      영상에는 따라간 줄 가운데를 빨간 점으로 그림.
 //   2. 영상 보내기 (켤 때만): USB 시리얼로 JPEG를 이어 보낸다. 찾은 선 상자와 구역 경계를 그려서 보냄.
 //      Wi-Fi로도 http://<이름>.local/stream (MJPEG)으로 보낸다. 받는 쪽이 붙어 있는 동안만 만든다.
 //      /stream?raw=1은 상자·구역 경계 없이 JPEG 품질을 높여 보낸다 (Pi에서 ArUco 읽기용).
 //   3. ArUco(DICT_4X4_50) 찾기 (항상, aruco_lite.h): 0xB1 7바이트 [찾음 1/0, id, 가운데x, 가운데y(160x120), 한 변(160 기준), 0, 0].
+//      id는 맵 번호(1~15)만, 놓친 장은 MK_HOLD_MS 동안 마지막 값을 그대로 둠.
 //      장마다 결과를 메모리에 남겨 http://<이름>.local/marker 로 돌려줌 (주행 뒤 인식률 · 처음 잡은 자리 확인용).
 //   4. Wi-Fi: 저장한 Wi-Fi(최대 4개)를 차례로 시도하고, 20초 동안 못 붙으면 모듈 이름으로 Wi-Fi를 직접 띄운다(192.168.4.1).
 //   5. 기록: 실패 · Wi-Fi 상태 변화를 USB 시리얼에 "INFO|WARNING|ERROR t=켜진 뒤 초 내용" 한 줄로 (logLine). view.py가 시각을 붙여 찍음
@@ -74,7 +76,7 @@ static const int DATA_PINS[8] = {11, 9, 8, 10, 12, 18, 17, 16};  // Y2..Y9
 // 옆으로 누워 띠 가운데가 40칸 넘게 비켜나 버렸음(2026-11-27 주행 영상 89~90장). 한 구역 건너(아래 → 위)나 지난 장과는 JUMP_MAX
 #define JUMP_MAX 40
 #define TOUCH_GAP 6
-#define NEAR_KEEP 15  // 아래 구역을 이만큼(장) 놓쳐도 마지막 위치를 기준으로 씀 (약 0.5초)
+#define NEAR_KEEP 4   // 아래 구역을 이만큼(장) 놓쳐도 마지막 위치를 기준으로 씀 (약 0.13초, rowscan KEEP_FRAMES와 같게. 리뷰 F8)
 #define TRIO_REG 0xB0  // 이 레지스터를 읽으면 위 · 가운데 · 아래 구역 7바이트씩 21바이트 (가운데는 아래로 바꾸기 전 값)
 
 static uint8_t regs[256][7];  // I2C 레지스터 (주소 → 7바이트)
@@ -85,6 +87,7 @@ static rowscan::Table rtab;
 static rowscan::State rstate;
 static rowscan::Result rres;
 static uint8_t rowreg[rowscan::LEN];
+static uint8_t rowreg3[rowscan::LEN3];  // 0xB3: 같은 장의 왼쪽 · 오른쪽 가지 (rowscan.h pack3)
 static uint8_t trio[21];      // TRIO_REG
 static portMUX_TYPE regLock = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t reqReg = 0;
@@ -127,6 +130,12 @@ static SemaphoreHandle_t mkReady, mkFree;
 static MkLog *mlog = NULL;
 static volatile uint32_t mlogN = 0, mframes = 0;
 static volatile int mkId = -1;
+// 0xB1 유지: 마커를 한 장 놓쳐도(흔들림 · 각도) 마지막으로 찾은 값을 이만큼(ms) 그대로 둠. 다른 마커를 찾으면 바로 바꿈.
+// 보드는 0xB1을 0.2초마다만 읽어, 찾은 장 다음 장에 0으로 덮어쓰면 짧게 보인 마커를 통째로 놓쳤음 (리뷰 F1)
+#define MK_HOLD_MS 700
+// 받는 마커 번호 (미션맵 1~15, server/map_config.py MARKERS). 밖의 번호는 잘못 읽은 것으로 보고 0xB1에 넣지 않음 (/marker 기록에는 남김)
+#define MK_ID_MIN 1
+#define MK_ID_MAX 15
 static volatile uint8_t mkLine = 0;
 #define JPG_Q_RAW 80  // raw 영상: 작은 마커 칸이 뭉개지지 않게
 static httpd_handle_t httpd = NULL;
@@ -151,9 +160,9 @@ static void onReceive(int n) {
 
 static void onRequest() {
   uint8_t out[21];
-  int n = reqReg == TRIO_REG ? 21 : reqReg == rowscan::REG ? rowscan::LEN : 7;
+  int n = reqReg == TRIO_REG ? 21 : reqReg == rowscan::REG ? rowscan::LEN : reqReg == rowscan::REG3 ? rowscan::LEN3 : 7;
   portENTER_CRITICAL(&regLock);
-  memcpy(out, reqReg == TRIO_REG ? trio : reqReg == rowscan::REG ? rowreg : regs[reqReg], n);
+  memcpy(out, reqReg == TRIO_REG ? trio : reqReg == rowscan::REG ? rowreg : reqReg == rowscan::REG3 ? rowreg3 : regs[reqReg], n);
   portEXIT_CRITICAL(&regLock);
   Wire.write(out, n);
 }
@@ -266,8 +275,9 @@ static void detectTask(void *) {
     for (int y = 0; y < SH; y++)
       for (int x = 0; x < SW; x++) gray160[y * SW + x] = lineVal(px(fb->buf, x * 2, y * 2));
     rowscan::scan(gray160, rtab, rstate, rres);
-    uint8_t rr[rowscan::LEN];
+    uint8_t rr[rowscan::LEN], r3[rowscan::LEN3];
     rowscan::pack(rres, rstate.seq, rr);
+    rowscan::pack3(rres, rstate.seq, r3);
     // 아래(발 바로 앞) → 가운데 → 위 순서로, 바로 아래 구역 위치에서 이어지는 띠만 (JUMP_MAX)
     int k = nearMiss < NEAR_KEEP ? nearX : -1;
     findLine(fb->buf, 2, k, k, JUMP_MAX, aa);
@@ -279,6 +289,7 @@ static void detectTask(void *) {
     portENTER_CRITICAL(&regLock);
     memcpy(trio, a8, 7); memcpy(trio + 7, a9, 7); memcpy(trio + 14, aa, 7);
     memcpy(rowreg, rr, rowscan::LEN);
+    memcpy(rowreg3, r3, rowscan::LEN3);
     if (!a9[0]) memcpy(a9, aa, 7);  // Hiwonder 형식(0xA9): 가운데에서 놓치면 아래 구역. 중심 y(80~119)로 구분
     memcpy(regs[0xA8], a8, 7);
     memcpy(regs[0xA9], a9, 7);
@@ -510,14 +521,25 @@ static void markerTask(void *) {
   for (;;) {
     if (xSemaphoreTake(mkReady, portMAX_DELAY) != pdTRUE) continue;
     uint32_t t = millis();
-    int n = aruco::detect(mgray, mwork, MK_Y0, m, 4), b = -1;
-    for (int k = 0; k < n; k++) if (b < 0 || m[k].side > m[b].side) b = k;  // 여럿이면 가장 크게(가깝게) 보이는 것
+    int n = aruco::detect(mgray, mwork, MK_Y0, m, 4), b = -1, g = -1;
+    for (int k = 0; k < n; k++) {  // 여럿이면 가장 크게(가깝게) 보이는 것. b는 기록용(모든 번호), g는 0xB1용(맵 번호만)
+      if (b < 0 || m[k].side > m[b].side) b = k;
+      if (m[k].id >= MK_ID_MIN && m[k].id <= MK_ID_MAX && (g < 0 || m[k].side > m[g].side)) g = k;
+    }
+    static uint8_t held[7] = {0};  // 마지막으로 0xB1에 넣은 찾은 값
+    static uint32_t heldMs = 0;
     uint8_t r[7] = {0};
-    if (b >= 0) { r[0] = 1; r[1] = m[b].id; r[2] = m[b].cx / 2; r[3] = m[b].cy / 2; r[4] = min(255, (int)(m[b].side / 2)); }
+    if (g >= 0) {
+      r[0] = 1; r[1] = m[g].id; r[2] = m[g].cx / 2; r[3] = m[g].cy / 2; r[4] = min(255, (int)(m[g].side / 2));
+      memcpy(held, r, 7); heldMs = t;
+    } else if (held[0] && t - heldMs < MK_HOLD_MS) {
+      memcpy(r, held, 7);  // 이번 장만 놓침: 지난 값을 그대로
+    } else held[0] = 0;
     portENTER_CRITICAL(&regLock);
     memcpy(regs[MK_REG], r, 7);
     portEXIT_CRITICAL(&regLock);
-    mlog[mlogN % MK_LOG] = {t, (int8_t)(b >= 0 ? m[b].id : -1), r[3], r[4], mkLine};
+    uint8_t lsize = b >= 0 ? (uint8_t)min(255, (int)(m[b].side / 2)) : 0;
+    mlog[mlogN % MK_LOG] = {t, (int8_t)(b >= 0 ? m[b].id : -1), (uint8_t)(b >= 0 ? m[b].cy / 2 : 0), lsize, mkLine};
     mlogN++; mframes++;
     mkId = b >= 0 ? m[b].id : -1;
     xSemaphoreGive(mkFree);
@@ -548,9 +570,9 @@ static esp_err_t markerHandler(httpd_req_t *req) {
 // 저장값 · 선 찾기 상태 보기: GET /info (읽기만, 열쇠 없음). USB INFO의 설정 부분과 같은 이름
 static esp_err_t infoHandler(httpd_req_t *req) {
   char b[240];
-  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d\n",
+  snprintf(b, sizeof b, "thr=%d txp=%d name=%s nets=%d rssi=%d geom=%.1f,%.1f,%.1f rows=%d phi=%.1f a=%.2f br=%d brl=%.1f brr=%.1f\n",
            thr, (int)WiFi.getTxPower(), host, netN, (int)WiFi.RSSI(), geom.pitch, geom.camH, geom.back,
-           rres.rows, rres.phi, rres.a, rres.branch);
+           rres.rows, rres.phi, rres.a, rres.branch, rres.brL ? rres.brLD : 0.0f, rres.brR ? rres.brRD : 0.0f);
   httpd_resp_set_type(req, "text/plain");
   return httpd_resp_sendstr(req, b);
 }
@@ -685,17 +707,23 @@ void setup() {
   if (!cam) logLine("ERROR", "카메라 초기화 실패 → 선 · 마커 못 찾음 (레지스터 0, 보드는 선 없음으로 읽음)");
   if (!shot) logLine("ERROR", "PSRAM 부족: 영상 버퍼 %d B 못 잡음", W * H * 2);
   if (!cam || !shot) return;  // 카메라가 없으면 레지스터는 0으로 둠 (MechDog은 선 못 찾음으로 읽음)
-  xTaskCreatePinnedToCore(detectTask, "detect", 8192, NULL, 5, NULL, 1);
-  xTaskCreatePinnedToCore(streamTask, "stream", 8192, NULL, 3, NULL, 0);
-  mgray = (uint8_t *)ps_malloc(W * H);
-  uint8_t *wb = (uint8_t *)ps_malloc(aruco::workBytes(W, H));
-  mlog = (MkLog *)ps_malloc(sizeof(MkLog) * MK_LOG);
-  if (!mgray || !wb || !mlog) { mgray = NULL; logLine("ERROR", "PSRAM 부족: ArUco 찾기 끔 (0xB1은 못 찾음으로)"); return; }
-  mwork = {W, H, (uint32_t *)wb, wb + (W + 1) * (H + 1) * 4, (int32_t *)(wb + (W + 1) * (H + 1) * 4 + W * H)};
+  // 세마포 · ArUco 버퍼를 태스크보다 먼저: detectTask가 mgray를 보고 mkFree를 잡는데, 예전에는 detectTask를 띄운 뒤에 만들어
+  // 그 사이에 만들지 않은 세마포를 잡을 수 있었음 (리뷰 F19)
   mkReady = xSemaphoreCreateBinary();
   mkFree = xSemaphoreCreateBinary();
   xSemaphoreGive(mkFree);
-  xTaskCreatePinnedToCore(markerTask, "marker", 8192, NULL, 2, NULL, 0);
+  uint8_t *mg = (uint8_t *)ps_malloc(W * H);
+  uint8_t *wb = (uint8_t *)ps_malloc(aruco::workBytes(W, H));
+  mlog = (MkLog *)ps_malloc(sizeof(MkLog) * MK_LOG);
+  bool mkOn = mg && wb && mlog;
+  if (mkOn) {
+    mwork = {W, H, (uint32_t *)wb, wb + (W + 1) * (H + 1) * 4, (int32_t *)(wb + (W + 1) * (H + 1) * 4 + W * H)};
+    mgray = mg;
+  } else logLine("ERROR", "PSRAM 부족: ArUco 찾기 끔 (0xB1은 못 찾음으로)");
+  xTaskCreatePinnedToCore(detectTask, "detect", 8192, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(streamTask, "stream", 8192, NULL, 3, NULL, 0);
+  // 마커 찾기는 영상 보내기(3)보다 높게: 같은 코어 0에서 영상을 보내는 동안 마커 찾기가 밀려 장을 건너뛰었음 (리뷰 F3)
+  if (mkOn) xTaskCreatePinnedToCore(markerTask, "marker", 8192, NULL, 4, NULL, 0);
 }
 
 void loop() {
