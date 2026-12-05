@@ -9,6 +9,9 @@ from common import protocol
 from edge import config
 from edge.agent import Agent
 from edge.camera import SOI, EOI, Frame, split_jpegs
+config.PATROL_FROM_DOCK = 0   # E5: 기존 시험은 현장에서 patrol을 받는 경우도 다루므로 예전 동작으로
+config.START_ON15_S = 0.0   # E28: 기존 시험은 출발 직후 15를 읽는 경우가 많음
+config.MARKER_GONE_TURN = 0   # E18: 기존 시험은 '처음 본 뒤 TURN_APPROACH_S' 기준
 from edge.detect import (CLASS_CONF, CLASSES, Det, Voter, class_names, class_order_problems, filter_conf,
                          find_model, has_person, no_helmet)
 from edge.dog_link import BoardState, FakeDog, battery_pct, line_side
@@ -276,6 +279,10 @@ def check_agent(spool):
     run(ag, clock, 0.2)
     assert ag.status == "idle" and ag.target is None
 
+    ag.on_command(protocol.command("go", zone=7))
+    ag.on_board_event("color", 7)
+    assert ag.status == "idle" and ag.target is None
+
     # dock: 서버는 zone 없이 보냄 → 도크 출입구(DOCK_MARKER 15)까지 감. 가는 길의 다른 마커에서는 안 멈춤
     ag.reporter.inbox.put(("cmd", protocol.command("dock")))
     run(ag, clock, 0.2)
@@ -354,6 +361,7 @@ def check_agent(spool):
 
     # 안전모: 맨머리 5장 중 3장 → helmet 보고 1번 (쿨다운)
     ag, dog, clock, events, _ = make(spool, model=Det1([Det("person", 0.9, ()), Det("head", 0.8, ())]))
+    ag.dispatched = True   # E23: 감지 시험은 출발한 로봇으로
     run(ag, clock, 2.0)
     assert [e[0] for e in events] == ["helmet"] and events[0][2]["conf"] == 0.8
     assert ("A", config.VOICE_HELMET, config.VOICE_VOLUME) in dog.sent
@@ -372,6 +380,11 @@ def check_agent(spool):
 
     # 불꽃: 5장 중 3장 fire → flame 보고 1번 (쿨다운), 같은 장으로 안전모 판정도 함
     ag, dog, clock, events, _ = make(spool, model=Det1([Det("fire", 0.77, ()), Det("head", 0.9, ())]))
+    ag.dispatched = True
+    ag.dock_phase = "queue"
+    run(ag, clock, 2.0)
+    assert not events
+    ag.dock_phase = None
     run(ag, clock, 2.0)
     assert sorted(e[0] for e in events) == ["flame", "helmet"], events
     assert [e[2]["conf"] for e in events if e[0] == "flame"] == [0.77]
@@ -782,6 +795,7 @@ def check_web(spool):
     from edge.webview import WebView, collect, SysStats
 
     ag, dog, clock, events, states = make(spool, model=Det1([Det("head", 0.8, (1, 2, 30, 40))]))
+    ag.dispatched = True   # E23
     run(ag, clock, 0.3)
     assert ag.last_dets["dets"] == [{"cls": "head", "conf": 0.8, "box": [1, 2, 30, 40]}]
     s = collect(ag, SysStats(), None)
@@ -809,6 +823,7 @@ def check_web(spool):
 def check_turn(spool):
     """갈림길: 역할 · 지난 마커 · 지금 마커로 방향을 정하고, left · right면 조금 더 걷고 M으로 돈 뒤
     원래 선이 빠지고 새 선이 가운데에 머물면 F (line을 받을 때). 모서리 · 같은 방향 M 다시 · 최대 각도 · 서서 읽은 마커"""
+    config.TURN_MIN_DEG = 0.0   # E4: 아래 시험은 yaw를 돌리지 않으므로 최소 각도를 끔
     ag, dog, clock, events, states = make(spool)
     run(ag, clock, 0.5)
     ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
@@ -1009,10 +1024,200 @@ def check_turn(spool):
     assert ag4.status == "patrol" and ag4.turn["name"] == "right", ag4.turn
     ag4.turn = None
     # B 동선에 없는 마커(10, 5에서 못 꺾고 내려감 등): 안전 정지 hold route
+    # K5: 한 번은 방향 모름으로 두고 계속, 다음 마커도 동선에 안 맞으면 멈춤
     dog4.inject("E", 1, "color", 10)
     run(ag4, clock4, 0.3)
-    assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None
+    assert ag4.status == "patrol" and ag4.hold is None and float(ag4.marker) == 2, ag4.marker   # E15: 되돌림
+    dog4.inject("E", 1, "color", 10)   # 다시 10 → 2번 연속이라 멈춤
+    run(ag4, clock4, 0.3)
+    assert ag4.status == "idle" and ag4.hold == "route" and ag4.turn is None, (ag4.status, ag4.hold)
 
+
+
+def check_k(spool):
+    """실험 K (12/04): K1 도는 중 마커 · K2 돌기 중 wait · K3 M 답 없음 · K4 빠짐 2번 연속 · K6 보드가 먼저 돎 · E7b 15 yaw"""
+    saved = (config.TURN_MIN_DEG, config.DOCK_OUT_YAW_DEG, config.PATROL_FROM_DOCK)
+    config.TURN_MIN_DEG, config.PATROL_FROM_DOCK = 0.0, 1
+    try:
+        M = lambda d: ("M", config.TURN_STRIDE, d * config.TURN_ANGLE, config.TURN_MS)  # noqa: E731
+        Ms = lambda dog: [x for x in dog.sent if x[0] == "M"]  # noqa: E731
+        ag, dog, clock, _, _ = make(spool / "k1")
+        run(ag, clock, 0.5)
+        ag.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag, clock, 0.5)
+        for m in (15, 12, 7):
+            dog.inject("E", 1, "color", m)
+            run(ag, clock, 0.3)
+        run(ag, clock, config.TURN_APPROACH_S + 0.3)
+        assert Ms(dog) == [M(1)] and ag.turn["yaw0"] is not None
+        # K1: 도는 중 마커 6 → 기록만, 돌기 유지
+        dog.inject("E", 1, "color", 6)
+        run(ag, clock, 0.3)
+        assert ag.turn is not None and ag.turn["name"] == "left" and float(ag.marker) == 6
+        # K3: M에 ok가 없으면 다시 보냄, M_RETRY 넘으면 안전 정지
+        n0 = len(Ms(dog))
+        ag.m_wait = {"at": clock.t - 1, "n": 0}
+        run(ag, clock, 0.1)
+        assert len(Ms(dog)) == n0 + 1 and ag.m_wait["n"] == 1
+        run(ag, clock, 0.2)
+        ag.m_wait = {"at": clock.t - 1, "n": config.M_RETRY}
+        ag._m_ack_tick(clock.t)
+        assert ag.hold == "no_ack" and ag.status == "idle"
+        # K2: 돌던 중 wait → resume하면 같은 쪽으로 바로 다시 돎
+        ag2, dog2, clock2, _, _ = make(spool / "k2")
+        run(ag2, clock2, 0.5)
+        ag2.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag2, clock2, 0.5)
+        for m in (15, 12, 7):
+            dog2.inject("E", 1, "color", m)
+            run(ag2, clock2, 0.3)
+        run(ag2, clock2, config.TURN_APPROACH_S + 0.3)
+        assert ag2.turn["yaw0"] is not None
+        ag2.reporter.inbox.put(("cmd", {"cmd": "wait"}))
+        run(ag2, clock2, 0.3)
+        assert ag2.turn is None and ag2.saved_turn["name"] == "left"
+        dog2.sent.clear()
+        ag2.reporter.inbox.put(("cmd", {"cmd": "resume"}))
+        run(ag2, clock2, 0.3)
+        assert Ms(dog2) == [M(1)] and ag2.saved_turn is None, dog2.sent
+        # K4: 한 장만 -1이면 빠짐 아님, 2장 연속이면 빠짐
+        t = ag2.turn
+        t["gone"], t["gc"] = False, 0
+        dog2.line = -1.0
+        run(ag2, clock2, 0.1)
+        dog2.line = 80.0
+        run(ag2, clock2, 0.1)
+        assert not ag2.turn["gone"]
+        dog2.line = -1.0
+        run(ag2, clock2, 0.3)
+        assert ag2.turn["gone"]
+        # K6: 아직 시작 안 한 돌기는 보드 corner 이벤트로 취소
+        ag3, dog3, clock3, _, _ = make(spool / "k6")
+        run(ag3, clock3, 0.5)
+        ag3.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag3, clock3, 0.5)
+        for m in (15, 12, 7):
+            dog3.inject("E", 1, "color", m)
+            run(ag3, clock3, 0.1)
+        assert ag3.turn is not None and ag3.turn["yaw0"] is None
+        dog3.inject("E", 1, "corner", 1)
+        run(ag3, clock3, 0.1)
+        assert ag3.turn is None
+        # dog 1.34 brl: T자 막대도 세는 왼쪽 가지 거리가 가까우면 시간 대기 없이 바로 돎
+        ag5, dog5, clock5, _, _ = make(spool / "brl")
+        run(ag5, clock5, 0.5)
+        ag5.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag5, clock5, 0.5)
+        for m in (15, 12, 7):
+            dog5.inject("E", 1, "color", m)
+            run(ag5, clock5, 0.1)
+        ag5.board.values["brl"] = 10.0
+        run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
+        assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
+        # E18: 마커가 사라지면(color -) 그때 돌기 시작, 안 사라지면 MARKER_GONE_MAX_S 뒤
+        marker_turn_y = config.MARKER_TURN_Y
+        config.MARKER_GONE_TURN, config.MARKER_TURN_Y = 1, 0
+        try:
+            ag9, dog9, clock9, _, _ = make(spool / "e18")
+            run(ag9, clock9, 0.5)
+            ag9.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+            run(ag9, clock9, 0.5)
+            for m in (15, 12, 7):
+                dog9.inject("E", 1, "color", m)
+                run(ag9, clock9, 0.1)
+            run(ag9, clock9, 0.3)
+            assert ag9.turn is not None and ag9.turn["yaw0"] is None, "사라지기 전에는 안 돎"
+            ag9.board.values["mky"] = 48.0   # E19 옵션을 끄면 가까운 마커에도 바로 돌지 않음
+            run(ag9, clock9, 0.1)
+            assert ag9.turn["yaw0"] is None
+            dog9.inject("E", 1, "color", "-")   # 한 장 놓침: 이것만으로는 안 돎
+            run(ag9, clock9, 0.1)
+            assert ag9.turn["yaw0"] is None
+            ag9.turn["seen"] = clock9.t   # 보드가 같은 마커를 다시 보냄(아직 보임)
+            run(ag9, clock9, config.MARKER_GONE_GAP_S * 0.5)
+            assert ag9.turn["yaw0"] is None
+            run(ag9, clock9, config.MARKER_GONE_GAP_S + config.MARKER_GONE_WAIT_S + 0.3)
+            assert ag9.turn["yaw0"] is not None and ag9.turn.get("gone_at")
+            # E19: mky가 MARKER_TURN_Y 이상이면 바로 돎
+            config.MARKER_TURN_Y = 48
+            ag10, dog10, clock10, _, _ = make(spool / "e19")
+            run(ag10, clock10, 0.5)
+            ag10.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+            run(ag10, clock10, 0.5)
+            for m in (15, 12, 7):
+                dog10.inject("E", 1, "color", m)
+                run(ag10, clock10, 0.1)
+            assert ag10.turn["yaw0"] is None
+            ag10.board.values["mky"] = float(config.MARKER_TURN_Y)
+            run(ag10, clock10, config.MARKER_GONE_WAIT_S + 0.3)
+            assert ag10.turn["yaw0"] is not None and ag10.turn.get("ymax") == config.MARKER_TURN_Y
+        finally:
+            config.MARKER_GONE_TURN, config.MARKER_TURN_Y = 0, marker_turn_y
+        # E16: 위 구역에만 보인 선이 가운데에 TURN_FAR_HOLD_S 넘게 있으면 받음 (짧으면 안 받음)
+        ag8, dog8, clock8, _, _ = make(spool / "e16")
+        run(ag8, clock8, 0.5)
+        ag8.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag8, clock8, 0.5)
+        for m in (15, 12, 7):
+            dog8.inject("E", 1, "color", m)
+            run(ag8, clock8, 0.1)
+        run(ag8, clock8, config.TURN_APPROACH_S + 0.3)
+        assert ag8.turn is not None and ag8.turn["yaw0"] is not None
+        dog8.line, dog8.near, dog8.mid, dog8.far = -1.0, -1.0, -1.0, -1.0
+        run(ag8, clock8, 0.5)
+        dog8.line, dog8.far = 79.0, 79.0
+        run(ag8, clock8, config.TURN_FAR_HOLD_S * 0.5)
+        assert ag8.turn is not None
+        run(ag8, clock8, config.TURN_FAR_HOLD_S + config.TURN_LINE_HOLD_S + 0.2)
+        assert ag8.turn is None
+        # E13: 켜진 뒤 출발 명령을 안 받은 로봇은 보이는 마커를 위치로 안 받음
+        ag7, dog7, clock7, _, _ = make(spool / "e13")
+        run(ag7, clock7, 0.5)
+        dog7.inject("E", 1, "color", 10)
+        run(ag7, clock7, 0.2)
+        assert ag7.marker is None, ag7.marker
+        # E10: 8 다음에 15가 오면 잘못 읽음 → 무시, 마커 기억은 8 그대로
+        ag6, dog6, clock6, _, _ = make(spool / "e10")
+        run(ag6, clock6, 0.5)
+        ag6.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
+        run(ag6, clock6, 0.5)
+        for m in (15, 12, 7, 6):
+            dog6.inject("E", 1, "color", m)
+            run(ag6, clock6, 0.1)
+        ag6.turn = None
+        dog6.inject("E", 1, "color", 15)
+        run(ag6, clock6, 0.1)
+        assert float(ag6.marker) == 6 and ag6.turn is None and ag6.status == "patrol", (ag6.marker, ag6.turn)
+        ag6.on_command({"cmd": "dock"})
+        ag6.on_board_event("color", 15)
+        assert ag6.status == "dock" and ag6.target == 15 and ag6.dock_phase != "in"
+        ag6.on_board_event("color", 12)
+        ag6.on_board_event("color", 15)
+        assert ag6.target is None and ag6.dock_phase == "in"
+        # E7b: 15 도크 나감은 DOCK_OUT_YAW_DEG만큼 돌면 F
+        config.DOCK_OUT_YAW_DEG = 40.0
+        ag4, dog4, clock4, _, _ = make(spool / "e7")
+        run(ag4, clock4, 0.5)
+        ag4.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "A"}))
+        run(ag4, clock4, 0.5)
+        dog4.inject("E", 1, "color", 15)
+        run(ag4, clock4, config.DOCK_APPROACH_S + 0.5)
+        assert ag4.dock_phase == "out" and ag4.turn is not None and ag4.turn["yaw0"] is not None, ag4.turn
+        y0 = dog4.yaw or 0.0
+        dog4.line, dog4.far = 100.0, 120.0   # E21: 먼 줄기가 아직 오른쪽 → 41°에서도 안 넘김
+        dog4.yaw = y0 + ag4.turn["dir"] * 41
+        run(ag4, clock4, 0.3)
+        assert ag4.turn is not None
+        dog4.far = 82.0                      # 먼 줄기가 정면 → 넘김: E24 정면으로 곧장 걷고(M 0) 보드 done 뒤 F
+        dog4.sent.clear()
+        run(ag4, clock4, 0.3)
+        assert ag4.turn is None and ("M", config.PATROL_STRIDE, -1, config.DOCK_STRAIGHT_MS) in dog4.sent, dog4.sent
+        assert not any(x[0] == "F" for x in dog4.sent)
+        dog4.inject("E", 9, "done", 1)
+        run(ag4, clock4, 0.3)
+        assert any(x[0] == "F" for x in dog4.sent)
+    finally:
+        config.TURN_MIN_DEG, config.DOCK_OUT_YAW_DEG, config.PATROL_FROM_DOCK = saved
 
 def check_logs(d):
     """기록 설정: 루트 WARNING · edge INFO, 남의 INFO는 안 남음, 파일에 날짜 · 밀리초 · 파일:줄, 크기 차면 돌려 씀"""
@@ -1058,6 +1263,7 @@ def check_latency(spool):
     from edge.dog_link import DGap
 
     ag, dog, clock, events, states = make(spool, model=Det1([]))
+    ag.dispatched = True   # E23
     ag.model.ms = 41.27
     st = ag.state()
     assert st["alive_ts_ms"] is None and st["alive_hold_ms"] is None and st["health"]["board"]["ack_ms"] is None
@@ -1396,6 +1602,7 @@ if __name__ == "__main__":
         check_led_id(Path(d) / "led")
         check_patrol(Path(d) / "p")
         check_turn(Path(d) / "t")
+        check_k(Path(d) / "k")
         check_server(Path(d) / "s")
         check_health(Path(d) / "h")
         check_web(Path(d) / "w")
