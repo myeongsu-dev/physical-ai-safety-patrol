@@ -1,0 +1,22 @@
+# Pi 5가 켜지면 바닥 비전 모듈 화면(firmware/vision/view.py, 8090)을 자동 실행 (죽으면 3초 뒤 다시)
+# 보는 사람이 없으면 모듈 영상을 받지 않으므로 늘 켜 둬도 주행에 부담 없음. 켜져 있으면 대시보드 로봇 카드에 "바닥 비전 화면" 링크가 나옴
+# 설치: sudo cp edge/potent-floor-view.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#       sudo systemctl enable --now potent-floor-view
+# 기록: journalctl -u potent-floor-view -f
+# 계정·경로는 지금 Pi 기준 (potent-edge.service와 같음). 다른 Pi면 아래 세 줄을 고칠 것
+[Unit]
+Description=potent floor vision view (Raspberry Pi 5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi5
+WorkingDirectory=/home/pi5/physical-ai-safety-patrol
+ExecStart=/home/pi5/physical-ai-safety-patrol/.venv/bin/python firmware/vision/view.py
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=potent-floor-view
+
+[Install]
+WantedBy=multi-user.target

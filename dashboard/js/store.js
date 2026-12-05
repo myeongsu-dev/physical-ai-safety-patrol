@@ -1,14 +1,14 @@
 // 화면 상태. 서버에서 받은 메시지를 모아 두고, 화면에 보여 줄 값을 계산한다.
 // 화면(DOM)은 건드리지 않는다. 그래서 selfcheck.mjs에서 node로 바로 시험할 수 있다.
 
-import { DOCK_MARKER } from "./mapdata.js";
+import { DOCK_MARKER, MARKERS, compass, flameWhere } from "./mapdata.js";
 
 // 팀 로봇 4대 (Pi의 ROBOT_ID). 서버가 아직 한 번도 못 본 로봇도 "끊김"으로 센다
 export const ROBOTS = ["A", "B", "C", "D"];
 
 // 화면에 보이는 로봇 이름. 서버·Pi와 주고받는 이름(ROBOT_ID)은 A~D 그대로 두고 화면에서만 바꾼다.
 // 팀 공통 이름으로 정함 (README "화면 용어")
-export const ROBOT_LABEL = { A: "MD-1", B: "MD-2", C: "MD-3", D: "MD-4" };
+export const ROBOT_LABEL = { A: "MD-A", B: "MD-B", C: "MD-C", D: "MD-D" };
 
 export function robotLabel(name) {
   return ROBOT_LABEL[name] ?? String(name);
@@ -22,6 +22,9 @@ export function createStore() {
     server: "connecting", // connecting · open · closed
     serverSince: Date.now(), // 지금 server 상태가 된 시각 (ms)
     robots: {}, // 로봇 이름 → 마지막 state 메시지
+    // 로봇 이름 → 가던 방향 (N·E·S·W). 마커가 바뀔 때 지난 마커 → 새 마커 방향 (server/fleet.py heading과 같은 방법).
+    // 불꽃 경보 자리를 두 마커 사이 길로 셀 때 쓴다. 화면을 새로 열면 다음 마커를 지날 때까지 모름
+    heading: {},
     seen: {}, // 로봇 이름 → 마지막으로 연락된 시각 (ms). 모르면 null
     offline: {}, // 로봇 이름 → 서버가 끊겼다고 알려 줌 (online:false)
     mode: "normal",
@@ -58,6 +61,10 @@ export const DROPPED_TYPES = ["heat"];
 
 export function apply(store, msg, now = Date.now()) {
   if (msg.kind === "state") {
+    const prevMarker = store.robots[msg.robot]?.marker;
+    if (prevMarker in MARKERS && msg.marker in MARKERS && prevMarker !== msg.marker) {
+      store.heading[msg.robot] = compass(prevMarker, msg.marker);
+    }
     store.robots[msg.robot] = msg;
     // 마커 못 읽음 정지: hold가 온 뒤 풀리면(다시 출발) 이유도 끝
     const ma = store.markerAlerts[msg.robot];
@@ -146,10 +153,18 @@ function remember(store, msg) {
     event: { ...(prev?.event ?? {}), ...msg },
     // 경보에는 경로가 없어서, 받은 순간 그 로봇이 맡고 있던 경로를 같이 적어 둔다
     role: prev?.role ?? store.robots[msg.robot]?.role ?? null,
+    // 불꽃 경보 자리: 받은 순간 로봇이 가던 방향으로 센 [마커, 다음 마커] 길, 방향을 모르면 마커 하나.
+    // 사진이 뒤에 붙어 다시 와도 처음 값 그대로 (그 사이 로봇이 움직였을 수 있음)
+    where: prev ? prev.where : msg.type === "flame" ? flameWhere(msg.marker, store.heading[msg.robot]) : null,
   });
   while (store.history.size > HISTORY_MAX) {
     store.history.delete(Math.min(...store.history.keys()));
   }
+}
+
+// 경보 자리: 불꽃 경보면 [마커, 다음 마커] 길일 수 있고, 아니면 마커 번호 (모르면 null)
+export function alertWhere(store, e) {
+  return store.history.get(e?.id)?.where ?? e?.marker ?? null;
 }
 
 // 서버에서 꺼내 온 지난 경보(GET /events)를 경보 이력에 합친다. 해제 안 된 경보 목록(events)은 건드리지 않는다
@@ -164,6 +179,7 @@ export function loadHistory(store, list) {
     store.history.set(e.id, {
       event: keep ? { ...e, ...pick(prev.event, ["checked", "checked_at", "false_alarm"]) } : { ...(prev?.event ?? {}), ...e },
       role: prev?.role ?? null,
+      where: prev?.where ?? null, // 지난 경보는 받은 때의 방향을 모름: 마커 하나로 봄
     });
   }
   while (store.history.size > HISTORY_MAX) {
@@ -290,6 +306,7 @@ export const HOLD_TEXT = {
   not_ready: "출발 못 함: 보드·센서 준비 안 됨",
   exit: "Pi 프로그램 꺼짐",
   lap_done: "순찰 완료: 정한 바퀴를 돌고 충전 스테이션에 도착",
+  calib: "정지: 바닥 카메라 각도 맞추는 중 (끝나면 저절로 풀림)",
   dock: "안전 정지: 충전 스테이션 출입이 제시간에 안 끝남", // Pi가 도크 출입(꺾기 포함) 시간 상한을 넘김 (DOCK_IN_MAX_S · DOCK_OUT_MAX_S)
 };
 export function robotStop(msg) {
@@ -316,7 +333,7 @@ export function robotWaiting(msg) {
   return !!msg && msg.status === "idle" && msg.hold === "wait";
 }
 
-// 사람 호출 목록 (먼저 온 것부터). 화면 말: "MD-2 연결 끊김, 마커 1로 가 주세요"
+// 사람 호출 목록 (먼저 온 것부터). 화면 말: "MD-B 연결 끊김, 마커 1로 가 주세요"
 // 갈 곳은 멈출 마커(stop_marker). 모르면 마지막 마커(marker)
 export function linkAlertList(store) {
   return Object.values(store.linkAlerts).sort((a, b) => a.since - b.since || String(a.robot).localeCompare(String(b.robot)));

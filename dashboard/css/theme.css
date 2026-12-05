@@ -172,7 +172,6 @@ html:not([data-theme="dark"]) .photo.none { border-radius: 0; }
 html:not([data-theme="dark"]) .check, html:not([data-theme="dark"]) .popup .check { background: var(--accent); border-color: var(--accent); border-radius: 0; font-weight: 400; text-align: left; }
 html:not([data-theme="dark"]) .check-row .check.false-alarm { background: #393939; border-color: #393939; color: #fff; }
 html:not([data-theme="dark"]) .popup-close { border-radius: 0; border: 0; background: transparent; color: var(--accent); text-align: left; }
-html:not([data-theme="dark"]) .kpi-pick { border-radius: 0; border-color: var(--line); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3); }
 html:not([data-theme="dark"]) .login { border-radius: 0; border-top-color: var(--accent); }
 html:not([data-theme="dark"]) .login input { border: 0; border-bottom: 1px solid #8d8d8d; background: #f4f4f4; border-radius: 0; }
 html:not([data-theme="dark"]) .login-btn { border-radius: 0; background: var(--accent); border-color: var(--accent); }
@@ -278,13 +277,12 @@ html[data-theme="dark"] .stat-table th { color: var(--muted); }
 /* 팝업 · 버튼 */
 html[data-theme="dark"] .popup-wrap { background: rgba(3, 8, 18, 0.7); }
 html[data-theme="dark"] .popup { background: #0f1b31; border: 1px solid var(--line); border-top-width: 4px; border-radius: 14px; }
+html[data-theme="dark"] #popup.docked .popup { box-shadow: none; } /* 옆 팝업: 다크 모드는 그림자 없이 경계선만 */
 html[data-theme="dark"] .photo.none { background: #0b1527; border-color: var(--line); }
 html[data-theme="dark"] .popup .check, html[data-theme="dark"] .check { background: #1f55b8; border-color: #3b7cf0; color: #fff; border-radius: 10px; }
 html[data-theme="dark"] .check-row .check.false-alarm { background: transparent; color: var(--text); border-color: var(--line); }
 html[data-theme="dark"] .popup-close { background: transparent; border-color: var(--line); color: var(--muted); border-radius: 10px; }
 html[data-theme="dark"] .done-text { border-color: var(--line); }
-html[data-theme="dark"] .kpi-pick { background: #0f1b31; border-color: var(--accent); border-radius: 10px; }
-html[data-theme="dark"] .kpi-pick button:hover { background: #172a4b; }
 html[data-theme="dark"] .login { background: #0f1b31; border-top-color: var(--accent); }
 html[data-theme="dark"] .login input { background: #0b1527; color: var(--text); border-color: var(--line); }
 html[data-theme="dark"] .login-btn { background: var(--accent); border-color: var(--accent); color: #04111d; }
@@ -293,7 +291,7 @@ html[data-theme="dark"] .kpi { flex-wrap: wrap; align-content: center; row-gap: 
 html[data-theme="dark"] .kpi-label { flex-basis: 100%; margin-right: 0; font-size: 12px; overflow: visible; white-space: normal; word-break: keep-all; text-overflow: clip; }
 /* 탭 글자가 한 줄에 들어가게 */
 @media (min-width: 901px) {
-  html[data-theme="dark"] .shell.has-tabs { grid-template-columns: 200px minmax(0, 1fr); }
+  html[data-theme="dark"] .shell.has-tabs { grid-template-columns: 252px minmax(0, 1fr); }
 }
 html[data-theme="dark"] .tab { white-space: nowrap; }
 
