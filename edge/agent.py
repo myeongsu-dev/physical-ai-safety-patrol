@@ -27,6 +27,7 @@ TURN_APPROACH_S 더 선을 따라간 뒤 M으로 제자리 돌기. straight는 F
 import argparse
 import collections
 import logging
+import os
 import queue
 import signal
 import subprocess
@@ -102,7 +103,8 @@ class Agent:
         self.status = "idle"
         self.mode = "normal"
         self.role = None          # 서버가 patrol로 정해 준 순찰 역할 A·B (ROBOT_ID와 별개)
-        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock·route (patrol·resume으로만 풀림)
+        self.hold = None          # 다시 걷지 않는 이유: stop·wait·guide·link·stream·line·board·no_ack·send·server·battery·not_ready·dock·route (patrol·resume으로만 풀림), calib (각도 맞추기가 끝나면 Pi가 풂)
+        self.calib_prev = None    # 각도 맞추기 전 hold (끝나면 되돌림)
         self.acked = False        # 지금 이동(F)을 보드가 ok 했는지
         self.await_ack = None     # 보드 답을 기다리는 F를 보낸 시각
         self.line_lost_since = None
@@ -214,6 +216,7 @@ class Agent:
         self._watch_link(now)
         self._watch_server(now)
         self._watch_battery(now)
+        self._watch_calib()
         self._vision(now)
         self._keepalive(now)
         self._sync_led(now)
@@ -552,6 +555,8 @@ class Agent:
             return "보드 측정값(D)이 안 옴"
         if self._battery_low():
             return "배터리 %s%% (%d%% 이하)" % (self.battery, config.BATTERY_STOP_PCT)
+        if self._calib_on():
+            return "바닥 카메라 각도 맞추는 중"
         if self.board.commands is not None and "F" not in self.board.commands:
             return "보드가 F를 지원하지 않음 (main.py 확인)"
         if config.LINE_GUARD and "line" in self.board.chans:
@@ -997,6 +1002,29 @@ class Agent:
         if self._battery_low() and self.status in WATCHED and self.hold != "battery":
             log.warning("배터리 %s%% (최근 %.0f초 평균) → 멈춤", self.battery, config.BATTERY_AVG_S)
             self._safe_halt("battery")
+
+    @staticmethod
+    def _calib_on():
+        """view.py가 바닥 카메라 각도를 맞추는 중인지 (표시 파일이 FLOOR_CALIB_STALE_S 안에 갱신됨)"""
+        try:
+            return time.time() - os.stat(config.FLOOR_CALIB_FLAG).st_mtime < config.FLOOR_CALIB_STALE_S
+        except OSError:
+            return False
+
+    def _watch_calib(self):
+        """각도 맞추는 동안 hold "calib"로 세워 두고(서버도 안 내보냄), 끝나면 전 hold로 되돌려 다시 일을 받게 함.
+        그사이 stop 같은 다른 hold가 들어왔으면 그대로 둠 (사람이 풂)"""
+        on = self._calib_on()
+        if on and self.hold != "calib" and self.calib_prev is None and self.status != "guide":
+            self.calib_prev = (self.hold,)
+            self._safe_halt("calib")
+            self.next_state = 0.0
+        elif not on and self.calib_prev is not None:
+            if self.hold == "calib":
+                log.info("바닥 카메라 각도 맞추기 끝 → hold %s로 되돌림", self.calib_prev[0])
+                self.hold = self.calib_prev[0]
+                self.next_state = 0.0
+            self.calib_prev = None
 
     def on_mode(self, msg):
         mode = msg.get("mode")

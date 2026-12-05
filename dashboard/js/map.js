@@ -352,17 +352,6 @@ export function guideLayer(evac) {
   return s;
 }
 
-// 마커 자리를 글로 (경보 팝업의 위치 글). 비상구 앞 · 갈림길 · 충전 스테이션은 이름으로, 나머지는 옆 구역으로
-const PLACE_NAME = { 5: "비상구 1 앞", 9: "비상구 2 앞", 7: "가운데 갈림길 (위)", 12: "가운데 갈림길 (아래)", 15: "충전 스테이션 출입구" };
-export function markerPlaceText(marker) {
-  const p = MARKER_POS[marker];
-  if (!p) return "";
-  if (PLACE_NAME[marker]) return PLACE_NAME[marker];
-  const [x, y] = p, m = 130;
-  const near = Object.entries(ZONES).filter(([, r]) => x >= r.x - m && x <= r.x + r.w + m && y >= r.y - m && y <= r.y + r.h + m).map(([k]) => k);
-  return near.length ? `${near.join(" · ")} 옆` : "";
-}
-
 // 작은 지도(경보 팝업)의 "경보" 글자 자리. 기본은 원 위 (작은 지도에는 로봇 표시가 없음).
 // 큰 지도의 "화재"는 로봇 표시를 피해 fireLabelAt (원 아래)
 //   15번: 위에 다른 마커가 가까워 원 왼쪽
@@ -376,7 +365,17 @@ function labelAt(marker, gap) {
 }
 
 // 작은 지도(경보 팝업)의 경보 자리 표시: 빨간 원과 "경보" 글자. 글자는 지도 폭에 맞춰 커진다 (css .map-label)
-export function alertSpot(marker) {
+// 불꽃 경보 자리가 두 마커 사이 길 [a, b]면 그 길을 빨간 띠로 칠하고 "경보" 글자는 길 가운데 (fireLayer의 불난 길과 같은 자리)
+export function alertSpot(where) {
+  if (Array.isArray(where)) {
+    const seg = corridorPoints(where[0], where[1]);
+    if (!seg) return alertSpot(where[0]);
+    const [x, y] = midPoint(seg);
+    const upright = Math.abs(seg.at(-1)[1] - seg[0][1]) > Math.abs(seg.at(-1)[0] - seg[0][0]);
+    return `<polyline class="alert-path" points="${points(seg)}" fill="none" stroke="#ff4d4d" stroke-width="34" stroke-opacity="0.55" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<text class="map-label map-label-alert" ${upright ? `x="${x + 50}" y="${y}" text-anchor="start" dominant-baseline="central"` : `x="${x}" y="${y + 50}" text-anchor="middle" dominant-baseline="hanging"`} font-size="40" font-weight="700" fill="#ff4d4d" ${HALO}>경보</text>`;
+  }
+  const marker = where;
   const p = MARKER_POS[marker];
   if (!p) return "";
   const [x, y] = p;
