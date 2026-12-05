@@ -279,6 +279,10 @@ def check_agent(spool):
     run(ag, clock, 0.2)
     assert ag.status == "idle" and ag.target is None
 
+    ag.on_command(protocol.command("go", zone=7))
+    ag.on_board_event("color", 7)
+    assert ag.status == "idle" and ag.target is None
+
     # dock: 서버는 zone 없이 보냄 → 도크 출입구(DOCK_MARKER 15)까지 감. 가는 길의 다른 마커에서는 안 멈춤
     ag.reporter.inbox.put(("cmd", protocol.command("dock")))
     run(ag, clock, 0.2)
@@ -376,7 +380,11 @@ def check_agent(spool):
 
     # 불꽃: 5장 중 3장 fire → flame 보고 1번 (쿨다운), 같은 장으로 안전모 판정도 함
     ag, dog, clock, events, _ = make(spool, model=Det1([Det("fire", 0.77, ()), Det("head", 0.9, ())]))
-    ag.dispatched = True   # E23: 감지 시험은 출발한 로봇으로
+    ag.dispatched = True
+    ag.dock_phase = "queue"
+    run(ag, clock, 2.0)
+    assert not events
+    ag.dock_phase = None
     run(ag, clock, 2.0)
     assert sorted(e[0] for e in events) == ["flame", "helmet"], events
     assert [e[2]["conf"] for e in events if e[0] == "flame"] == [0.77]
@@ -1107,7 +1115,8 @@ def check_k(spool):
         run(ag5, clock5, config.TURN_APPROACH_MIN_S + 0.2)
         assert ag5.turn is not None and ag5.turn["yaw0"] is not None and Ms(dog5) == [M(1)]
         # E18: 마커가 사라지면(color -) 그때 돌기 시작, 안 사라지면 MARKER_GONE_MAX_S 뒤
-        config.MARKER_GONE_TURN = 1
+        marker_turn_y = config.MARKER_TURN_Y
+        config.MARKER_GONE_TURN, config.MARKER_TURN_Y = 1, 0
         try:
             ag9, dog9, clock9, _, _ = make(spool / "e18")
             run(ag9, clock9, 0.5)
@@ -1118,7 +1127,7 @@ def check_k(spool):
                 run(ag9, clock9, 0.1)
             run(ag9, clock9, 0.3)
             assert ag9.turn is not None and ag9.turn["yaw0"] is None, "사라지기 전에는 안 돎"
-            ag9.board.values["mky"] = 30.0   # E19: 아직 멀다
+            ag9.board.values["mky"] = 48.0   # E19 옵션을 끄면 가까운 마커에도 바로 돌지 않음
             run(ag9, clock9, 0.1)
             assert ag9.turn["yaw0"] is None
             dog9.inject("E", 1, "color", "-")   # 한 장 놓침: 이것만으로는 안 돎
@@ -1130,6 +1139,7 @@ def check_k(spool):
             run(ag9, clock9, config.MARKER_GONE_GAP_S + config.MARKER_GONE_WAIT_S + 0.3)
             assert ag9.turn["yaw0"] is not None and ag9.turn.get("gone_at")
             # E19: mky가 MARKER_TURN_Y 이상이면 바로 돎
+            config.MARKER_TURN_Y = 48
             ag10, dog10, clock10, _, _ = make(spool / "e19")
             run(ag10, clock10, 0.5)
             ag10.reporter.inbox.put(("cmd", {"cmd": "patrol", "role": "B"}))
@@ -1142,7 +1152,7 @@ def check_k(spool):
             run(ag10, clock10, config.MARKER_GONE_WAIT_S + 0.3)
             assert ag10.turn["yaw0"] is not None and ag10.turn.get("ymax") == config.MARKER_TURN_Y
         finally:
-            config.MARKER_GONE_TURN = 0
+            config.MARKER_GONE_TURN, config.MARKER_TURN_Y = 0, marker_turn_y
         # E16: 위 구역에만 보인 선이 가운데에 TURN_FAR_HOLD_S 넘게 있으면 받음 (짧으면 안 받음)
         ag8, dog8, clock8, _, _ = make(spool / "e16")
         run(ag8, clock8, 0.5)
@@ -1178,6 +1188,12 @@ def check_k(spool):
         dog6.inject("E", 1, "color", 15)
         run(ag6, clock6, 0.1)
         assert float(ag6.marker) == 6 and ag6.turn is None and ag6.status == "patrol", (ag6.marker, ag6.turn)
+        ag6.on_command({"cmd": "dock"})
+        ag6.on_board_event("color", 15)
+        assert ag6.status == "dock" and ag6.target == 15 and ag6.dock_phase != "in"
+        ag6.on_board_event("color", 12)
+        ag6.on_board_event("color", 15)
+        assert ag6.target is None and ag6.dock_phase == "in"
         # E7b: 15 도크 나감은 DOCK_OUT_YAW_DEG만큼 돌면 F
         config.DOCK_OUT_YAW_DEG = 40.0
         ag4, dog4, clock4, _, _ = make(spool / "e7")

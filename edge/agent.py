@@ -301,11 +301,6 @@ class Agent:
             return
         role = self.role or config.ROBOT_ID   # --patrol처럼 서버 역할 없이 걸으면 로봇 이름을 역할로
         zone = None
-        if (cur is not None and cur == route.map_config.DOCK_MARKER and prev in route.map_config.MARKERS
-                and prev != route.map_config.DOCK_LANE[0]):   # E10: 12가 아닌 곳에서 15 → 잘못 읽음
-            log.warning("마커 15 (전 %s): 12가 아닌 곳에서 읽음 → 잘못 읽은 것으로 보고 무시", prev)
-            self.marker, self.prev_marker = self.prev_marker, self.pp_marker
-            return
         if (cur == route.map_config.DOCK_MARKER and prev is None and config.START_ON15_S > 0
                 and self.clock() - getattr(self, "started_at", -1e9) <= config.START_ON15_S):   # E28
             log.info("마커 15: 출발 직후라 이미 15 위에 서 있는 것으로 봄 → 꺾지 않고 줄기로")
@@ -648,12 +643,18 @@ class Agent:
                 if t is not None and t.get("gm") and t["yaw0"] is None:   # E18b: 기록만 (한 장 놓쳐도 옴)
                     t["dash"] = t.get("dash", 0) + 1
                 return
-            if _marker_id(val) not in route.map_config.MARKERS:
+            cur_id = _marker_id(val)
+            if cur_id not in route.map_config.MARKERS:
                 log.debug("지도에 없는 마커 %s 무시 (잘못 읽음)", val)
                 return
             if not self.dispatched and self.status not in MOVING:   # E13: 출발 전 서 있는 로봇은 위치를 안 받음
                 return
             new = not _same(val, self.marker)
+            if new and cur_id == route.map_config.DOCK_MARKER:
+                prev = _marker_id(self.marker)
+                if prev in route.map_config.MARKERS and prev != route.map_config.DOCK_LANE[0]:
+                    log.warning("마커 15 (전 %s): 12가 아닌 곳에서 읽음 → 잘못 읽은 것으로 보고 무시", prev)
+                    return
             if not new and self.turn is not None and self.turn.get("gm"):   # E18b: 아직 보임
                 self.turn["seen"] = self.clock()
             if new:
@@ -664,9 +665,10 @@ class Agent:
             self.marker = val
             if new and _marker_id(val) != route.map_config.DOCK_MARKER and self.dock_phase == "out":
                 self.dock_phase = None                     # 줄기로 나감 (12)
-            if new and self.status == "dock" and self.target is not None and _same(val, self.target)                     and _marker_id(val) == route.map_config.DOCK_MARKER:
+            if (self.status == "dock" and self.target is not None and _same(val, self.target)
+                    and cur_id == route.map_config.DOCK_MARKER):
                 self._dock_enter()
-            elif new and self.status in ("go", "dock") and self.target is not None and _same(val, self.target):   # dog 1.34: 같은 마커가 0.7초마다 다시 옴
+            elif self.status in ("go", "dock") and self.target is not None and _same(val, self.target):
                 log.info("목표 %s 도착", self.target)
                 self.target = None
                 self._halt("idle")
@@ -676,7 +678,6 @@ class Agent:
                 self._solo_stop("다음 마커 %s" % val)
                 self.marker_idle = new   # 방향을 안 정하고 섬: 다시 출발할 때 이 마커에서 정함 (12/03 실기: 12에서 서고 직진)
             elif new and self.status in MOVING and not self.hold:
-                cur_id = _marker_id(val)
                 if self.status == "patrol" and self.wait_start:
                     if cur_id == self.start_marker:
                         self.wait_start = False
@@ -1069,7 +1070,7 @@ class Agent:
             return
         if self.status == "guide" or getattr(self, "mode", None) == "evacuate":   # E26
             return
-        if not getattr(self, "dispatched", True) and self.status not in MOVING:   # E23: 도크 대기 중엔 감지 안 함
+        if self.dock_phase == "queue" or (not self.dispatched and self.status not in MOVING):   # E23
             return
         dets = self.model(frame.image)   # 통합 모델: 한 장에 한 번 추론하고 결과를 나눠 씀
         self._keep_dets(frame, dets)
