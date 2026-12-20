@@ -35,6 +35,7 @@ physical-ai-safety-patrol/
 ├── common/protocol.py   파트 사이 약속 (시리얼 명령, MQTT 토픽·메시지). 모두가 import
 ├── docs/protocol.md     위 약속을 사람이 읽는 표로
 ├── firmware/dog/        MechDog MicroPython                 · 박명수
+├── firmware/vision/     바닥 카메라 비전 모듈 펌웨어          · 박명수
 ├── edge/                Pi 5 프로그램 (Python)               · 김건주
 ├── server/              관제 서버 (Python, FastAPI)          · 채웅
 ├── dashboard/           관제 화면 (HTML·JS)                  · 이예은
@@ -58,10 +59,11 @@ Python 프로그램은 저장소 맨 위에서 `python -m edge.agent`, `python -
 
 ## 브랜치
 
+`main` 브랜치는 지웠고, 지금은 `dev` 하나가 기본 브랜치이자 최신본입니다.
+
 | 브랜치 | 뜻 | 들어오는 길 |
 |---|---|---|
-| `main` | 시연할 수 있는 안정판. 멘토링·발표 때 이 브랜치로 돌립니다 | `dev` → `main` PR만 |
-| `dev` | 기능을 모아 맞춰 보는 곳. 기본 브랜치 | 기능 브랜치 → `dev` PR |
+| `dev` | 기본 브랜치. 기능을 모으고 시연도 이 브랜치로 돌립니다 | 기능 브랜치 → `dev` PR |
 | `파트/할일` | 기능 하나를 만드는 곳. `dev`에서 따고 끝나면 지웁니다 | 직접 push |
 
 ```bash
@@ -72,15 +74,14 @@ git push -u origin edge/flame-report       # 3. GitHub에서 dev로 PR
 ```
 
 - 기능 브랜치 이름의 파트는 `firmware` · `edge` · `server` · `dashboard` · `ml` · `common` · `tools` · `docs` 중 하나입니다. 예: `edge/flame-report`, `server/fake-robots`, `ml/flame-data`
-- `main`과 `dev`에는 직접 push하지 않습니다.
+- `dev`에는 직접 push하지 않습니다.
 - PR은 한 기능씩 작게 올리고, 다른 한 명이 보고 merge합니다. 자기 폴더 안의 작은 수정은 본인이 merge해도 됩니다.
 - 작업이 길어지면 중간에 `git pull origin dev`로 dev를 받아 충돌을 일찍 풉니다.
-- `dev`에서 여러 파트가 맞물려 동작하는 것을 확인하면 `dev` → `main` PR을 올립니다. 멘토링·시연 전에 한 번씩 합니다.
-- `dev` → `main` PR에는 그때 정한 통합 시나리오(`tools/integration-test/`)가 전부 PASS인 결과표를 붙입니다.
+- 여러 파트에 걸친 PR은 통합 시나리오(`tools/integration-test/`)를 돌린 결과표를 붙입니다.
 
 ## CI (자동 검사)
 
-`main` · `dev`로 push하거나 PR을 올리면 GitHub Actions가 파트마다 `<파트>/check.sh`를 따로 돌립니다(`.github/workflows/ci.yml`). PR 화면에 `edge`, `server`처럼 파트별로 결과가 뜹니다.
+`dev`로 push하거나 PR을 올리면 GitHub Actions가 파트마다 `<파트>/check.sh`를 따로 돌립니다(`.github/workflows/ci.yml`). PR 화면에 `edge`, `server`처럼 파트별로 결과가 뜹니다.
 
 | 파트 | 지금 하는 검사 |
 |---|---|
